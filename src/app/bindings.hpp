@@ -1,0 +1,116 @@
+#pragma once
+// The binding table is the only place that decides what a key does, and the
+// only place the help view reads from. Dispatch and documentation cannot drift.
+#include <cstdint>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+
+namespace vt {
+
+enum class Mode : std::uint8_t { Normal, Filter, Help };
+
+enum class Action : std::uint8_t {
+  Quit,
+  Pause,
+  FilterStart,
+  FilterAccept,
+  FilterCancel,
+  FilterBackspace,
+  SortNext,
+  SortReverse,
+  ThemeToggle,
+  HelpOpen,
+  HelpClose,
+  ScrollUp,
+  ScrollDown,
+  PageUp,
+  PageDown,
+  ScrollTop,
+  ScrollBottom,
+  Focus,
+};
+
+struct Binding {
+  std::optional<Mode> mode;  // nullopt means "in every mode"
+  char key;
+  Action action;
+  std::string_view help;
+};
+
+inline std::span<const Binding> bindings() {
+  static constexpr Binding kTable[] = {
+      {Mode::Normal, 'q', Action::Quit, "quit"},
+      {Mode::Normal, 'p', Action::Pause, "pause / resume"},
+      {Mode::Normal, '/', Action::FilterStart, "filter processes"},
+      {Mode::Normal, 's', Action::SortNext, "sort by the next column"},
+      {Mode::Normal, 'r', Action::SortReverse, "reverse the sort order"},
+      {Mode::Normal, 't', Action::ThemeToggle, "cycle theme (default, light, high contrast)"},
+      {Mode::Normal, '?', Action::HelpOpen, "show this help"},
+      {Mode::Normal, 'j', Action::ScrollDown, "scroll down"},
+      {Mode::Normal, 'k', Action::ScrollUp, "scroll up"},
+      {Mode::Normal, 'd', Action::PageDown, "page down"},
+      {Mode::Normal, 'u', Action::PageUp, "page up"},
+      {Mode::Normal, 'g', Action::ScrollTop, "jump to the top"},
+      {Mode::Normal, 'G', Action::ScrollBottom, "jump to the end"},
+      {Mode::Normal, '1', Action::Focus, "focus the CPU panel"},
+      {Mode::Normal, '2', Action::Focus, "focus the memory panel"},
+      {Mode::Normal, '3', Action::Focus, "focus the disk panel"},
+      {Mode::Normal, '4', Action::Focus, "focus the network panel"},
+      {Mode::Normal, '5', Action::Focus, "focus the process panel"},
+      {Mode::Filter, '\r', Action::FilterAccept, "apply the filter"},
+      {Mode::Filter, '\n', Action::FilterAccept, "apply the filter"},
+      {Mode::Filter, 127, Action::FilterBackspace, "erase the last character"},
+      {Mode::Filter, 8, Action::FilterBackspace, "erase the last character"},
+      {Mode::Help, '?', Action::HelpClose, "close this help"},
+      {Mode::Help, 'q', Action::HelpClose, "close this help"},
+      {Mode::Help, 'j', Action::ScrollDown, "scroll the help down"},
+      {Mode::Help, 'k', Action::ScrollUp, "scroll the help up"},
+      {Mode::Help, 'd', Action::PageDown, "page the help down"},
+      {Mode::Help, 'u', Action::PageUp, "page the help up"},
+  };
+  return kTable;
+}
+
+inline std::optional<Action> lookup_binding(Mode mode, char key) {
+  for (const auto& binding : bindings()) {
+    if (binding.key != key) continue;
+    if (binding.mode && *binding.mode != mode) continue;
+    return binding.action;
+  }
+  return std::nullopt;
+}
+
+// Human-readable key name for the help view.
+inline std::string key_name(char key) {
+  switch (key) {
+    case '\r':
+    case '\n': return "Enter";
+    case 127:
+    case 8: return "Backspace";
+    default: return std::string(1, key);
+  }
+}
+
+// Generated from bindings(), plus the gestures that are escape sequences or
+// mouse events and therefore cannot live in a (mode, char) table.
+inline std::string help_text(bool ascii) {
+  (void)ascii;
+  std::string out = "KEYS\n";
+  for (const auto& binding : bindings()) {
+    out += "  ";
+    out += key_name(binding.key);
+    out += "  ";
+    out += binding.help;
+    out += "\n";
+  }
+  out += "  Esc  close the filter or help\n";
+  out += "  up/down  scroll one row\n";
+  out += "  wheel  scroll the process list\n";
+  out += "  click  focus a panel; the process header sorts a column\n";
+  out += "  Ctrl-C  quit\n";
+  return out;
+}
+
+}  // namespace vt

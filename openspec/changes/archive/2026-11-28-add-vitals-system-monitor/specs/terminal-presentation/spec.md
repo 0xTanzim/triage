@@ -1,0 +1,101 @@
+# Spec Delta
+
+## Purpose
+
+Makes every output correct and readable on whatever terminal vitals is attached to, from a monochrome 80×24 SSH session to a truecolor ultrawide display, by detecting capabilities and degrading deliberately instead of assuming a modern terminal.
+
+## ADDED Requirements
+
+### Requirement: Colour depth detection and fallback
+The tool SHALL determine the terminal's supported colour depth among none, 16, 256 and truecolor, SHALL honour `NO_COLOR`, and MUST NOT emit escape sequences above the detected capability.
+
+#### Scenario: Truecolor terminal
+- **WHEN** `COLORTERM` indicates truecolor support
+- **THEN** colours are emitted as 24-bit SGR sequences
+
+#### Scenario: 256-colour terminal
+- **WHEN** the terminal supports 256 colours but not truecolor
+- **THEN** every colour is mapped to the nearest 256-colour palette entry and no 24-bit sequence is emitted
+
+#### Scenario: No colour
+- **WHEN** `NO_COLOR` is set or the terminal reports no colour support
+- **THEN** the output contains no colour escape sequences and remains fully legible
+
+### Requirement: Unicode fallback
+The tool SHALL use Unicode box-drawing, bar and sparkline glyphs only when the locale and terminal indicate UTF-8 support, and SHALL substitute ASCII equivalents otherwise.
+
+#### Scenario: ASCII-only environment
+- **WHEN** the active locale is not UTF-8
+- **THEN** every box, bar and sparkline is rendered with ASCII characters and no Unicode glyph appears in the output
+
+### Requirement: Display width correctness
+Rendered output MUST NOT exceed the terminal width; widths SHALL be computed from the number of terminal columns occupied by each glyph, including wide and combining characters, and over-long values SHALL be truncated with a visible marker at a documented position.
+
+#### Scenario: Long process name
+- **WHEN** a process name is wider than its column
+- **THEN** it is truncated with an ellipsis at a consistent position and the row does not wrap
+
+#### Scenario: Wide characters in a name
+- **WHEN** a process name contains double-width characters
+- **THEN** the column alignment of following fields is preserved
+
+### Requirement: Layout adaptation
+The layout SHALL remain usable at 80×24, SHALL collapse panels in a defined priority order below that width, and SHALL use additional width above 160 columns for more data rather than stretched empty space.
+
+#### Scenario: Narrow terminal
+- **WHEN** the terminal is 72 columns wide
+- **THEN** lower-priority panels are collapsed or summarised and no line exceeds 72 columns
+
+#### Scenario: Ultrawide terminal
+- **WHEN** the terminal is 220 columns wide
+- **THEN** extra width is used for additional process columns, and content is not padded with empty margins
+
+### Requirement: Non-interactive output
+When standard output is not a terminal, `monitor` SHALL refuse to start with an actionable message naming the `info` subcommand, and `info` SHALL default to plain, non-escape output.
+
+#### Scenario: Piped info
+- **WHEN** the user runs `vitals info | cat`
+- **THEN** the output contains no escape sequences and is valid aligned text
+
+#### Scenario: Piped monitor
+- **WHEN** the user runs `vitals monitor | cat`
+- **THEN** the command exits non-zero with a message directing the user to `vitals info`
+
+### Requirement: Theme selection
+The tool SHALL provide a default theme and at least one high-contrast alternative, selectable per invocation by flag or environment variable, and MUST NOT persist theme state to disk in this version.
+
+#### Scenario: High-contrast selection
+- **WHEN** the user selects the high-contrast theme
+- **THEN** text and background pairs meet a contrast ratio of at least 7:1 for body text
+
+### Requirement: Meaning is never carried by colour alone
+Every state the interface conveys with colour SHALL also be conveyed by a label, glyph or position, so the interface remains fully interpretable without colour.
+
+#### Scenario: Monochrome interpretation
+- **WHEN** the output is rendered with colour disabled
+- **THEN** every state still distinguishable, including availability, severity, and selected panel
+
+### Requirement: Clean teardown
+No exit path SHALL leave an unterminated escape sequence, a hidden cursor, an active alternate screen or an active mouse mode, including error and signal paths.
+
+#### Scenario: Error during startup
+- **WHEN** initialisation fails after enabling the alternate screen
+- **THEN** all terminal modes enabled so far are reversed before the error message is printed
+
+### Requirement: Untrusted text is sanitised
+Text obtained from the system, including process names, interface names and mount paths, SHALL be neutralised before rendering so that embedded control characters or escape sequences cannot alter the terminal.
+
+#### Scenario: Malicious process name
+- **WHEN** a process name contains an ANSI escape sequence
+- **THEN** the sequence is rendered as inert visible text or replaced, and the terminal state is unaffected
+
+### Requirement: No autowrap or scrolling
+Rendering SHALL NOT trigger terminal autowrap, scrolling, or displacement of existing content, and the bottom-right cell of the screen SHALL be treated as unsafe to write.
+
+#### Scenario: Layout exactly fills the screen
+- **WHEN** the layout exactly fills a terminal of W columns by H rows
+- **THEN** the final cell is not written and the display does not scroll
+
+#### Scenario: Value at the boundary
+- **WHEN** a value would occupy the last column of the last row
+- **THEN** it is truncated one cell earlier so that no wrap occurs

@@ -1,0 +1,167 @@
+# vitals
+
+A cross-platform system information and monitoring tool. One binary, no
+third-party dependencies, and a hard rule: **a value is either measured or
+reported as unavailable — never faked as zero.**
+
+```
+vitals info      # point-in-time report (human, --plain, --json)
+vitals monitor   # live read-only dashboard
+```
+
+## Status
+
+| Area | State |
+|---|---|
+| Linux x86_64 (glibc) | **verified**: host (Fedora 44) and Ubuntu 24.04 container |
+| Linux musl static | **verified**: Alpine 3.22 container, statically linked, tests pass (`tests/musl_static_smoke.sh`) |
+| Linux aarch64 | **blocked**: no arm64 binfmt handler and no root to add one; exact evidence in `docs/verification.md` |
+| macOS (arm64/x86_64) | **not implemented** — adapters are a planned next step; no host or runner to verify |
+| Continuous integration | workflow present (`.github/workflows/ci.yml`), validated locally; no remote run |
+| Sanitizers (ASan/UBSan/TSan) | **run and clean** (local runtime libraries, see `docs/verification.md`) |
+
+Nothing in this repository claims a platform works unless it was built and run
+there. macOS support is explicitly absent rather than unverified code.
+
+## Build
+
+```sh
+cmake --preset dev        # Debug + tests
+cmake --build --preset dev
+./build/dev/vitals_tests  # 209 tests
+./build/dev/vitals info
+```
+
+Release:
+
+```sh
+cmake --preset release
+cmake --build --preset release
+strip build/release/vitals   # ~616 KiB
+```
+
+Requirements: a C++23 compiler (GCC 16.2 verified), CMake ≥ 3.28, Ninja.
+No network access and no dependencies are needed to build.
+
+## Usage
+
+```sh
+vitals info                        # readable report, coloured on a TTY
+vitals info --plain                # no escape sequences, aligned text
+vitals info --json                 # versioned document for scripts
+vitals info --only cpu,memory      # section filter, same identifiers in every format
+vitals info --explain              # why a value is unavailable, and which source was tried
+vitals monitor                     # live dashboard
+vitals monitor --interval 500ms    # 250 ms .. 10 s
+vitals monitor --theme high-contrast
+```
+
+Exit codes: `0` success, `1` internal failure, `2` usage error, `3` no data at
+all. A closed output pipe is treated as success and produces no diagnostic.
+
+### Dashboard keys
+
+| Key | Action |
+|---|---|
+| `q` | quit |
+| `p` | pause display (sampling continues) |
+| `/` | filter processes by name, user or PID |
+| `s` | next sort column (CPU %, memory, PID, user, command, state, threads) |
+| `r` | reverse the sort direction |
+| `j` / `k`, `d` / `u`, `g` / `G` | scroll one row, one page, or to the ends |
+| `1`–`5` | focus a panel |
+| `?` | help (scrollable, lists every binding) |
+| mouse | click a panel to focus, click a process header to sort by that column, wheel over the process list to scroll (only when the terminal answers the probe) |
+
+The header shows host, OS, load, uptime and the active interval. The process
+panel names the age of its value (`447 procs 5s`) because the full `/proc`
+scan runs on a slower tier than the redraw. Panels that do not fit are
+summarised to one line, then dropped with `[+2 hidden: disk network]` in the
+footer — never silently.
+
+The dashboard is strictly read-only: it never signals, reniced, mounts, or
+opens a network connection.
+
+## Honest behaviour
+
+- **No fake zeros.** Every metric carries either a value or a reason
+  (`not exposed`, `permission denied`, `needs root`, `parse failure`,
+  `unavailable now`) plus the source path that was attempted. `--explain`
+  prints both.
+- **Rates require two samples.** `vitals info` reads each source once per
+  invocation, so instantaneous rates (CPU %, disk and network throughput,
+  per-process CPU) are reported as unavailable there. `vitals monitor`
+  computes them from two samples and reports the sampling window.
+- **Privacy.** Process command lines and environments are never read; they
+  routinely contain credentials.
+- **Untrusted text.** Process names and mount paths are sanitised before
+  rendering and escaped in JSON, so a hostile process name cannot move the
+  cursor or inject JSON.
+- **Read-only.** World-readable interfaces only; no root, no setuid.
+
+## Performance (measured)
+
+`vitals monitor --interval 1s`, release build on Fedora 44 / i5-8300H, measured
+from `/proc/<pid>/{stat,status}`:
+
+| Run | CPU | Peak RSS |
+|---|---|---|
+| 5 minutes, pty 120×40 | **0.52 %** of one core | 6.2 MiB |
+| 90 seconds, real ptyxis window (Wayland) | 0.63 % | 6.7 MiB |
+
+Both targets are met (< 1 % CPU, < 50 MiB). This came from sampling tiers (the
+proc scan every 5 s, `hwmon` on its own period and off in the dashboard, static
+tables cached), an eventfd from the sampler instead of a 60 ms UI poll, and a
+single-read proc helper. Each value that is intentionally older than the tick
+carries its age in the UI. Method: ticks from `/proc/<pid>/stat` fields 14+15,
+`CLK_TCK` from `sysconf`.
+
+## Layout
+
+```
+src/domain/      strong unit types, Metric<T>, Result<T>, formatting, text width
+src/parsers/     pure parsers over bytes (no I/O, no exceptions)
+src/platform/    file descriptors, procfs access, decorators, Linux sources
+src/sampling/    snapshot composition, rates, tiers, sampler
+src/render/      frame grid, composite layout, themes
+src/terminal/    capability detection, diffing driver, terminal guard, escapes
+src/cli/         argument parsing, info rendering, JSON
+src/app/         bindings table, interaction state machine, history, event loop
+tests/           unit, fixture, fuzz, guardrail, process-level tests
+```
+
+`docs/json-schema.md` documents the machine-readable contract.
+
+## Tests
+
+209 tests, including:
+
+- pure-parser fixtures (real captures plus hostile synthetic cases)
+- a deterministic fuzz harness (100k inputs per parser when `VT_FUZZ_ITERS=100000`)
+- golden text frames for layout and truncation
+- process-level exit-code and closed-pipe tests against the real binary
+- a strict JSON contract test that parses the whole document (all sections,
+  absent sections, hostile strings)
+- portability tests with injected page sizes and clock-tick rates
+- mechanical guardrails that fail on a planted violation: parser purity, escape
+  sequences confined to `terminal/`, read-only enforcement, no
+  `cmdline`/`environ`, no manual byte-order decoding
+- a pty-driven dashboard smoke test (`tests/monitor_smoke.py`) that replays the
+  byte stream into a screen model and asserts rendering, header, pause with
+  timestamp, filter, sorting, help, focus, mouse, resize, hidden-panel marker,
+  quit and signal-time terminal restoration
+- a real-desktop smoke test (`tests/desktop_smoke.sh`) that launches the app in
+  a ptyxis window through `agent-desktop` and checks its lifecycle
+
+## Troubleshooting unavailable values
+
+| Reason | Meaning | What to do |
+|---|---|---|
+| `not exposed` | the platform has no interface for this metric | nothing; it is genuinely absent (common on macOS and in containers) |
+| `needs root` | readable only with elevated privileges | the tool stays unprivileged by design; do not run it as root just for this |
+| `permission denied` | the source exists but the process cannot read it | check `/proc` mount options (`hidepid`) or container restrictions |
+| `unavailable now` | a transient failure or a missed deadline | retry; a hung NFS mount is the usual cause |
+| `unreadable source` | the interface exists but its contents did not parse | the kernel or OS version is outside the documented shape; report it with `--explain` output |
+
+`sensors` and `gpu` are routinely absent on servers and virtual machines. They
+are omitted rather than shown as zero.

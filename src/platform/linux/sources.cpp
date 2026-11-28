@@ -1,0 +1,366 @@
+#include "platform/linux/sources.hpp"
+
+#include <dirent.h>
+#include <sys/stat.h>
+
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <limits>
+#include <string>
+#include <vector>
+
+#include "parsers/linux.hpp"
+#include "parsers/tokenize.hpp"
+#include "platform/fd.hpp"
+#include "platform/procfs.hpp"
+
+namespace vt::linux_sources {
+namespace {
+
+constexpr SourceId kProcStat{"/proc/stat"};
+constexpr SourceId kMemInfo{"/proc/meminfo"};
+constexpr SourceId kLoadAvg{"/proc/loadavg"};
+constexpr SourceId kUptime{"/proc/uptime"};
+constexpr SourceId kOsRelease{"/etc/os-release"};
+constexpr SourceId kMountInfo{"/proc/self/mountinfo"};
+constexpr SourceId kDiskStats{"/proc/diskstats"};
+constexpr SourceId kNetDev{"/proc/net/dev"};
+constexpr SourceId kSensors{"/sys/class/hwmon"};
+constexpr SourceId kPower{"/sys/class/power_supply"};
+constexpr SourceId kDrm{"/sys/class/drm"};
+constexpr SourceId kEnvironment{"/proc/self/cgroup"};
+
+template <class T>
+Metric<T> metric_from(Result<T> r, SourceId id) {
+  if (r.has_value()) return Metric<T>::ok(std::move(*r), id);
+  const SourceId src = r.error().source.path.empty() ? id : r.error().source;
+  return Metric<T>::absent(r.error().why, src);
+}
+
+std::string join_path(std::string_view a, std::string_view b) {
+  std::string out(a);
+  if (!out.empty() && out.back() != '/') out.push_back('/');
+  out.append(b);
+  return out;
+}
+
+std::vector<std::string> list_dir(std::string_view path) {
+  std::vector<std::string> names;
+  DIR* d = ::opendir(std::string(path).c_str());
+  if (d == nullptr) return names;
+  while (const dirent* ent = ::readdir(d)) {
+    const std::string name(ent->d_name);
+    if (name == "." || name == "..") continue;
+    names.push_back(name);
+  }
+  ::closedir(d);
+  std::sort(names.begin(), names.end());
+  return names;
+}
+
+bool exists(std::string_view path) {
+  struct stat st {};
+  return ::stat(std::string(path).c_str(), &st) == 0;
+}
+
+std::optional<std::string> read_text(std::string_view path) {
+  const auto r = platform::read_file(path, SourceId{path});
+  if (!r.has_value()) return std::nullopt;
+  return *r;
+}
+
+std::optional<std::uint64_t> read_u64(std::string_view path) {
+  const auto text = read_text(path);
+  if (!text) return std::nullopt;
+  const auto trimmed = trim(*text);
+  if (trimmed == "max") return std::nullopt;
+  return parse_u64(trimmed);
+}
+
+std::string read_trimmed(std::string_view path) {
+  const auto text = read_text(path);
+  if (!text) return {};
+  return std::string(trim(*text));
+}
+
+std::string vendor_name(std::string_view id) {
+  if (id == "0x8086") return "Intel";
+  if (id == "0x10de") return "NVIDIA";
+  if (id == "0x1002") return "AMD";
+  if (id == "0x106b") return "Apple";
+  if (id == "0x1af4") return "Red Hat (virtio)";
+  if (id == "0x15ad") return "VMware";
+  return std::string(id);
+}
+
+BatteryReading read_battery(std::string_view base, std::string_view name) {
+  BatteryReading b;
+  b.name = std::string(name);
+  if (const auto cap = read_u64(join_path(base, "capacity"))) {
+    b.percent = static_cast<int>(*cap);
+  }
+  b.state = read_trimmed(join_path(base, "status"));
+
+  const auto energy = read_u64(join_path(base, "energy_now"));
+  const auto power = read_u64(join_path(base, "power_now"));
+  if (energy && power && *power > 0) {
+    b.seconds_left = (*energy * 3600ULL) / *power;
+  } else {
+    const auto charge = read_u64(join_path(base, "charge_now"));
+    const auto current = read_u64(join_path(base, "current_now"));
+    if (charge && current && *current > 0) {
+      b.seconds_left = (*charge * 3600ULL) / *current;
+    }
+  }
+  return b;
+}
+
+}  // namespace
+
+Metric<CpuStat> cpu_stat() {
+  const auto text = platform::read_file("/proc/stat", kProcStat);
+  if (!text.has_value()) return Metric<CpuStat>::absent(text.error().why, text.error().source);
+  return metric_from(parsers::parse_proc_stat(*text), kProcStat);
+}
+
+Metric<CpuInfo> cpu_info() {
+  constexpr SourceId kCpuInfoId{"/proc/cpuinfo"};
+  const auto text = platform::read_file("/proc/cpuinfo", kCpuInfoId);
+  if (!text.has_value()) return Metric<CpuInfo>::absent(text.error().why, text.error().source);
+  return metric_from(parsers::parse_cpuinfo(*text), kCpuInfoId);
+}
+
+Metric<MemInfo> meminfo() {  const auto text = platform::read_file("/proc/meminfo", kMemInfo);
+  if (!text.has_value()) return Metric<MemInfo>::absent(text.error().why, text.error().source);
+  return metric_from(parsers::parse_meminfo(*text), kMemInfo);
+}
+
+Metric<LoadAvg> loadavg() {
+  const auto text = platform::read_file("/proc/loadavg", kLoadAvg);
+  if (!text.has_value()) return Metric<LoadAvg>::absent(text.error().why, text.error().source);
+  return metric_from(parsers::parse_loadavg(*text), kLoadAvg);
+}
+
+Metric<double> uptime_seconds() {
+  const auto text = platform::read_file("/proc/uptime", kUptime);
+  if (!text.has_value()) return Metric<double>::absent(text.error().why, text.error().source);
+  return metric_from(parsers::parse_uptime_seconds(*text), kUptime);
+}
+
+Metric<OsRelease> os_release() {
+  const auto text = platform::read_file("/etc/os-release", kOsRelease);
+  if (!text.has_value()) return Metric<OsRelease>::absent(text.error().why, text.error().source);
+  return metric_from(parsers::parse_os_release(*text), kOsRelease);
+}
+
+Metric<MountTable> mounts() {
+  const auto text = platform::read_file("/proc/self/mountinfo", kMountInfo);
+  if (!text.has_value()) return Metric<MountTable>::absent(text.error().why, text.error().source);
+  return metric_from(parsers::parse_mountinfo(*text), kMountInfo);
+}
+
+Metric<DiskStats> diskstats() {
+  const auto text = platform::read_file("/proc/diskstats", kDiskStats);
+  if (!text.has_value()) return Metric<DiskStats>::absent(text.error().why, text.error().source);
+  return metric_from(parsers::parse_diskstats(*text), kDiskStats);
+}
+
+Metric<NetDev> net_dev() {
+  const auto text = platform::read_file("/proc/net/dev", kNetDev);
+  if (!text.has_value()) return Metric<NetDev>::absent(text.error().why, text.error().source);
+  return metric_from(parsers::parse_net_dev(*text), kNetDev);
+}
+
+Metric<ProcessScan> processes() {
+  ProcessScan scan;
+  platform::UniqueFd dir = platform::open_proc_dir();
+  if (!dir.valid()) {
+    return Metric<ProcessScan>::absent(Availability::NotExposed, SourceId{"/proc"});
+  }
+  for (const Pid pid : platform::enumerate_pids()) {
+    if (scan.records.size() >= kProcessCap) {
+      ++scan.dropped;
+      continue;
+    }
+    const std::string name = std::to_string(pid.v);
+    const std::string stat_path = name + "/stat";
+    const auto stat_text =
+        platform::read_proc_entry(dir.get(), stat_path, SourceId{"/proc/<pid>/stat"});
+    if (!stat_text.has_value()) continue;  // vanished mid-scan
+    const auto stat = parsers::parse_proc_pid_stat(pid, *stat_text);
+    if (!stat.has_value()) continue;
+
+    ProcessRecord record;
+    record.stat = std::move(*stat);
+    scan.records.push_back(std::move(record));
+  }
+  return Metric<ProcessScan>::ok(std::move(scan), SourceId{"/proc"});
+}
+
+std::optional<std::int32_t> process_uid(Pid pid) {
+  platform::UniqueFd dir = platform::open_proc_dir();
+  if (!dir.valid()) return std::nullopt;
+  const std::string name = std::to_string(pid.v);
+  struct stat dir_stat {};
+  if (::fstatat(dir.get(), name.c_str(), &dir_stat, 0) != 0) return std::nullopt;
+  return static_cast<std::int32_t>(dir_stat.st_uid);
+}
+
+Metric<ProcStatus> process_status(Pid pid) {
+  platform::UniqueFd dir = platform::open_proc_dir();
+  if (!dir.valid()) {
+    return Metric<ProcStatus>::absent(Availability::NotExposed, SourceId{"/proc"});
+  }
+  const std::string path = std::to_string(pid.v) + "/status";
+  const auto text =
+      platform::read_proc_entry(dir.get(), path, SourceId{"/proc/<pid>/status"});
+  if (!text.has_value()) {
+    return Metric<ProcStatus>::absent(text.error().why, text.error().source);
+  }
+  auto parsed = parsers::parse_proc_pid_status(*text);
+  if (!parsed.has_value()) {
+    return Metric<ProcStatus>::absent(parsed.error().why, parsed.error().source);
+  }
+  return Metric<ProcStatus>::ok(std::move(*parsed), SourceId{"/proc/<pid>/status"});
+}
+
+Metric<SensorSet> sensors() { return sensors_at("/sys"); }
+
+Metric<SensorSet> sensors_at(std::string_view sys_root) {
+  SensorSet set;
+  const std::string hwmon_root = join_path(sys_root, "/class/hwmon");
+  for (const auto& chip : list_dir(hwmon_root)) {
+    const std::string base = join_path(hwmon_root, chip);
+    const std::string chip_name = read_trimmed(join_path(base, "name"));
+    for (const auto& entry : list_dir(base)) {
+      const std::string full = join_path(base, entry);
+      if (entry.size() > 6 && entry.substr(entry.size() - 6) == "_input") {
+        const auto value = read_u64(full);
+        if (!value) continue;
+        const std::string stem = entry.substr(0, entry.size() - 6);
+        const bool is_fan = stem.rfind("fan", 0) == 0;
+        const bool is_temp = stem.rfind("temp", 0) == 0;
+        if (!is_fan && !is_temp) continue;
+        std::string label = read_trimmed(join_path(base, stem + "_label"));
+        if (label.empty()) label = chip_name.empty() ? stem : chip_name + " " + stem;
+        if (is_temp) {
+          set.temps.push_back(TempReading{label, static_cast<double>(*value) / 1000.0});
+        } else {
+          set.fans.push_back(FanReading{label, *value});
+        }
+      }
+    }
+  }
+
+  const std::string power_root = join_path(sys_root, "/class/power_supply");
+  for (const auto& supply : list_dir(power_root)) {
+    const std::string base = join_path(power_root, supply);
+    if (read_trimmed(join_path(base, "type")) != "Battery") continue;
+    set.battery = read_battery(base, supply);
+    break;
+  }
+
+  if (set.temps.empty() && set.fans.empty() && !set.battery) {
+    return Metric<SensorSet>::absent(Availability::NotExposed, kSensors);
+  }
+  return Metric<SensorSet>::ok(std::move(set), kSensors);
+}
+
+Metric<std::vector<GpuInfo>> gpus() { return gpus_at("/sys"); }
+
+Metric<std::vector<GpuInfo>> gpus_at(std::string_view sys_root) {
+  std::vector<GpuInfo> out;
+  const std::string drm_root = join_path(sys_root, "/class/drm");
+  for (const auto& card : list_dir(drm_root)) {
+    if (card.rfind("card", 0) != 0) continue;
+    if (card.find('-') != std::string::npos) continue;  // connector, not a card
+    const std::string device = join_path(drm_root, card + "/device");
+    const std::string vendor_id = read_trimmed(join_path(device, "vendor"));
+    const std::string device_id = read_trimmed(join_path(device, "device"));
+    if (vendor_id.empty() && device_id.empty()) continue;
+    GpuInfo info;
+    info.vendor = vendor_name(vendor_id);
+    info.device_id = device_id;
+    info.driver = read_trimmed(join_path(device, "uevent"));
+    if (info.driver.find("DRIVER=") != std::string::npos) {
+      const auto pos = info.driver.find("DRIVER=");
+      const auto end = info.driver.find('\n', pos);
+      info.driver = info.driver.substr(pos + 7, end == std::string::npos ? std::string::npos
+                                                                        : end - pos - 7);
+    } else {
+      info.driver.clear();
+    }
+    out.push_back(std::move(info));
+  }
+  if (out.empty()) return Metric<std::vector<GpuInfo>>::absent(Availability::NotExposed, kDrm);
+  return Metric<std::vector<GpuInfo>>::ok(std::move(out), kDrm);
+}
+
+Metric<EnvironmentInfo> environment() { return environment_at("/proc", "/sys"); }
+
+Metric<EnvironmentInfo> environment_at(std::string_view proc_root,
+                                       std::string_view sys_root) {
+  EnvironmentInfo info;
+  const auto cgroup = read_text(join_path(proc_root, "/1/cgroup"));
+  if (cgroup) {
+    for (const std::string_view marker : {"docker", "kubepods", "containerd", "lxc", "podman"}) {
+      if (cgroup->find(marker) != std::string::npos) {
+        info.container = true;
+        info.detail = std::string(marker);
+        break;
+      }
+    }
+  }
+  if (info.detail.empty() && exists("/run/.containerenv")) {
+    info.container = true;
+    info.detail = "containerenv";
+  }
+
+  const auto version = read_text(join_path(proc_root, "/version"));
+  if (version && version->find("microsoft") != std::string::npos) {
+    info.wsl = true;
+    if (info.detail.empty()) info.detail = "wsl";
+  }
+
+  const std::string product = read_trimmed(join_path(sys_root, "/class/dmi/id/product_name"));
+  for (const std::string_view marker : {"KVM", "VirtualBox", "VMware", "QEMU", "Virtual Machine"}) {
+    if (product.find(marker) != std::string::npos) {
+      info.virtual_machine = true;
+      if (info.detail.empty()) info.detail = std::string(marker);
+      break;
+    }
+  }
+
+  if (const auto limit = read_u64(join_path(sys_root, "/fs/cgroup/memory.max"))) {
+    info.cgroup_memory_limit = *limit;
+  } else if (const auto v1 = read_u64(
+                 join_path(sys_root, "/fs/cgroup/memory/memory.limit_in_bytes"))) {
+    // cgroup v1 reports "unlimited" as a page-rounded huge number.
+    if (*v1 < (1ULL << 60)) info.cgroup_memory_limit = *v1;
+  }
+
+  const auto cpu_max = read_text(join_path(sys_root, "/fs/cgroup/cpu.max"));
+  if (cpu_max) {
+    const auto fields = split_ws(trim(*cpu_max));
+    if (fields.size() == 2 && fields[0] != "max") {
+      const auto quota = parse_u64(fields[0]);
+      const auto period = parse_u64(fields[1]);
+      if (quota && period && *period > 0) {
+        info.cgroup_cpu_limit = static_cast<double>(*quota) / static_cast<double>(*period);
+      }
+    }
+  } else {
+    const auto quota = read_u64(join_path(sys_root, "/fs/cgroup/cpu/cpu.cfs_quota_us"));
+    const auto period = read_u64(join_path(sys_root, "/fs/cgroup/cpu/cpu.cfs_period_us"));
+    if (quota && period && *period > 0 &&
+        *quota != std::numeric_limits<std::uint64_t>::max()) {
+      info.cgroup_cpu_limit = static_cast<double>(*quota) / static_cast<double>(*period);
+    }
+  }
+
+  if (info.detail.empty()) info.detail = "bare metal";
+  return Metric<EnvironmentInfo>::ok(std::move(info), kEnvironment);
+}
+
+}  // namespace vt::linux_sources

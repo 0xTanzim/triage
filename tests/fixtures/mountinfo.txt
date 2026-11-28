@@ -1,0 +1,6 @@
+36 1 259:2 / / rw,relatime shared:1 - ext4 /dev/nvme0n1p2 rw,seclabel
+37 36 0:22 / /proc rw,nosuid,nodev,noexec,relatime shared:5 - proc proc rw
+38 36 0:23 / /sys rw,nosuid,nodev,noexec,relatime shared:6 - sysfs sysfs rw
+39 36 0:24 / /dev/shm rw,nosuid,nodev shared:7 - tmpfs tmpfs rw
+40 36 259:3 / /media/My\040Disk ro,relatime shared:8 - ext4 /dev/sdb1 ro
+41 36 259:4 / /run/media/tanzim/back\134slash rw,relatime shared:9 - exfat /dev/sdc1 rw

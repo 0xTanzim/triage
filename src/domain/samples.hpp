@@ -1,0 +1,138 @@
+#pragma once
+// Plain data produced by parsers and consumed by sampling and rendering.
+#include <chrono>
+#include <cstdint>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "domain/units.hpp"
+
+namespace vt {
+
+// Section identifiers, shared by the CLI, the collector and every renderer.
+inline constexpr std::string_view kSectionSystem = "system";
+inline constexpr std::string_view kSectionCpu = "cpu";
+inline constexpr std::string_view kSectionMemory = "memory";
+inline constexpr std::string_view kSectionDisks = "disks";
+inline constexpr std::string_view kSectionNetwork = "network";
+inline constexpr std::string_view kSectionProcesses = "processes";
+inline constexpr std::string_view kSectionGpu = "gpu";
+inline constexpr std::string_view kSectionSensors = "sensors";
+inline constexpr std::string_view kSectionEnvironment = "environment";
+
+inline constexpr std::size_t kMaxSourceBytes = 1U << 20;  // 1 MiB
+
+struct CpuTimes {
+  std::uint64_t user{0}, nice{0}, system{0}, idle{0}, iowait{0};
+  std::uint64_t irq{0}, softirq{0}, steal{0}, guest{0}, guest_nice{0};
+
+  [[nodiscard]] std::uint64_t idle_total() const { return idle + iowait; }
+  [[nodiscard]] std::uint64_t total() const {
+    return user + nice + system + idle + iowait + irq + softirq + steal;
+  }
+  [[nodiscard]] std::uint64_t busy() const { return total() - idle_total(); }
+};
+
+struct CoreTimes {
+  int index{0};
+  CpuTimes times{};
+};
+
+struct CpuStat {
+  CpuTimes total{};
+  std::vector<CoreTimes> cores;
+  std::uint64_t ctxt{0};
+  std::uint64_t processes{0};
+  std::uint64_t procs_running{0};
+  std::uint64_t procs_blocked{0};
+};
+
+struct MemInfo {
+  std::uint64_t total{0};
+  std::uint64_t free{0};
+  std::uint64_t available{0};
+  std::uint64_t buffers{0};
+  std::uint64_t cached{0};
+  std::uint64_t sreclaimable{0};
+  std::uint64_t swap_total{0};
+  std::uint64_t swap_free{0};
+  std::uint64_t page_faults{0};
+  bool available_was_derived{false};
+};
+
+struct LoadAvg {
+  double one{0}, five{0}, fifteen{0};
+  std::uint64_t running{0}, total{0};
+};
+
+struct OsRelease {
+  std::string id;
+  std::string version_id;
+  std::string pretty_name;
+  std::string name;
+};
+
+struct MountEntry {
+  std::uint64_t mount_id{0};
+  std::string device;
+  std::string mount_point;
+  std::string fstype;
+  bool read_only{false};
+};
+
+struct MountTable {
+  std::vector<MountEntry> mounts;
+};
+
+struct DiskStat {
+  std::string name;
+  std::uint64_t reads_completed{0};
+  std::uint64_t sectors_read{0};
+  std::uint64_t read_ms{0};
+  std::uint64_t writes_completed{0};
+  std::uint64_t sectors_written{0};
+  std::uint64_t write_ms{0};
+  std::uint64_t io_in_progress{0};
+  std::uint64_t io_ms{0};
+};
+
+struct DiskStats {
+  std::vector<DiskStat> devices;
+};
+
+struct NetIfaceStat {
+  std::string name;
+  std::uint64_t rx_bytes{0}, rx_packets{0}, rx_errs{0}, rx_drop{0};
+  std::uint64_t tx_bytes{0}, tx_packets{0}, tx_errs{0}, tx_drop{0};
+};
+
+struct NetDev {
+  std::vector<NetIfaceStat> ifaces;
+};
+
+struct ProcStat {
+  Pid pid{};
+  std::string comm;
+  char state{'?'};
+  std::uint64_t utime{0};
+  std::uint64_t stime{0};
+  std::uint64_t num_threads{0};
+  std::uint64_t starttime{0};
+  std::int64_t rss_pages{0};
+};
+
+struct ProcStatus {
+  std::string name;
+  std::int32_t uid{-1};
+  std::uint64_t vm_rss_bytes{0};
+};
+
+struct CpuInfo {
+  std::string model;
+  std::string vendor;
+  int physical_cores{0};
+  int logical_cores{0};
+};
+
+}  // namespace vt

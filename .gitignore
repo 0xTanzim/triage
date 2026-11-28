@@ -1,0 +1,19 @@
+# Build output (presets write here; 1.4 GiB of objects, never commit)
+/build/
+
+# CMake local overrides
+CMakeUserPresets.json
+
+# Python bytecode from the smoke/verification scripts
+__pycache__/
+*.pyc
+
+# Local agent session artifacts (plans, transcripts)
+.zcode/plans/
+
+# Editor and OS noise
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store

@@ -1,0 +1,154 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 28,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "dev",
+      "displayName": "Debug with tests",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/dev",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "VITALS_BUILD_TESTS": "ON"
+      }
+    },
+    {
+      "name": "strict",
+      "inherits": "dev",
+      "displayName": "Debug + full warning matrix + Werror",
+      "binaryDir": "${sourceDir}/build/strict",
+      "cacheVariables": {
+        "VITALS_STRICT": "ON"
+      }
+    },
+    {
+      "name": "fallbacks",
+      "inherits": "dev",
+      "displayName": "Debug with every optional feature disabled",
+      "binaryDir": "${sourceDir}/build/fallbacks",
+      "cacheVariables": {
+        "VITALS_FORCE_FALLBACKS": "ON"
+      }
+    },
+    {
+      "name": "release",
+      "displayName": "Release",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/release",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "VITALS_BUILD_TESTS": "OFF",
+        "CMAKE_CXX_FLAGS_RELEASE": "-O2 -DNDEBUG"
+      }
+    },
+    {
+      "name": "asan",
+      "inherits": "dev",
+      "displayName": "AddressSanitizer",
+      "binaryDir": "${sourceDir}/build/asan",
+      "cacheVariables": {
+        "VITALS_SANITIZE": "address"
+      }
+    },
+    {
+      "name": "ubsan",
+      "inherits": "dev",
+      "displayName": "UndefinedBehaviorSanitizer",
+      "binaryDir": "${sourceDir}/build/ubsan",
+      "cacheVariables": {
+        "VITALS_SANITIZE": "undefined"
+      }
+    },
+    {
+      "name": "tsan",
+      "inherits": "dev",
+      "displayName": "ThreadSanitizer",
+      "binaryDir": "${sourceDir}/build/tsan",
+      "cacheVariables": {
+        "VITALS_SANITIZE": "thread"
+      }
+    },
+    {
+      "name": "musl-static",
+      "displayName": "Static (musl; build inside Alpine)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/musl",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "VITALS_BUILD_TESTS": "ON",
+        "CMAKE_EXE_LINKER_FLAGS": "-static"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "dev",
+      "configurePreset": "dev"
+    },
+    {
+      "name": "strict",
+      "configurePreset": "strict"
+    },
+    {
+      "name": "fallbacks",
+      "configurePreset": "fallbacks"
+    },
+    {
+      "name": "release",
+      "configurePreset": "release"
+    },
+    {
+      "name": "asan",
+      "configurePreset": "asan"
+    },
+    {
+      "name": "ubsan",
+      "configurePreset": "ubsan"
+    },
+    {
+      "name": "tsan",
+      "configurePreset": "tsan"
+    },
+    {
+      "name": "musl-static",
+      "configurePreset": "musl-static"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "dev",
+      "configurePreset": "dev",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "asan",
+      "configurePreset": "asan",
+      "output": {
+        "outputOnFailure": true
+      },
+      "environment": {
+        "ASAN_OPTIONS": "detect_leaks=1:abort_on_error=0"
+      }
+    },
+    {
+      "name": "ubsan",
+      "configurePreset": "ubsan",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "tsan",
+      "configurePreset": "tsan",
+      "output": {
+        "outputOnFailure": true
+      }
+    }
+  ]
+}

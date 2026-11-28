@@ -1,0 +1,391 @@
+#!/usr/bin/env python3
+"""Drives the real dashboard through a pty and asserts observable behaviour.
+
+The pty byte stream is replayed into a small screen model, so assertions are
+made against what a user would actually see rather than against escape-code
+fragments. Run: python3 tests/monitor_smoke.py <path-to-vitals>
+Exit status 0 means every assertion held.
+"""
+import fcntl
+import os
+import pty
+import select
+import signal
+import struct
+import sys
+import termios
+import time
+import unicodedata
+
+BINARY = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else "build/dev/vitals")
+failures = []
+
+
+def check(name, condition, detail=""):
+    if condition:
+        print(f"ok   {name}")
+    else:
+        failures.append(name)
+        print(f"FAIL {name} {detail}")
+
+
+class Screen:
+    """Just enough of a terminal to reconstruct the visible grid."""
+
+    def __init__(self, rows=24, cols=80):
+        self.rows, self.cols = rows, cols
+        self.grid = [[" "] * cols for _ in range(rows)]
+        self.styles = [[None] * cols for _ in range(rows)]
+        self.fg = None
+        self.bg = None
+        self.r = self.c = 0
+        self.pending = bytearray()
+
+    def resize(self, rows, cols):
+        self.rows, self.cols = rows, cols
+        self.grid = [[" "] * cols for _ in range(rows)]
+        self.styles = [[None] * cols for _ in range(rows)]
+        self.r = self.c = 0
+        self.pending.clear()
+
+    def feed(self, data):
+        # Escape sequences and UTF-8 characters can be split across reads; keep
+        # the tail until the next chunk completes it.
+        data = self.pending + data
+        self.pending = bytearray()
+        i, n = 0, len(data)
+        while i < n:
+            byte = data[i]
+            if byte == 0x1B:
+                if i + 1 >= n:
+                    self.pending = bytearray(data[i:])
+                    return
+                if data[i + 1] != ord("["):
+                    i += 2
+                    continue
+                j = i + 2
+                while j < n and not 0x40 <= data[j] <= 0x7E:
+                    j += 1
+                if j >= n:
+                    self.pending = bytearray(data[i:])
+                    return
+                self._csi(bytes(data[i + 2:j]).decode("ascii", "replace"), chr(data[j]))
+                i = j + 1
+                continue
+            char, length = self._utf8(data, i)
+            if char is None:
+                self.pending = bytearray(data[i:])
+                return
+            i += length
+            self._put(char)
+
+    def _utf8(self, data, i):
+        if data[i] < 0x80:
+            return chr(data[i]), 1
+        for length in (2, 3, 4):
+            if i + length > len(data):
+                return None, 0  # incomplete, wait for the next chunk
+            try:
+                return bytes(data[i:i + length]).decode("utf-8"), length
+            except UnicodeDecodeError:
+                continue
+        return "?", 1
+
+    def _put(self, char):
+        if char == "\r":
+            self.c = 0
+            return
+        if char == "\n":
+            self.r = min(self.r + 1, self.rows - 1)
+            return
+        width = 2 if unicodedata.east_asian_width(char) in ("W", "F") else 1
+        if self.r < self.rows and self.c < self.cols:
+            self.grid[self.r][self.c] = char
+            self.styles[self.r][self.c] = (self.fg, self.bg)
+            for k in range(1, width):
+                if self.c + k < self.cols:
+                    self.grid[self.r][self.c + k] = ""
+                    self.styles[self.r][self.c + k] = (self.fg, self.bg)
+        self.c += width
+
+    def _csi(self, params, final):
+        numbers = []
+        if params:
+            for part in params.lstrip("?").split(";"):
+                numbers.append(int(part) if part.isdigit() else 0)
+
+        def arg(index, default=1):
+            return numbers[index] if index < len(numbers) and numbers[index] else default
+
+        if final == "m":
+            # SGR: track the truecolor foreground/background so invisible-text
+            # regressions (fg == bg, once the canvas was painted in the body
+            # text colour) can be caught by assertion instead of by eye.
+            if not params or params == "0":
+                self.fg = None
+                self.bg = None
+            else:
+                parts = params.split(";")
+                i = 0
+                while i < len(parts):
+                    if parts[i] in ("38", "48") and i + 1 < len(parts):
+                        mode = parts[i + 1]
+                        if mode == "2" and i + 4 < len(parts):
+                            rgb = tuple(int(parts[i + 2 + k]) for k in range(3))
+                            if parts[i] == "38":
+                                self.fg = rgb
+                            else:
+                                self.bg = rgb
+                            i += 5
+                            continue
+                        if mode == "5" and i + 2 < len(parts):
+                            indexed = ("idx", int(parts[i + 2]))
+                            if parts[i] == "38":
+                                self.fg = indexed
+                            else:
+                                self.bg = indexed
+                            i += 3
+                            continue
+                    i += 1
+        elif final == "H":
+            self.r = max(0, min(self.rows - 1, arg(0) - 1))
+            self.c = max(0, min(self.cols - 1, arg(1) - 1))
+        elif final == "J":
+            mode = numbers[0] if numbers else 0
+            if mode in (2, 3):
+                self.grid = [[" "] * self.cols for _ in range(self.rows)]
+            elif mode == 0:
+                for c in range(self.c, self.cols):
+                    self.grid[self.r][c] = " "
+                for r in range(self.r + 1, self.rows):
+                    self.grid[r] = [" "] * self.cols
+        elif final == "K":
+            for c in range(self.c, self.cols):
+                self.grid[self.r][c] = " "
+
+    def text(self):
+        return "\n".join("".join(row) for row in self.grid)
+
+    def invisible_cells(self):
+        """Cells where visible text carries fg == bg, i.e. unreadable."""
+        out = []
+        for r, row in enumerate(self.grid):
+            for c, char in enumerate(row):
+                if not char or char == " ":
+                    continue
+                style = self.styles[r][c]
+                if style and style[0] is not None and style[0] == style[1]:
+                    out.append((r, c, char, style))
+        return out
+
+
+class Session:
+    def __init__(self, args, env=None, rows=40, cols=120):
+        self.pid, self.fd = pty.fork()
+        if self.pid == 0:
+            if env:
+                os.environ.update(env)
+            os.execv(BINARY, [BINARY] + args)
+        self.buffer = bytearray()
+        self.screen = Screen(rows, cols)
+        self.resize(rows, cols)
+
+    def read_for(self, seconds):
+        end = time.time() + seconds
+        while time.time() < end:
+            ready, _, _ = select.select([self.fd], [], [], 0.05)
+            if ready:
+                try:
+                    data = os.read(self.fd, 65536)
+                except OSError:
+                    return
+                if not data:
+                    return
+                self.buffer.extend(data)
+                self.screen.feed(data)
+
+    def send(self, text):
+        os.write(self.fd, text.encode())
+
+    def resize(self, rows, cols):
+        fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+        os.kill(self.pid, signal.SIGWINCH)
+        self.screen.resize(rows, cols)
+
+    def text(self):
+        return self.screen.text()
+
+    def wait(self, timeout=5.0):
+        end = time.time() + timeout
+        while time.time() < end:
+            pid, status = os.waitpid(self.pid, os.WNOHANG)
+            if pid != 0:
+                return os.waitstatus_to_exitcode(status)
+            self.read_for(0.05)
+        return None
+
+
+def main():
+    # Truecolor capabilities so the colour assertions below actually exercise
+    # the SGR stream; without them the app emits no colours at all.
+    session = Session(["monitor", "--interval", "250ms", "--no-mouse"],
+                      {"TERM": "xterm-256color", "COLORTERM": "truecolor"})
+    session.read_for(2.0)
+    raw = bytes(session.buffer)
+    text = session.text()
+    check("dashboard renders CPU panel", "CPU" in text)
+    check("dashboard renders memory panel", "MEMORY" in text)
+    check("dashboard renders disk panel", "DISK" in text)
+    check("dashboard renders network panel", "NETWORK" in text)
+    check("dashboard renders process table", "PROCESSES" in text)
+    check("dashboard shows a PID column", "PID" in text)
+    check("dashboard shows load in the header", "load " in text)
+    check("dashboard shows uptime in the header", "up " in text)
+    check("header shows the active interval", "250ms" in text)
+    check("dashboard paints its canvas", b"\x1b[48;2;" in raw)
+    check("no cell is painted with fg equal to bg", not session.screen.invisible_cells())
+    check("dashboard enters the alternate screen", b"\x1b[?1049h" in raw)
+    check("dashboard hides the cursor", b"\x1b[?25l" in raw)
+
+    session.send("p")
+    session.read_for(0.6)
+    text = session.text()
+    check("pause is visible", "[PAUSED" in text)
+    check("pause shows when the values were taken", "PAUSED @" in text)
+    session.send("p")
+    session.read_for(0.4)
+
+    session.send("/zzzz\r")
+    session.read_for(0.8)
+    check("filter shows a no-match state", "no match for 'zzzz'" in session.text())
+
+    session.send("/")
+    session.read_for(0.3)
+    session.send("\x7f\x7f\x7f\x7f\r")  # erase and accept: full list returns
+    session.read_for(0.6)
+    check("clearing the filter restores the list",
+          "no match" not in session.text() and "PROCESSES" in session.text())
+
+    session.send("s")
+    session.read_for(0.4)
+    # The sort mark is an arrow in a UTF-8 terminal and ^/v in ASCII mode.
+    text = session.text()
+    check("sort moves to the memory column",
+          "MEMv" in text or "MEM\u25bc" in text)
+    session.send("r")
+    session.read_for(0.4)
+    text = session.text()
+    check("reverse flips the sort glyph",
+          "MEM^" in text or "MEM\u25b2" in text)
+
+    session.send("?")
+    session.read_for(0.6)
+    text = session.text()
+    check("help lists every binding",
+          "KEYS" in text and "filter processes" in text and "close this help" in text)
+    check("help hides the data panels", "MEMORY" not in text)
+    session.send("q")
+    session.read_for(0.5)
+    check("closing help restores the dashboard", "MEMORY" in session.text())
+
+    session.send("t")
+    session.read_for(0.6)
+    check("theme toggle is visible", "[light]" in session.text())
+    session.send("t")
+    session.read_for(0.6)
+    check("theme toggle reaches high contrast", "[HC]" in session.text())
+    session.send("t")
+    session.read_for(0.3)
+
+    session.send("5")
+    session.read_for(0.5)
+    check("number key focuses the process panel", "focus:processes" in session.text())
+    session.send("1")
+    session.read_for(0.3)
+
+    session.send("\x1b[<0;5;3M")  # left click inside the CPU panel
+    session.read_for(0.5)
+    check("mouse click focuses a panel", "focus:cpu" in session.text())
+
+    # Find the process heading row on screen rather than assuming the layout.
+    lines = session.text().splitlines()
+    heading = next(i for i, line in enumerate(lines) if "PID" in line and "USER" in line)
+    user_column = lines[heading].index("USER")
+    session.send(f"\x1b[<0;{user_column + 1};{heading + 1}M")
+    session.read_for(0.5)
+    text = session.text()
+    check("clicking a column header sorts by it",
+          "USER^" in text or "USER\u25b2" in text)
+
+    # A large terminal must show every core the CPU reports, not the first
+    # handful; 8 threads is the smallest common many-core layout.
+    session.resize(48, 240)
+    session.read_for(1.0)
+    text = session.text()
+    check("big terminal shows every core",
+          all(f"c{i}" in text for i in range(8)),
+          "missing " + ", ".join(f"c{i}" for i in range(8) if f"c{i}" not in text))
+    check("wide layout keeps the process table", "PROCESSES" in text)
+    check("wide terminal stays readable", not session.screen.invisible_cells())
+    session.resize(40, 120)
+    session.read_for(0.6)
+
+    session.buffer.clear()
+    session.resize(14, 60)
+    session.read_for(0.8)
+    text = session.text()
+    check("short terminal summarises disk and network", " DISK " in text and " NET " in text)
+    check("short terminal keeps the process table", "PROCESSES" in text)
+    check("short terminal stays within its width",
+          all(len(line) <= 60 for line in text.splitlines()))
+
+    session.resize(8, 50)
+    session.read_for(0.8)
+    check("below-minimum size shows a message", "too small" in session.text())
+
+    session.resize(40, 120)
+    session.read_for(0.6)
+    check("restores the full layout after growing", "MEMORY" in session.text())
+
+    session.send("q")
+    status = session.wait()
+    check("q exits with status 0", status == 0, f"got {status}")
+
+    for sig, name in ((signal.SIGINT, "SIGINT"), (signal.SIGTERM, "SIGTERM"),
+                      (signal.SIGHUP, "SIGHUP")):
+        session = Session(["monitor", "--interval", "250ms", "--no-mouse"])
+        session.read_for(1.2)
+        os.kill(session.pid, sig)
+        status = session.wait()
+        tail = bytes(session.buffer)
+        check(f"{name} exits", status is not None, f"got {status}")
+        check(f"{name} restores the cursor", b"\x1b[?25h" in tail)
+        check(f"{name} leaves the alternate screen", b"\x1b[?1049l" in tail)
+
+    # Fault injection is compiled into debug builds only. On a release binary
+    # the variable is ignored, so the probe stays alive and the three checks are
+    # skipped rather than reported as failures.
+    failing = Session(["monitor", "--interval", "250ms", "--no-mouse"],
+                      {"VITALS_TEST_FAIL_AFTER_INIT": "1"})
+    failing.read_for(1.0)
+    status = failing.wait(timeout=0.5)
+    if status is None:
+        print("skip startup-failure checks (binary has no fault injection)")
+        os.kill(failing.pid, signal.SIGTERM)
+        failing.wait()
+    else:
+        tail = bytes(failing.buffer)
+        check("startup failure exits 1", status == 1, f"got {status}")
+        check("startup failure restores the cursor", b"\x1b[?25h" in tail)
+        check("startup failure leaves the alternate screen", b"\x1b[?1049l" in tail)
+
+    print()
+    if failures:
+        print(f"{len(failures)} failure(s): {', '.join(failures)}")
+        return 1
+    print("all dashboard checks passed")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
