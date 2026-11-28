@@ -139,12 +139,19 @@ void Frame::bar(int x, int y, int length, double fraction, Style filled, Style e
   if (length <= 0) return;
   const double clamped = std::clamp(fraction, 0.0, 1.0);
   const int filled_cells = static_cast<int>(std::lround(clamped * static_cast<double>(length)));
+  // The unfilled part is a solid strip painted in the empty colour's own
+  // background, not a faint shade glyph: the gauge keeps a visible track, so a
+  // short bar reads as a short bar rather than as a floating stub. In a
+  // terminal with no colour support the strip disappears and the numeric
+  // value stays authoritative.
+  Style track = empty;
+  if (track.bg == ColorRole::Default) track.bg = track.fg;
   for (int i = 0; i < length; ++i) {
     if (x + i < 0 || x + i >= width_ || y < 0 || y >= height_) continue;
     Cell& cell = at(x + i, y);
     const bool on = i < filled_cells;
-    cell.text = ascii ? (on ? "#" : "-") : (on ? "\u2588" : "\u2591");
-    cell.style = on ? filled : empty;
+    cell.text = ascii ? (on ? "#" : "-") : (on ? "\u2588" : " ");
+    cell.style = on ? filled : (ascii ? empty : track);
     cell.width = 1;
     cell.continuation = false;
   }

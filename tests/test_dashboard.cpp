@@ -290,10 +290,10 @@ VT_TEST(dashboard_marks_the_focused_panel_twice_over) {
   bool found_focus_border = false;
   for (int y = 0; y < frame.height(); ++y) {
     for (int x = 0; x < frame.width(); ++x) {
-      if (frame.at(x, y).style.fg == ColorRole::Focus) found_focus_border = true;
+      if (frame.at(x, y).style.fg == ColorRole::Accent) found_focus_border = true;
     }
   }
-  VT_CHECK(found_focus_border);
+  VT_CHECK(found_focus_border);  // the focused panel's border takes the accent
 }
 
 VT_TEST(dashboard_with_two_thousand_processes_stays_bounded) {
@@ -415,6 +415,49 @@ VT_TEST(dashboard_below_the_wide_threshold_keeps_the_stack) {
   VT_CHECK(count >= 5);
 }
 
+VT_TEST(dashboard_network_orders_live_links_first_and_admits_overflow) {
+  Snapshot snapshot = fake_snapshot();
+  std::vector<NetSample> ifaces;
+  NetSample live;
+  live.name = "live0";
+  live.state = "up";
+  live.ipv4 = "10.0.0.2";
+  live.rx_bps = 4096.0;
+  live.tx_bps = 1024.0;
+  ifaces.push_back(live);
+  for (int i = 0; i < 6; ++i) {
+    NetSample idle;
+    idle.name = "idle" + std::to_string(i);
+    idle.state = "down";
+    idle.ipv4 = "10.0.1." + std::to_string(i);
+    idle.rx_bps = 0.0;
+    idle.tx_bps = 0.0;
+    ifaces.push_back(idle);
+  }
+  snapshot.net = Metric<std::vector<NetSample>>::ok(std::move(ifaces), SourceId{"test"});
+
+  const auto text = render(build_dashboard(80, 24, snapshot, DashboardState{}, plain_caps()));
+  VT_CHECK(text.find("live0") != std::string::npos);
+  VT_CHECK(text.find("idle0") != std::string::npos);
+  VT_CHECK(text.find("live0") < text.find("idle0"));  // traffic beats the idle tail
+  VT_CHECK(text.find("more interfaces") != std::string::npos);
+}
+
+VT_TEST(dashboard_process_cpu_severity_colours_the_cell) {
+  // The fixture has no other source of Critical: memory is a quarter full,
+  // disks are not critical, sensors are absent. So every Critical cell must
+  // come from the 96% process's CPU reading.
+  const auto snapshot = with_processes({process(10, "hotproc", "u", 96.0, 10)});
+  const auto frame = build_dashboard(120, 30, snapshot, DashboardState{}, plain_caps());
+  int critical_cells = 0;
+  for (int y = 0; y < frame.height(); ++y) {
+    for (int x = 0; x < frame.width(); ++x) {
+      if (frame.at(x, y).style.fg == ColorRole::Critical) ++critical_cells;
+    }
+  }
+  VT_CHECK(critical_cells >= 4);  // "96.0" is four cells
+}
+
 VT_TEST(dashboard_sensor_strip_only_when_source_speaks) {
   Snapshot snapshot = fake_snapshot();
   linux_sources::SensorSet sensors;
@@ -427,12 +470,13 @@ VT_TEST(dashboard_sensor_strip_only_when_source_speaks) {
   snapshot.sensors = Metric<linux_sources::SensorSet>::ok(std::move(sensors), SourceId{"/sys/class/hwmon"});
 
   const auto text = render(build_dashboard(240, 47, snapshot, DashboardState{}, plain_caps()));
-  VT_CHECK(text.find("87C") != std::string::npos ||
-           text.find("87\u00b0C") != std::string::npos);  // the hottest reading wins
-  VT_CHECK(text.find("batt 80% Discharging") != std::string::npos);
+  VT_CHECK(text.find("SENSORS") != std::string::npos);
+  VT_CHECK(text.find("87.0\u00b0C") != std::string::npos);  // the hottest reading wins
+  VT_CHECK(text.find("battery") != std::string::npos);
+  VT_CHECK(text.find("80% Discharging") != std::string::npos);
 
   const auto without = render(build_dashboard(240, 47, fake_snapshot(), DashboardState{}, plain_caps()));
-  VT_CHECK(without.find("batt") == std::string::npos);  // absent source stays absent
+  VT_CHECK(without.find("SENSORS") == std::string::npos);  // absent source stays absent
 }
 
 VT_TEST(dashboard_regions_cover_the_screen_without_overlap) {

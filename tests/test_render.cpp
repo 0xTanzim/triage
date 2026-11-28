@@ -58,6 +58,17 @@ VT_TEST(frame_bar_fills_proportionally) {
   VT_CHECK_EQ(filled, 5);
 }
 
+VT_TEST(frame_bar_track_paints_a_solid_background) {
+  // The unfilled part of a bar is a filled strip, not a faint glyph: without
+  // it a short bar reads as a floating stub with no scale.
+  Frame frame(10, 1);
+  frame.fill(Style{});
+  frame.bar(0, 0, 10, 0.3, Style{ColorRole::Bar}, Style{ColorRole::BarEmpty}, false);
+  VT_CHECK_EQ(frame.at(0, 0).text, std::string{"\u2588"});
+  VT_CHECK_EQ(frame.at(9, 0).text, std::string{" "});
+  VT_CHECK(frame.at(9, 0).style.bg == ColorRole::BarEmpty);
+}
+
 VT_TEST(frame_sparkline_maps_levels) {
   Frame frame(4, 1);
   frame.fill(Style{});
