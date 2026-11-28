@@ -141,7 +141,9 @@ src/app/         bindings table, interaction state machine, history, event loop
 tests/           unit, fixture, fuzz, guardrail, process-level tests
 ```
 
-`docs/json-schema.md` documents the machine-readable contract.
+`docs/json-schema.md` documents the machine-readable contract. Architecture
+decisions are recorded in `docs/adr/` (see `0001-tui-technology.md` for why the
+terminal backend and renderer are in-house).
 
 ## Tests
 
