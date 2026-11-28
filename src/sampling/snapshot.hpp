@@ -30,7 +30,9 @@ struct CpuSample {
   std::optional<double> total_percent;
   std::vector<std::optional<double>> core_percent;
   std::vector<std::optional<double>> core_mhz;
-  double load1{0}, load5{0}, load15{0};
+  // Absent when /proc/loadavg could not be read. A default zero here would be
+  // an invented measurement, which the product rules forbid.
+  std::optional<double> load1, load5, load15;
   std::optional<double> context_switches_per_sec;
   std::uint64_t procs_running{0};
 };

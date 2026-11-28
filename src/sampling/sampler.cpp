@@ -88,9 +88,15 @@ void Sampler::stop() {
 
 void Sampler::tick(std::shared_ptr<Shared> shared, SamplerOptions options) {
   std::unique_lock lock(shared->mutex);
+  bool first = true;
   while (!shared->stop) {
-    shared->done_cv.wait_for(lock, options.interval, [&] { return shared->stop; });
-    if (shared->stop) break;
+    // The first sample is requested immediately: waiting a whole interval
+    // first leaves the dashboard saying "collecting" for up to 10 s.
+    if (!first) {
+      shared->done_cv.wait_for(lock, options.interval, [&] { return shared->stop; });
+      if (shared->stop) break;
+    }
+    first = false;
     if (shared->busy) {
       ++shared->skipped;
       continue;

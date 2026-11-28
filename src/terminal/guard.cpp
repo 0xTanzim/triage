@@ -48,6 +48,11 @@ TerminalGuard::TerminalGuard(int in_fd, int out_fd, Capabilities caps, bool mous
   write_all(out_fd_, enable_sequences(caps, mouse));
 }
 
+void TerminalGuard::enable_mouse() {
+  if (!active_) return;
+  write_all(out_fd_, "\x1b[?1000h\x1b[?1006h");
+}
+
 TerminalGuard::~TerminalGuard() {
   if (!active_) return;
   write_all(out_fd_, restore_);

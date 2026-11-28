@@ -142,9 +142,9 @@ void write_cpu(Json& j, const CpuSample& c) {
   j.key("per_core_percent"); j.begin_array();
   for (const auto& core : c.core_percent) write_optional_number(j, core);
   j.end_array();
-  j.key("load_1"); j.number(c.load1);
-  j.key("load_5"); j.number(c.load5);
-  j.key("load_15"); j.number(c.load15);
+  j.key("load_1"); write_optional_number(j, c.load1);
+  j.key("load_5"); write_optional_number(j, c.load5);
+  j.key("load_15"); write_optional_number(j, c.load15);
   j.key("context_switches_per_sec"); write_optional_number(j, c.context_switches_per_sec);
   j.key("procs_running"); j.number(c.procs_running);
 }

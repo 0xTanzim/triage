@@ -110,11 +110,11 @@ from `/proc/<pid>/{stat,status}`:
 | 90 seconds, real ptyxis window (Wayland) | 0.63 % | 6.7 MiB |
 
 Both targets are met (< 1 % CPU, < 50 MiB). This came from sampling tiers (the
-proc scan every 5 s, `hwmon` on its own period and off in the dashboard, static
-tables cached), an eventfd from the sampler instead of a 60 ms UI poll, and a
-single-read proc helper. Each value that is intentionally older than the tick
-carries its age in the UI. Method: ticks from `/proc/<pid>/stat` fields 14+15,
-`CLK_TCK` from `sysconf`.
+proc scan every 5 s, `hwmon` on its own 10–60 s period feeding the SENSORS
+card, static tables cached), an eventfd from the sampler instead of a 60 ms UI
+poll, and a single-read proc helper. Each value that is intentionally older
+than the tick carries its age in the UI. Method: ticks from `/proc/<pid>/stat`
+fields 14+15, `CLK_TCK` from `sysconf`.
 
 ## Layout
 

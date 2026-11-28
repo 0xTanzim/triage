@@ -32,6 +32,11 @@ std::string joined(std::string_view text, std::string_view separator) {
   return std::string(text) + std::string(separator);
 }
 
+// Untrusted display text: mount points, interface names, sensor labels and
+// user names all come from the system. Sanitise here, at the rendering
+// boundary, never in the parsers: the JSON contract must carry exact bytes.
+std::string clean(std::string_view text) { return sanitize_for_display(text); }
+
 // An age only becomes worth showing once the value is visibly older than the
 // tick; before that it is simply "this tick's value".
 std::string age_text(std::chrono::milliseconds age) {
@@ -102,8 +107,9 @@ void header(Frame& frame, const Box& box, const Snapshot& snapshot, const Dashbo
 
   if (snapshot.system.available()) {
     const auto& system = *snapshot.system;
-    append(system.hostname);
-    std::string os = system.os_name.empty() ? system.kernel : system.os_name;
+    append(sanitize_for_display(system.hostname));
+    std::string os =
+        sanitize_for_display(system.os_name.empty() ? system.kernel : system.os_name);
     // "Fedora Linux 44 (Workstation Edition)" truncates into "(Work..."; the
     // parenthetical is edition trivia, so drop it before fitting.
     if (const auto paren = os.find(" ("); paren != std::string::npos) os.resize(paren);
@@ -111,7 +117,11 @@ void header(Frame& frame, const Box& box, const Snapshot& snapshot, const Dashbo
   }
   if (snapshot.cpu.available()) {
     const auto& cpu = *snapshot.cpu;
-    append(std::format("load {:.2f} {:.2f} {:.2f}", cpu.load1, cpu.load5, cpu.load15));
+    // Load averages are optional: /proc/loadavg can be unreadable even though
+    // /proc/stat worked. No reading means no segment, never "load 0.00".
+    if (cpu.load1.has_value() && cpu.load5.has_value() && cpu.load15.has_value()) {
+      append(std::format("load {:.2f} {:.2f} {:.2f}", *cpu.load1, *cpu.load5, *cpu.load15));
+    }
   }
   if (snapshot.system.available() && snapshot.system->uptime_seconds.has_value()) {
     append(std::format("up {}",
@@ -129,14 +139,14 @@ void header(Frame& frame, const Box& box, const Snapshot& snapshot, const Dashbo
 // One-row form used when the terminal is too short for a full panel. The title
 // stays, the box does not.
 void compact_panel(Frame& frame, const Box& box, std::string_view title, const std::string& body,
-                   bool focused) {
+                   bool ascii, bool focused) {
   if (box.h < 1) return;
   frame.fill_rect(box.x, box.y, box.w, 1, Style{ColorRole::Default});
-  const auto style = Style{focused ? ColorRole::Focus : ColorRole::Header, ColorRole::Default,
+  const auto style = Style{focused ? ColorRole::Accent : ColorRole::Header, ColorRole::Default,
                            true};
   frame.put_text(box.x, box.y, std::format(" {} ", title), style);
   frame.put_text(box.x + static_cast<int>(title.size()) + 2, box.y,
-                 fit(body, box.w - static_cast<int>(title.size()) - 4, false),
+                 fit(body, box.w - static_cast<int>(title.size()) - 4, ascii),
                  Style{ColorRole::Default});
 }
 
@@ -169,7 +179,7 @@ std::string disk_summary(const std::vector<DiskSample>& disks) {
     if (shown == 4) break;
     if (!mount_visible(d)) continue;
     if (!out.empty()) out += "  ";
-    out += std::format("{} {:.0f}%", d.mount_point, d.use_percent);
+    out += std::format("{} {:.0f}%", clean(d.mount_point), d.use_percent);
     ++shown;
   }
   return out;
@@ -184,8 +194,8 @@ std::string net_summary(const std::vector<NetSample>& ifaces, bool ascii) {
     if (!out.empty()) out += "  ";
     const std::string rx = n.rx_bps.has_value() ? format_rate(BytesPerSec{*n.rx_bps}) : "-";
     const std::string tx = n.tx_bps.has_value() ? format_rate(BytesPerSec{*n.tx_bps}) : "-";
-    out += ascii ? std::format("{} rx {} tx {}", n.name, rx, tx)
-                 : std::format("{} \u2193{} \u2191{}", n.name, rx, tx);
+    out += ascii ? std::format("{} rx {} tx {}", clean(n.name), rx, tx)
+                 : std::format("{} \u2193{} \u2191{}", clean(n.name), rx, tx);
     ++shown;
   }
   return out;
@@ -206,10 +216,15 @@ int core_rows(std::size_t cores, int columns) {
 void draw_core_bar(Frame& frame, int x, int y, int bar_width, std::size_t index,
                    const std::optional<double>& percent, bool ascii) {
   frame.put_text(x, y, std::format("c{:<2}", index), Style{ColorRole::Dim});
-  frame.bar(x + 4, y, bar_width, percent.value_or(0.0) / 100.0, Style{ColorRole::Bar},
+  if (!percent.has_value()) {
+    // A core with no delta this tick is not idle; it is unread. Render the
+    // dash where the value belongs and leave the track unpainted.
+    frame.put_text(x + 5 + bar_width, y, "--", Style{ColorRole::Dim});
+    return;
+  }
+  frame.bar(x + 4, y, bar_width, *percent / 100.0, Style{ColorRole::Bar},
             Style{ColorRole::BarEmpty}, ascii);
-  frame.put_text(x + 5 + bar_width, y,
-                 percent.has_value() ? std::format("{:>4.0f}%", *percent) : std::string("  --"),
+  frame.put_text(x + 5 + bar_width, y, std::format("{:>4.0f}%", *percent),
                  Style{ColorRole::Default});
 }
 
@@ -341,7 +356,7 @@ void disk_panel(Frame& frame, const Box& box, const Snapshot& snapshot, bool asc
       compact_panel(frame, box, "DISK",
                     snapshot.disks.available() ? disk_summary(*snapshot.disks)
                                                : unavailable_text(snapshot, kSectionDisks, ascii),
-                    focused);
+                    ascii, focused);
     }
     return;
   }
@@ -359,17 +374,16 @@ void disk_panel(Frame& frame, const Box& box, const Snapshot& snapshot, bool asc
   for (const auto& d : *snapshot.disks) {
     if (row >= box.y + box.h - 1) break;
     if (!mount_visible(d)) continue;
+    const std::string mount = clean(d.mount_point);
     const auto tail = std::format("{} / {}", format_bytes(d.used), format_bytes(d.total));
     const int tail_width = display_width(tail);
     int mount_width = 18;
     std::string percent = std::format("{:>6.1f}%", d.use_percent);
-    auto head = std::format("{:<{}} {}", fit(d.mount_point, mount_width, ascii), mount_width,
-                            percent);
+    auto head = std::format("{:<{}} {}", fit(mount, mount_width, ascii), mount_width, percent);
     if (display_width(head) + 1 + 6 + 1 + tail_width > content) {
       mount_width = 12;
       percent = std::format("{:>5.1f}%", d.use_percent);
-      head = std::format("{:<{}} {}", fit(d.mount_point, mount_width, ascii), mount_width,
-                         percent);
+      head = std::format("{:<{}} {}", fit(mount, mount_width, ascii), mount_width, percent);
     }
     const int head_width = display_width(head);
     const int bar_x = box.x + 2 + head_width + 1;
@@ -384,8 +398,8 @@ void disk_panel(Frame& frame, const Box& box, const Snapshot& snapshot, bool asc
       frame.put_text(box.x + box.w - 2 - tail_width, row, tail, Style{ColorRole::Default});
     } else {
       frame.put_text(box.x + 2, row,
-                     fit(std::format("{:<{}} {}", fit(d.mount_point, mount_width, ascii),
-                                     mount_width, percent),
+                     fit(std::format("{:<{}} {}", fit(mount, mount_width, ascii), mount_width,
+                                     percent),
                          content, ascii),
                      Style{ColorRole::Default});
       frame.put_text(box.x + box.w - 2 - tail_width, row, tail, Style{ColorRole::Default});
@@ -409,7 +423,7 @@ void network_panel(Frame& frame, const Box& box, const Snapshot& snapshot,
                     snapshot.net.available()
                         ? net_summary(*snapshot.net, ascii)
                         : unavailable_text(snapshot, kSectionNetwork, ascii),
-                    focused);
+                    ascii, focused);
     }
     return;
   }
@@ -460,11 +474,12 @@ void network_panel(Frame& frame, const Box& box, const Snapshot& snapshot,
             : std::string{};
     // The rates are the point of the row; the address is secondary. A narrow
     // gauge column drops the IPv4 field rather than clip the rates off.
+    const std::string name = clean(n.name);
+    const std::string state_text = clean(n.state.empty() ? "?" : n.state);
     const std::string line =
         box.w >= 68
-            ? std::format("{:<10} {:<8} {:<15} {}", n.name, n.state.empty() ? "?" : n.state,
-                          n.ipv4, rates)
-            : std::format("{:<10} {:<6} {}", n.name, n.state.empty() ? "?" : n.state, rates);
+            ? std::format("{:<10} {:<8} {:<15} {}", name, state_text, clean(n.ipv4), rates)
+            : std::format("{:<10} {:<6} {}", name, state_text, rates);
     // An interface with no traffic recedes; a busy one stands out. State text
     // stays on every row, so colour is never the only signal.
     frame.put_text(box.x + 2, row, fit(line, box.w - 4, ascii),
@@ -504,18 +519,21 @@ std::string sensors_summary(const Snapshot& snapshot, bool ascii) {
     hottest_label = t.label;
   }
   if (!hottest_label.empty()) {
-    out += std::format("{:.0f}\u00b0C {}", hottest, hottest_label);
+    out += ascii ? std::format("{:.0f}C {}", hottest, hottest_label)
+                 : std::format("{:.0f}\u00b0C {}", hottest, hottest_label);
   }
   for (const auto& f : sensors.fans) {
     if (f.rpm <= 0) continue;
     if (!out.empty()) out += ascii ? " | " : " \u00b7 ";
-    out += std::format("{} {} rpm", f.label, f.rpm);
+    out += std::format("{} {} rpm", clean(f.label), f.rpm);
     break;
   }
   if (sensors.battery.has_value()) {
     if (!out.empty()) out += ascii ? " | " : " \u00b7 ";
-    out += std::format("batt {}% {}", sensors.battery->percent.value_or(0),
-                       sensors.battery->state);
+    // A battery with no readable charge level says so instead of claiming 0%.
+    out += sensors.battery->percent.has_value()
+               ? std::format("batt {}% {}", *sensors.battery->percent, sensors.battery->state)
+               : std::format("batt -- % {}", sensors.battery->state);
   }
   return out;
 }
@@ -570,7 +588,10 @@ void sensors_panel(Frame& frame, const Box& box, const Snapshot& snapshot, bool 
                            : t->celsius >= 70.0 ? ColorRole::Warn
                                                 : ColorRole::Default;
     frame.put_text(box.x + 2, row,
-                   fit(std::format("{:<14} {:>4.1f}\u00b0C", fit(t->label, 14, ascii), t->celsius),
+                   fit(ascii ? std::format("{:<14} {:>4.1f}C", fit(clean(t->label), 14, ascii),
+                                           t->celsius)
+                             : std::format("{:<14} {:>4.1f}\u00b0C",
+                                           fit(clean(t->label), 14, ascii), t->celsius),
                        box.w - 4, ascii),
                    Style{role});
     ++row;
@@ -579,7 +600,7 @@ void sensors_panel(Frame& frame, const Box& box, const Snapshot& snapshot, bool 
     if (row >= bottom) break;
     if (f.rpm == 0) continue;  // a stopped fan is not news; the battery row matters more
     frame.put_text(box.x + 2, row,
-                   fit(std::format("{:<14} {:>4} rpm", fit(f.label, 14, ascii), f.rpm),
+                   fit(std::format("{:<14} {:>4} rpm", fit(clean(f.label), 14, ascii), f.rpm),
                        box.w - 4, ascii),
                    Style{ColorRole::Dim});
     ++row;
@@ -587,9 +608,11 @@ void sensors_panel(Frame& frame, const Box& box, const Snapshot& snapshot, bool 
   if (sensors.battery.has_value() && row < bottom) {
     const auto& battery = *sensors.battery;
     const bool low = battery.percent.has_value() && *battery.percent <= 20;
+    const std::string charge = battery.percent.has_value()
+                                   ? std::format("{:>3}%", *battery.percent)
+                                   : std::string{"  --"};
     frame.put_text(box.x + 2, row,
-                   fit(std::format("{:<14} {:>3}% {}", "battery",
-                                   battery.percent.value_or(0), battery.state),
+                   fit(std::format("{:<14} {} {}", "battery", charge, clean(battery.state)),
                        box.w - 4, ascii),
                    Style{low ? ColorRole::Warn : ColorRole::Dim});
   }
@@ -703,14 +726,14 @@ void process_panel(Frame& frame, const Box& box, const Snapshot& snapshot,
       ColorRole role = ColorRole::Default;
       switch (column.sort) {
         case SortColumn::Pid: text = std::to_string(p.pid.v); break;
-        case SortColumn::User: text = p.user; right = false; break;
+        case SortColumn::User: text = clean(p.user); right = false; break;
         case SortColumn::Cpu:
           text = p.cpu_percent.has_value() ? std::format("{:.1f}", *p.cpu_percent) : "--";
           if (p.cpu_percent.has_value()) role = severity(*p.cpu_percent, ColorRole::Default);
           break;
         case SortColumn::Memory: text = format_bytes(p.rss); break;
         case SortColumn::State:
-          text = p.state;
+          text = clean(p.state);
           right = false;
           if (p.state == "running") role = ColorRole::Good;
           else if (p.state == "zombie") role = ColorRole::Critical;
@@ -938,7 +961,10 @@ LayoutPlan plan_layout(int width, int height, const Snapshot& snapshot) {
     // The process column always keeps the rest of the screen, so the left
     // column gives things up on its own: sensors, spare CPU rows, the swap
     // row, then disk and network collapse to summaries and disappear.
-    while (left_total() > left.h && show_sensors) show_sensors = false;
+    if (left_total() > left.h && show_sensors) {
+      show_sensors = false;
+      plan.hidden.push_back("sensors");
+    }
     while (left_total() > left.h && cpu_height > 3) --cpu_height;
     while (left_total() > left.h && mem_height > 3) --mem_height;
     if (left_total() > left.h) disk_mode = PanelMode::Compact;
@@ -1008,7 +1034,10 @@ LayoutPlan plan_layout(int width, int height, const Snapshot& snapshot) {
   // Sacrifice in order: the sensor strip, spare CPU rows, the swap row, then
   // the disk and network panels shrink to a single summary line each, then the
   // process table gives way. CPU and memory usage are the last things to go.
-  if (total(cpu_height, mem_height) + kProcessTarget > height) show_sensors = false;
+  if (total(cpu_height, mem_height) + kProcessTarget > height && show_sensors) {
+    show_sensors = false;
+    plan.hidden.push_back("sensors");
+  }
   while (total(cpu_height, mem_height) + kProcessTarget > height && cpu_height > 3) {
     --cpu_height;
   }

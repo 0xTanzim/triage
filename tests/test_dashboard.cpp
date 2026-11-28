@@ -458,6 +458,70 @@ VT_TEST(dashboard_process_cpu_severity_colours_the_cell) {
   VT_CHECK(critical_cells >= 4);  // "96.0" is four cells
 }
 
+VT_TEST(dashboard_never_emits_control_bytes_from_system_data) {
+  // A mount point, interface name or sensor label containing ESC must not
+  // reach the terminal: it would move the cursor or recolour it.
+  Snapshot snapshot = fake_snapshot();
+  auto disks = *snapshot.disks;
+  disks[0].mount_point = "/evil\x1b[31mred";
+  snapshot.disks = Metric<std::vector<DiskSample>>::ok(std::move(disks), SourceId{"test"});
+  auto ifaces = *snapshot.net;
+  ifaces[0].name = "eth\x1b[2J0";
+  ifaces[0].ipv4 = "10.0.0.1\x1b[1m";
+  snapshot.net = Metric<std::vector<NetSample>>::ok(std::move(ifaces), SourceId{"test"});
+  linux_sources::SensorSet sensors;
+  sensors.temps.push_back({"pkg\x1b[0m", 90.0});
+  sensors.battery = linux_sources::BatteryReading{"BAT0", 50, "Discharging", std::nullopt};
+  snapshot.sensors =
+      Metric<linux_sources::SensorSet>::ok(std::move(sensors), SourceId{"/sys/class/hwmon"});
+  auto processes = std::vector<ProcessSample>{process(9, "safe", "us\x1b[31mer", 1.0, 1)};
+  ProcessSummary summary;
+  summary.all = std::move(processes);
+  summary.total = 1;
+  snapshot.processes = Metric<ProcessSummary>::ok(std::move(summary), SourceId{"test"});
+
+  const auto wide = render(build_dashboard(190, 47, snapshot, DashboardState{}, plain_caps()));
+  VT_CHECK(wide.find('\x1b') == std::string::npos);
+  const auto narrow = render(build_dashboard(80, 24, snapshot, DashboardState{}, plain_caps(false)));
+  VT_CHECK(narrow.find('\x1b') == std::string::npos);
+}
+
+VT_TEST(dashboard_absent_load_and_battery_are_not_zero) {
+  Snapshot snapshot = fake_snapshot();
+  CpuSample cpu = *snapshot.cpu;
+  cpu.load1 = cpu.load5 = cpu.load15 = std::nullopt;
+  snapshot.cpu = Metric<CpuSample>::ok(std::move(cpu), SourceId{"test"});
+  linux_sources::SensorSet sensors;
+  sensors.battery = linux_sources::BatteryReading{"BAT0", std::nullopt, "Unknown", std::nullopt};
+  snapshot.sensors =
+      Metric<linux_sources::SensorSet>::ok(std::move(sensors), SourceId{"/sys/class/hwmon"});
+
+  const auto text = render(build_dashboard(190, 47, snapshot, DashboardState{}, plain_caps()));
+  VT_CHECK(text.find("load 0.00") == std::string::npos);   // no invented zero
+  VT_CHECK(text.find("load ") == std::string::npos);       // the segment is absent
+  VT_CHECK(text.find("0% Unknown") == std::string::npos);  // no fabricated charge
+  VT_CHECK(text.find("battery") != std::string::npos);
+  VT_CHECK(text.find("-- Unknown") != std::string::npos);  // honest placeholder
+
+  // The one-row strip form (stacked layouts keeping sensors as a strip) says
+  // the same thing.
+  const auto strip = render(build_dashboard(80, 40, snapshot, DashboardState{}, plain_caps()));
+  VT_CHECK(strip.find("batt --") != std::string::npos);
+}
+
+VT_TEST(dashboard_ascii_mode_has_no_non_ascii_sensors) {
+  Snapshot snapshot = fake_snapshot();
+  linux_sources::SensorSet sensors;
+  sensors.temps.push_back({"Package id 0", 87.0});
+  sensors.battery = linux_sources::BatteryReading{"BAT0", 55, "Charging", std::nullopt};
+  snapshot.sensors =
+      Metric<linux_sources::SensorSet>::ok(std::move(sensors), SourceId{"/sys/class/hwmon"});
+  const auto frame = build_dashboard(160, 40, snapshot, DashboardState{}, plain_caps(false));
+  for (const char c : render(frame)) {
+    VT_CHECK(static_cast<unsigned char>(c) < 0x80);
+  }
+}
+
 VT_TEST(dashboard_sensor_strip_only_when_source_speaks) {
   Snapshot snapshot = fake_snapshot();
   linux_sources::SensorSet sensors;

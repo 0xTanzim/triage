@@ -100,11 +100,16 @@ int run_monitor(const MonitorOptions& options) {
   }
   if (options.no_color) caps.color = ColorDepth::None;
 
-  const bool mouse = !options.no_mouse && probe_mouse(STDIN_FILENO, STDOUT_FILENO);
-  caps.mouse = mouse;
-
   install_handlers();
-  TerminalGuard guard(STDIN_FILENO, STDOUT_FILENO, caps, mouse);
+  // Raw mode first, then the mouse probe: a canonical pty holds back the
+  // unterminated DECRQM reply, so probing before the guard made mouse support
+  // silently unavailable. The guard is created without mouse reporting; the
+  // call below enables it only if the terminal actually answers.
+  TerminalGuard guard(STDIN_FILENO, STDOUT_FILENO, caps, false);
+  const bool mouse = !options.no_mouse && guard.active() &&
+                     probe_mouse(STDIN_FILENO, STDOUT_FILENO);
+  if (mouse) guard.enable_mouse();
+  caps.mouse = mouse;
 
 #ifdef VITALS_DEBUG_FAULTS
   // Debug-only fault injection: proves the guard restores the terminal when

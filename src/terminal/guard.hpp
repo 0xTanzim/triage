@@ -22,6 +22,11 @@ class TerminalGuard {
   [[nodiscard]] const std::string& restore_sequence() const { return restore_; }
   [[nodiscard]] int out_fd() const { return out_fd_; }
 
+  // Mouse reporting can only be probed once the terminal is in raw mode (a
+  // canonical pty withholds an unterminated reply), so the capability is
+  // discovered after the guard exists and enabled through this call.
+  void enable_mouse();
+
  private:
   int in_fd_{-1};
   int out_fd_{-1};

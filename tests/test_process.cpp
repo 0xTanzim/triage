@@ -64,6 +64,23 @@ VT_TEST(cli_info_only_filters_sections) {
   VT_CHECK(r.output.find("\"memory\"") == std::string::npos);
 }
 
+VT_TEST(cli_exit_status_matches_the_rendered_sections) {
+  // Exit 3 means "no data for what you asked for". The availability check used
+  // to omit sensors/gpu, so `--only sensors` printed values and still exited 3.
+  // The assertion stays host-independent: a dash in the output means exit 3;
+  // a rendered value means exit 0.
+  for (const std::string section : {"sensors", "gpu"}) {
+    const auto r = run_vitals("info --only " + section + " --plain");
+    const bool rendered_dash = r.output.find(" -") != std::string::npos;
+    if (r.status == 3) {
+      VT_CHECK(rendered_dash);
+    } else {
+      VT_CHECK_EQ(r.status, 0);
+      VT_CHECK(!rendered_dash);
+    }
+  }
+}
+
 VT_TEST(cli_unknown_flag_exits_two) {
   VT_CHECK_EQ(run_vitals("info --nope").status, 2);
   VT_CHECK_EQ(run_vitals("monitor --nope").status, 2);

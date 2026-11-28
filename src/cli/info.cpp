@@ -48,16 +48,20 @@ std::string render_info(const Snapshot& s, const InfoRenderOptions& o, const Cap
     return color_sequence(default_theme(), effective, ColorRole::Accent) + pad(text) +
            reset_sequence(effective);
   };
+  // Every string that came from the system is untrusted display text: a mount
+  // path or interface name containing ESC would otherwise reach the terminal.
+  const auto clean = [](std::string_view text) { return sanitize_for_display(text); };
 
   if (wanted(o.sections, kSectionSystem)) {
     if (s.system.available()) {
       const auto& v = *s.system;
-      lines.push_back(std::format("{} {}", label("host"), v.hostname));
-      std::string os = v.os_name;
+      lines.push_back(std::format("{} {}", label("host"), clean(v.hostname)));
+      std::string os = clean(v.os_name);
       if (!v.os_version.empty() && os.find(v.os_version) == std::string::npos) {
-        os.append(" ").append(v.os_version);
+        os.append(" ").append(clean(v.os_version));
       }
-      lines.push_back(std::format("{} {} · {} · {}", label("os"), os, v.kernel, v.arch));
+      lines.push_back(std::format("{} {} · {} · {}", label("os"), os, clean(v.kernel),
+                                  clean(v.arch)));
       if (v.uptime_seconds.has_value()) {
         lines.push_back(std::format("{} {}", label("uptime"),
                                     format_duration(std::chrono::seconds{
@@ -73,13 +77,19 @@ std::string render_info(const Snapshot& s, const InfoRenderOptions& o, const Cap
     if (s.cpu.available()) {
       const auto& c = *s.cpu;
       lines.push_back(std::format("{} {} · {} logical / {} physical · {}", label("cpu"),
-                                  c.model.empty() ? "unknown" : c.model, c.logical_cores,
+                                  c.model.empty() ? "unknown" : clean(c.model), c.logical_cores,
                                   c.physical_cores,
                                   c.total_percent.has_value()
                                       ? std::format("{:.1f}%", *c.total_percent)
                                       : std::string(o.plain ? "-" : kDash)));
-      lines.push_back(std::format("{} load {:.2f} {:.2f} {:.2f} · {} running",
-                                  label("load"), c.load1, c.load5, c.load15, c.procs_running));
+      if (c.load1.has_value() && c.load5.has_value() && c.load15.has_value()) {
+        lines.push_back(std::format("{} load {:.2f} {:.2f} {:.2f} · {} running",
+                                    label("load"), *c.load1, *c.load5, *c.load15,
+                                    c.procs_running));
+      } else {
+        lines.push_back(std::format("{} load {}{}", label("load"), o.plain ? "-" : kDash,
+                                    " (loadavg unreadable)"));
+      }
     } else {
       lines.push_back(std::format("{} {}{}", label("cpu"), o.plain ? "-" : kDash,
                                   explain_suffix(s.cpu, o)));
@@ -113,7 +123,7 @@ std::string render_info(const Snapshot& s, const InfoRenderOptions& o, const Cap
                            format_rate(BytesPerSec{*d.write_bps}));
         }
         lines.push_back(std::format("{} {} ({}) {} / {} ({:.1f}%){}{}", label("disk"),
-                                    d.mount_point, d.fstype, format_bytes(d.used),
+                                    clean(d.mount_point), clean(d.fstype), format_bytes(d.used),
                                     format_bytes(d.total), d.use_percent,
                                     d.read_only ? " [ro]" : "", io));
       }
@@ -132,9 +142,9 @@ std::string render_info(const Snapshot& s, const InfoRenderOptions& o, const Cap
           rates = std::format(" · {} / {}", format_rate(BytesPerSec{*n.rx_bps}),
                               format_rate(BytesPerSec{*n.tx_bps}));
         }
-        lines.push_back(std::format("{} {} {} {}{}", label("net"), n.name,
-                                    n.state.empty() ? "?" : n.state,
-                                    n.ipv4.empty() ? "-" : n.ipv4, rates));
+        lines.push_back(std::format("{} {} {} {}{}", label("net"), clean(n.name),
+                                    n.state.empty() ? "?" : clean(n.state),
+                                    n.ipv4.empty() ? "-" : clean(n.ipv4), rates));
       }
     } else {
       lines.push_back(std::format("{} {}{}", label("net"), o.plain ? "-" : kDash,
@@ -149,7 +159,8 @@ std::string render_info(const Snapshot& s, const InfoRenderOptions& o, const Cap
                                   label("process"), p.total, p.running, p.sleeping, p.zombie));
       for (const auto& proc : p.top_cpu) {
         lines.push_back(std::format("{} {} [{}] {} {}% · {}", label("top"),
-                                    sanitize_for_display(proc.name), proc.pid.v, proc.user,
+                                    sanitize_for_display(proc.name), proc.pid.v,
+                                    clean(proc.user),
                                     proc.cpu_percent.has_value()
                                         ? std::format("{:.1f}", *proc.cpu_percent)
                                         : std::string(o.plain ? "-" : kDash),
@@ -164,9 +175,11 @@ std::string render_info(const Snapshot& s, const InfoRenderOptions& o, const Cap
   if (wanted(o.sections, kSectionGpu)) {
     if (s.gpus.available()) {
       for (const auto& g : *s.gpus) {
-        lines.push_back(std::format("{} {} {} ({}){}", label("gpu"), g.vendor, g.device_id,
-                                    g.driver.empty() ? "?" : g.driver,
-                                    g.model_known ? " · " + g.model : " · model unavailable"));
+        lines.push_back(std::format("{} {} {} ({}){}", label("gpu"), clean(g.vendor),
+                                    clean(g.device_id),
+                                    g.driver.empty() ? "?" : clean(g.driver),
+                                    g.model_known ? " · " + clean(g.model)
+                                                  : " · model unavailable"));
       }
     } else {
       lines.push_back(std::format("{} {}{}", label("gpu"), o.plain ? "-" : kDash,
@@ -179,16 +192,18 @@ std::string render_info(const Snapshot& s, const InfoRenderOptions& o, const Cap
       std::string text;
       for (const auto& t : s.sensors->temps) {
         if (!text.empty()) text.append(" · ");
-        text.append(std::format("{} {:.1f}C", t.label, t.celsius));
+        text.append(std::format("{} {:.1f}C", clean(t.label), t.celsius));
       }
       for (const auto& f : s.sensors->fans) {
         if (!text.empty()) text.append(" · ");
-        text.append(std::format("{} {} rpm", f.label, f.rpm));
+        text.append(std::format("{} {} rpm", clean(f.label), f.rpm));
       }
       if (s.sensors->battery.has_value()) {
         if (!text.empty()) text.append(" · ");
-        text.append(std::format("battery {}% {}", s.sensors->battery->percent.value_or(0),
-                                s.sensors->battery->state));
+        text.append(s.sensors->battery->percent.has_value()
+                        ? std::format("battery {}% {}", *s.sensors->battery->percent,
+                                      clean(s.sensors->battery->state))
+                        : std::format("battery -- {}", clean(s.sensors->battery->state)));
       }
       if (!text.empty()) lines.push_back(std::format("{} {}", label("sensors"), text));
     } else {
@@ -200,7 +215,7 @@ std::string render_info(const Snapshot& s, const InfoRenderOptions& o, const Cap
   if (wanted(o.sections, kSectionEnvironment)) {
     if (s.environment.available()) {
       const auto& e = *s.environment;
-      std::string text = e.detail;
+      std::string text = clean(e.detail);
       if (e.cgroup_memory_limit.has_value()) {
         text.append(" · memory limit ").append(format_bytes(Bytes{*e.cgroup_memory_limit}));
       }

@@ -27,6 +27,25 @@ VT_TEST(info_human_contains_every_available_section) {
   VT_CHECK(text.find("bare metal") != std::string::npos);
 }
 
+VT_TEST(info_sanitises_untrusted_system_names) {
+  Snapshot snapshot = fake_snapshot();
+  auto disks = *snapshot.disks;
+  disks[0].mount_point = "/mnt\x1b[2Jcleared";
+  snapshot.disks = Metric<std::vector<DiskSample>>::ok(std::move(disks), SourceId{"test"});
+  auto ifaces = *snapshot.net;
+  ifaces[0].name = "eth\x1b[31m0";
+  snapshot.net = Metric<std::vector<NetSample>>::ok(std::move(ifaces), SourceId{"test"});
+  linux_sources::SensorSet sensors;
+  sensors.temps.push_back({"pkg\x1b[0m", 40.0});
+  snapshot.sensors =
+      Metric<linux_sources::SensorSet>::ok(std::move(sensors), SourceId{"/sys/class/hwmon"});
+
+  InfoRenderOptions options;
+  options.no_color = true;
+  const auto text = render_info(snapshot, options, plain_caps());
+  VT_CHECK(text.find('\x1b') == std::string::npos);
+}
+
 VT_TEST(info_unavailable_sections_render_dash_not_zero) {
   InfoRenderOptions options;
   options.plain = true;
