@@ -4,6 +4,7 @@
 #include <map>
 #include <cstdint>
 #include <optional>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -24,13 +25,49 @@ struct SystemInfo {
   std::optional<std::chrono::system_clock::time_point> boot_time;
 };
 
+// One logical CPU. The kernel index is carried explicitly: array position is
+// not identity when CPUs are sparse or hotplugged.
+struct CoreSample {
+  int index{0};
+  std::optional<double> percent;
+  std::optional<double> mhz;
+  std::optional<int> package_id;
+  std::optional<int> core_id;
+  std::optional<int> numa_node;
+  bool in_cpuset{true};
+};
+
+enum class FrequencySource : std::uint8_t { None, Sysfs, CpuInfo };
+
+// htop adopted this mitigation after a single cpufreq read stalled for seconds
+// on large EPYC hosts: probe one path, and only read every core when the probe
+// answered inside the budget.
+inline constexpr double kFrequencyProbeBudgetMicros = 500.0;
+
+inline FrequencySource choose_frequency_source(bool sysfs_present, double probe_micros,
+                                               bool cpuinfo_has_mhz) {
+  if (sysfs_present && probe_micros <= kFrequencyProbeBudgetMicros) {
+    return FrequencySource::Sysfs;
+  }
+  if (cpuinfo_has_mhz) return FrequencySource::CpuInfo;
+  return FrequencySource::None;
+}
+
 struct CpuSample {
   std::string model;
-  int physical_cores{0};
+  // Null when the platform cannot report physical topology; never a false 0.
+  std::optional<int> physical_cores;
   int logical_cores{0};
   std::optional<double> total_percent;
-  std::vector<std::optional<double>> core_percent;
-  std::vector<std::optional<double>> core_mhz;
+  std::vector<CoreSample> cores;  // ascending kernel index
+  std::optional<int> sockets;
+  std::optional<int> numa_nodes;
+  bool cpuset_known{false};
+  std::optional<double> total_mhz;  // package/current average when known
+  FrequencySource frequency_source{FrequencySource::None};
+  // Why frequency is absent: not exposed by the platform, or a source that
+  // existed but could not be read this run. Never a zero.
+  std::optional<Availability> frequency_why;
   // Absent when /proc/loadavg could not be read. A default zero here would be
   // an invented measurement, which the product rules forbid.
   std::optional<double> load1, load5, load15;
@@ -171,6 +208,20 @@ struct Baselines {
   std::chrono::steady_clock::time_point mounts_at{};
   std::optional<CpuInfo> cpu_info;
   std::chrono::steady_clock::time_point cpu_info_at{};
+  // Topology changes only on hotplug; the cpuset can change when the process is
+  // moved. Both are re-read on the slow tier and never per tick.
+  std::optional<std::map<int, int>> numa;  // kernel index -> NUMA node
+  std::chrono::steady_clock::time_point numa_at{};
+  std::optional<std::set<int>> cpuset;     // CPUs allowed by the cgroup cpuset
+  std::chrono::steady_clock::time_point cpuset_at{};
+  // cpufreq is cheap on most hosts and pathologically slow on some; the source
+  // is probed once, then refreshed on a 2 s tier.
+  std::optional<std::map<int, double>> frequencies;  // kernel index -> MHz
+  std::chrono::steady_clock::time_point freq_at{};
+  FrequencySource frequency_source{FrequencySource::None};
+  std::optional<Availability> frequency_why;
+  bool frequency_probed{false};
+  double frequency_probe_micros{0};
   std::optional<Metric<std::vector<GpuInfo>>> gpus;
   std::chrono::steady_clock::time_point gpus_at{};
   std::optional<EnvironmentInfo> environment;
@@ -241,6 +292,15 @@ struct CollectOptions {
 ProcessSample make_process_sample(const ProcessRecord& record,
                                   std::optional<std::uint64_t> previous_ticks, double seconds,
                                   long clock_ticks, long page_size);
+
+// Pure per-core assembly, exposed for hotplug and sparse-numbering tests.
+// Cores present in `current` but not in `previous` have no rate yet (nullopt);
+// cores missing from `current` disappear entirely. Topology pointers may be
+// null when the platform does not expose it.
+std::vector<CoreSample> build_core_samples(const CpuStat& current, const CpuStat* previous,
+                                           const CpuInfo* info,
+                                           const std::map<int, int>* numa,
+                                           const std::set<int>* cpuset, bool cpuset_known);
 
 Snapshot collect(const CollectOptions& options, Baselines& baselines);
 

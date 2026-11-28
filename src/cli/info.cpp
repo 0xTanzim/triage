@@ -76,9 +76,11 @@ std::string render_info(const Snapshot& s, const InfoRenderOptions& o, const Cap
   if (wanted(o.sections, kSectionCpu)) {
     if (s.cpu.available()) {
       const auto& c = *s.cpu;
+      const std::string physical =
+          c.physical_cores.has_value() ? std::to_string(*c.physical_cores) : "unknown";
       lines.push_back(std::format("{} {} · {} logical / {} physical · {}", label("cpu"),
                                   c.model.empty() ? "unknown" : clean(c.model), c.logical_cores,
-                                  c.physical_cores,
+                                  physical,
                                   c.total_percent.has_value()
                                       ? std::format("{:.1f}%", *c.total_percent)
                                       : std::string(o.plain ? "-" : kDash)));

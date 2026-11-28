@@ -9,7 +9,7 @@
 
 namespace vt {
 
-enum class Mode : std::uint8_t { Normal, Filter, Help };
+enum class Mode : std::uint8_t { Normal, Filter, Help, Detail };
 
 enum class Action : std::uint8_t {
   Quit,
@@ -23,12 +23,20 @@ enum class Action : std::uint8_t {
   ThemeToggle,
   HelpOpen,
   HelpClose,
+  OpenDetail,
+  CloseDetail,
   ScrollUp,
   ScrollDown,
   PageUp,
   PageDown,
   ScrollTop,
   ScrollBottom,
+  DetailScrollUp,
+  DetailScrollDown,
+  DetailPageUp,
+  DetailPageDown,
+  DetailScrollTop,
+  DetailScrollBottom,
   Focus,
 };
 
@@ -48,6 +56,8 @@ inline std::span<const Binding> bindings() {
       {Mode::Normal, 'r', Action::SortReverse, "reverse the sort order"},
       {Mode::Normal, 't', Action::ThemeToggle, "cycle theme (default, light, high contrast)"},
       {Mode::Normal, '?', Action::HelpOpen, "show this help"},
+      {Mode::Normal, '\r', Action::OpenDetail, "inspect every core (CPU focus)"},
+      {Mode::Normal, '\n', Action::OpenDetail, "inspect every core (CPU focus)"},
       {Mode::Normal, 'j', Action::ScrollDown, "scroll down"},
       {Mode::Normal, 'k', Action::ScrollUp, "scroll up"},
       {Mode::Normal, 'd', Action::PageDown, "page down"},
@@ -69,6 +79,15 @@ inline std::span<const Binding> bindings() {
       {Mode::Help, 'k', Action::ScrollUp, "scroll the help up"},
       {Mode::Help, 'd', Action::PageDown, "page the help down"},
       {Mode::Help, 'u', Action::PageUp, "page the help up"},
+      {Mode::Detail, '\r', Action::CloseDetail, "close the core detail"},
+      {Mode::Detail, '\n', Action::CloseDetail, "close the core detail"},
+      {Mode::Detail, 'q', Action::CloseDetail, "close the core detail"},
+      {Mode::Detail, 'j', Action::DetailScrollDown, "scroll the core list down"},
+      {Mode::Detail, 'k', Action::DetailScrollUp, "scroll the core list up"},
+      {Mode::Detail, 'd', Action::DetailPageDown, "page the core list down"},
+      {Mode::Detail, 'u', Action::DetailPageUp, "page the core list up"},
+      {Mode::Detail, 'g', Action::DetailScrollTop, "jump to the first core"},
+      {Mode::Detail, 'G', Action::DetailScrollBottom, "jump to the last core"},
   };
   return kTable;
 }
@@ -111,7 +130,7 @@ inline std::string_view help_text() {
       out += binding.help;
       out += "\n";
     }
-    out += "  Esc  close the filter or help\n";
+    out += "  Esc  close the detail, filter or help\n";
     out += "  up/down  scroll one row\n";
     out += "  wheel  scroll the process list\n";
     out += "  click  focus a panel; the process header sorts a column\n";

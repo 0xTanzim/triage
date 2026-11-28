@@ -1,0 +1,20 @@
+processor	: 0
+vendor_id	: GenuineIntel
+model name	: Sparse Test CPU
+physical id	: 0
+core id		: 0
+cpu MHz		: 1800.000
+
+processor	: 2
+vendor_id	: GenuineIntel
+model name	: Sparse Test CPU
+physical id	: 0
+core id		: 2
+cpu MHz		: 1800.000
+
+processor	: 3
+vendor_id	: GenuineIntel
+model name	: Sparse Test CPU
+physical id	: 0
+core id		: 3
+cpu MHz		: 1800.000

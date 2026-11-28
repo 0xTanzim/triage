@@ -95,8 +95,10 @@ VT_TEST(json_document_shape) {
   VT_CHECK(json.find("\"available\":false") != std::string::npos);
   VT_CHECK(json.find("\"reason\":\"not exposed\"") != std::string::npos);
   VT_CHECK(json.find("\"source\":\"/sys/class/hwmon\"") != std::string::npos);
-  VT_CHECK(json.find("nan") == std::string::npos);
-  VT_CHECK(json.find("inf") == std::string::npos);
+  // "cpuinfo" contains "inf", so check the number position, not the substring.
+  VT_CHECK(json.find(":nan") == std::string::npos);
+  VT_CHECK(json.find(":inf") == std::string::npos);
+  VT_CHECK(json.find(":-inf") == std::string::npos);
   VT_CHECK_EQ(json.front(), '{');
   VT_CHECK_EQ(json.back(), '}');
 }

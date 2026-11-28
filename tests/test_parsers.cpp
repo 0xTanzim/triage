@@ -163,3 +163,81 @@ VT_TEST(oversized_input_is_rejected) {
   VT_CHECK(!parse_net_dev(huge).has_value());
   VT_CHECK(!parse_proc_pid_status(huge).has_value());
 }
+
+VT_TEST(cpuinfo_two_sockets_reports_packages_and_physical_cores) {
+  const auto r = parse_cpuinfo(read_fixture("cpuinfo_two_socket.txt"));
+  VT_CHECK(r.has_value());
+  VT_CHECK_EQ(r->logical_cores, 8);
+  VT_CHECK(r->physical_cores.has_value());
+  VT_CHECK_EQ(*r->physical_cores, 8);
+  VT_CHECK(r->sockets.has_value());
+  VT_CHECK_EQ(*r->sockets, 2);
+  VT_CHECK_EQ(r->cores.size(), std::size_t{8});
+  VT_CHECK_EQ(r->cores[4].index, 4);
+  VT_CHECK(r->cores[4].package_id.has_value());
+  VT_CHECK_EQ(*r->cores[4].package_id, 1);
+  VT_CHECK(r->cores[4].core_id.has_value());
+  VT_CHECK_EQ(*r->cores[4].core_id, 0);
+  VT_CHECK(r->cores[4].mhz.has_value());
+  VT_CHECK_NEAR(*r->cores[4].mhz, 2600.0, 1e-9);
+}
+
+VT_TEST(cpuinfo_sparse_core_ids_are_not_renumbered) {
+  const auto r = parse_cpuinfo(read_fixture("cpuinfo_sparse.txt"));
+  VT_CHECK(r.has_value());
+  VT_CHECK_EQ(r->logical_cores, 3);
+  VT_CHECK_EQ(r->cores.size(), std::size_t{3});
+  VT_CHECK_EQ(r->cores[0].index, 0);
+  VT_CHECK_EQ(r->cores[1].index, 2);
+  VT_CHECK_EQ(r->cores[2].index, 3);
+  VT_CHECK(r->physical_cores.has_value());
+  VT_CHECK_EQ(*r->physical_cores, 3);
+  VT_CHECK_EQ(*r->sockets, 1);
+}
+
+VT_TEST(cpuinfo_without_topology_does_not_invent_physical_cores) {
+  const auto r = parse_cpuinfo(read_fixture("cpuinfo_no_topology.txt"));
+  VT_CHECK(r.has_value());
+  VT_CHECK_EQ(r->logical_cores, 4);
+  VT_CHECK_EQ(r->cores.size(), std::size_t{4});
+  VT_CHECK(!r->physical_cores.has_value());  // unknown, not 4 and not 0
+  VT_CHECK(!r->sockets.has_value());
+  VT_CHECK(!r->cores[0].package_id.has_value());
+  VT_CHECK(!r->cores[0].core_id.has_value());
+  VT_CHECK(!r->cores[0].mhz.has_value());
+}
+
+VT_TEST(cpuinfo_partial_topology_does_not_report_a_partial_count) {
+  const auto r = parse_cpuinfo(read_fixture("cpuinfo_partial_topology.txt"));
+  VT_CHECK(r.has_value());
+  VT_CHECK_EQ(r->logical_cores, 2);
+  VT_CHECK(!r->physical_cores.has_value());  // one block lacked package/core
+  VT_CHECK(!r->sockets.has_value());
+}
+
+VT_TEST(cpu_list_parses_ranges_and_sparse_indices) {
+  const auto r = parse_cpu_list("0-3,8,10-12");
+  VT_CHECK(r.has_value());
+  const std::vector<int> expected{0, 1, 2, 3, 8, 10, 11, 12};
+  VT_CHECK(*r == expected);
+
+  const auto single = parse_cpu_list("7\n");
+  VT_CHECK(single.has_value());
+  VT_CHECK_EQ(single->size(), std::size_t{1});
+  VT_CHECK_EQ((*single)[0], 7);
+
+  const auto empty = parse_cpu_list("  \n");
+  VT_CHECK(empty.has_value());
+  VT_CHECK(empty->empty());
+
+  const auto duplicate = parse_cpu_list("1,1,0-0");
+  VT_CHECK(duplicate.has_value());
+  VT_CHECK_EQ(duplicate->size(), std::size_t{2});
+}
+
+VT_TEST(cpu_list_rejects_reversed_and_malformed_ranges) {
+  VT_CHECK(!parse_cpu_list("5-3").has_value());
+  VT_CHECK(!parse_cpu_list("1-x").has_value());
+  VT_CHECK(!parse_cpu_list("1,,2").has_value());
+  VT_CHECK(!parse_cpu_list("70000").has_value());
+}

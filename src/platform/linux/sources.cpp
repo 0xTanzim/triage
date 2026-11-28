@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <limits>
 #include <string>
@@ -129,6 +130,146 @@ Metric<CpuInfo> cpu_info() {
   const auto text = platform::read_file("/proc/cpuinfo", kCpuInfoId);
   if (!text.has_value()) return Metric<CpuInfo>::absent(text.error().why, text.error().source);
   return metric_from(parsers::parse_cpuinfo(*text), kCpuInfoId);
+}
+
+Metric<std::map<int, int>> numa_nodes() { return numa_nodes_at("/sys"); }
+
+Metric<std::map<int, int>> numa_nodes_at(std::string_view sys_root) {
+  constexpr SourceId kNuma{"/sys/devices/system/node"};
+  const std::string root = join_path(sys_root, "/devices/system/node");
+  std::map<int, int> node_of_cpu;
+  bool saw_node = false;
+  for (const auto& name : list_dir(root)) {
+    if (name.rfind("node", 0) != 0) continue;
+    const auto suffix = std::string_view(name).substr(4);
+    if (suffix.empty() ||
+        !std::all_of(suffix.begin(), suffix.end(),
+                     [](char c) { return c >= '0' && c <= '9'; })) {
+      continue;
+    }
+    const auto node = parse_u64(suffix);
+    if (!node) continue;
+    const auto text = read_text(join_path(root, name + "/cpulist"));
+    if (!text) continue;
+    const auto cpus = parsers::parse_cpu_list(*text);
+    if (!cpus.has_value()) continue;  // partial topology is not invented
+    saw_node = true;
+    for (const int cpu : *cpus) node_of_cpu[cpu] = static_cast<int>(*node);
+  }
+  if (!saw_node) return Metric<std::map<int, int>>::absent(Availability::NotExposed, kNuma);
+  return Metric<std::map<int, int>>::ok(std::move(node_of_cpu), kNuma);
+}
+
+Metric<std::set<int>> cpu_cpuset() {
+  const auto self = read_text("/proc/self/cgroup");
+  return cpu_cpuset_from("/sys/fs/cgroup", self ? std::string_view(*self) : std::string_view{});
+}
+
+Metric<std::set<int>> cpu_cpuset_at(std::string_view cgroup_root) {
+  return cpu_cpuset_from(cgroup_root, "");
+}
+
+Metric<std::set<int>> cpu_cpuset_from(std::string_view cgroup_root,
+                                     std::string_view self_cgroup) {
+  constexpr SourceId kCpuset{"/sys/fs/cgroup/cpuset.cpus.effective"};
+  // The process's own cgroup, not the root cgroup: a container or a systemd
+  // scope is usually confined below the root, whose cpuset says "all CPUs".
+  std::string v2_path;
+  std::string v1_path;
+  for (const auto line : split_lines(self_cgroup)) {
+    const auto first = line.find(':');
+    if (first == std::string_view::npos) continue;
+    const auto second = line.find(':', first + 1);
+    if (second == std::string_view::npos) continue;
+    const auto hierarchy = line.substr(0, first);
+    const auto controllers = line.substr(first + 1, second - first - 1);
+    const auto path = line.substr(second + 1);
+    if (hierarchy == "0" && controllers.empty()) {
+      v2_path = std::string(path);  // cgroup v2 unified hierarchy
+    } else if (controllers.find("cpuset") != std::string_view::npos) {
+      v1_path = std::string(path);
+    }
+  }
+
+  const auto under = [cgroup_root](std::string_view path, std::string_view tail) {
+    std::string out(cgroup_root);
+    if (path == "/") {
+      path = {};
+    } else if (!path.empty() && path.front() == '/') {
+      path.remove_prefix(1);
+    }
+    if (!out.empty() && out.back() != '/') out.push_back('/');
+    out.append(path);
+    if (!out.empty() && out.back() != '/') out.push_back('/');
+    out.append(tail);
+    return out;
+  };
+  std::vector<std::string> candidates;
+  if (!v2_path.empty()) candidates.push_back(under(v2_path, "cpuset.cpus.effective"));
+  if (!v1_path.empty()) {
+    candidates.push_back(
+        under(std::string{"/cpuset"} + (v1_path == "/" ? std::string{} : v1_path),
+              "cpuset.cpus.effective"));
+    candidates.push_back(
+        under(std::string{"/cpuset"} + (v1_path == "/" ? std::string{} : v1_path),
+              "cpuset.cpus"));
+  }
+  // Root-level fallbacks keep the report useful when /proc/self/cgroup is
+  // unreadable or the controller is not mounted at the process's path.
+  candidates.push_back(under("", "cpuset.cpus.effective"));
+  candidates.push_back(under("/cpuset", "cpuset.cpus.effective"));
+  candidates.push_back(under("/cpuset", "cpuset.cpus"));
+
+  for (const auto& path : candidates) {
+    const auto text = platform::read_file(path, kCpuset);
+    if (!text.has_value()) continue;
+    const auto trimmed = trim(*text);
+    if (trimmed.empty()) continue;  // inherited/unknown, not unrestricted
+    const auto cpus = parsers::parse_cpu_list(trimmed);
+    if (!cpus.has_value()) {
+      return Metric<std::set<int>>::absent(cpus.error().why, kCpuset);
+    }
+    return Metric<std::set<int>>::ok(std::set<int>(cpus->begin(), cpus->end()), kCpuset);
+  }
+  return Metric<std::set<int>>::absent(Availability::NotExposed, kCpuset);
+}
+
+FrequencyProbe probe_cpu_frequency() { return probe_cpu_frequency_at("/sys"); }
+
+FrequencyProbe probe_cpu_frequency_at(std::string_view sys_root) {
+  const auto start = std::chrono::steady_clock::now();
+  const auto text =
+      read_text(join_path(sys_root, "/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq"));
+  const auto elapsed = std::chrono::duration<double, std::micro>(
+                           std::chrono::steady_clock::now() - start)
+                           .count();
+  return FrequencyProbe{text.has_value(), elapsed};
+}
+
+Metric<std::map<int, double>> cpu_frequencies() { return cpu_frequencies_at("/sys"); }
+
+Metric<std::map<int, double>> cpu_frequencies_at(std::string_view sys_root) {
+  constexpr SourceId kCpuFreq{"/sys/devices/system/cpu/cpu0/cpufreq"};
+  const std::string root = join_path(sys_root, "/devices/system/cpu");
+  std::map<int, double> mhz;
+  for (const auto& name : list_dir(root)) {
+    if (name.rfind("cpu", 0) != 0) continue;
+    const auto suffix = std::string_view(name).substr(3);
+    if (suffix.empty() ||
+        !std::all_of(suffix.begin(), suffix.end(),
+                     [](char c) { return c >= '0' && c <= '9'; })) {
+      continue;
+    }
+    const auto index = parse_u64(suffix);
+    if (!index) continue;
+    const auto khz = read_u64(join_path(root, name + "/cpufreq/scaling_cur_freq"));
+    if (!khz || *khz == 0) continue;
+    mhz[static_cast<int>(*index)] = static_cast<double>(*khz) / 1000.0;
+  }
+  if (mhz.empty()) {
+    return Metric<std::map<int, double>>::absent(Availability::NotExposed, kCpuFreq);
+  }
+  return Metric<std::map<int, double>>::ok(std::move(mhz), kCpuFreq);
 }
 
 Metric<MemInfo> meminfo() {  const auto text = platform::read_file("/proc/meminfo", kMemInfo);

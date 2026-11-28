@@ -1,5 +1,8 @@
 // Golden-frame tests for the dashboard: pure construction, no terminal.
 #include <algorithm>
+#include <cctype>
+#include <format>
+#include <set>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -10,6 +13,7 @@
 #include "fake_snapshot.hpp"
 #include "harness.hpp"
 #include "render/dashboard.hpp"
+#include "render/theme.hpp"
 #include "terminal/driver.hpp"
 
 using namespace vt;
@@ -50,6 +54,29 @@ Snapshot with_processes(std::vector<ProcessSample> processes) {
   return snapshot;
 }
 
+Snapshot with_processes_on(Snapshot snapshot, std::vector<ProcessSample> processes) {
+  ProcessSummary summary;
+  if (snapshot.processes.available()) summary = *snapshot.processes;
+  summary.all = std::move(processes);
+  summary.total = summary.all.size();
+  snapshot.processes = Metric<ProcessSummary>::ok(std::move(summary), SourceId{"test"});
+  return snapshot;
+}
+
+int coloured_cells(const vt::Frame& frame, const vt::LayoutPlan& plan, vt::PanelId panel,
+                   vt::ColorRole role) {
+  int count = 0;
+  for (const auto& region : plan.regions) {
+    if (region.panel != panel) continue;
+    for (int y = region.box.y; y < region.box.y + region.box.h; ++y) {
+      for (int x = region.box.x; x < region.box.x + region.box.w; ++x) {
+        if (frame.at(x, y).style.fg == role) ++count;
+      }
+    }
+  }
+  return count;
+}
+
 ProcessSample process(int pid, std::string name, std::string user, double cpu,
                       std::uint64_t rss_mb) {
   ProcessSample sample;
@@ -61,6 +88,142 @@ ProcessSample process(int pid, std::string name, std::string user, double cpu,
   sample.rss = Bytes{rss_mb * 1024ULL * 1024ULL};
   sample.threads = 3;
   return sample;
+}
+
+std::string row_text(const vt::Frame& frame, int y) {
+  std::string out;
+  for (int x = 0; x < frame.width(); ++x) {
+    const auto& cell = frame.at(x, y);
+    if (!cell.continuation) out += cell.text;
+  }
+  return out;
+}
+
+std::string cpu_content_text(const vt::Frame& frame, const vt::LayoutPlan& plan) {
+  std::string out;
+  for (const auto& region : plan.regions) {
+    if (region.panel != vt::PanelId::Cpu) continue;
+    for (int y = region.box.y + 2; y < region.box.y + region.box.h - 1; ++y) {
+      out += row_text(frame, y);
+      out += '\n';
+    }
+  }
+  return out;
+}
+
+bool is_heat_glyph(std::string_view text) {
+  static const std::string_view kGlyphs[] = {
+      "\u2581", "\u2582", "\u2583", "\u2584", "\u2585", "\u2586", "\u2587", "\u2588",
+      ".",      ":",      "-",      "=",      "+",      "*",      "#",      "@",
+      "?",      "-",
+  };
+  for (const auto glyph : kGlyphs) {
+    if (text == glyph) return true;
+  }
+  return false;
+}
+
+struct CoreCoverage {
+  std::set<int> labels;
+  int glyphs{0};
+};
+
+// What a person can actually see: numeric cN labels, or a one-glyph-per-core
+// strip. A "+N more" note is a count, not a representation.
+CoreCoverage core_coverage(const vt::Frame& frame, const vt::LayoutPlan& plan) {
+  CoreCoverage out;
+  for (const auto& region : plan.regions) {
+    if (region.panel != vt::PanelId::Cpu) continue;
+    for (int y = region.box.y + 2; y < region.box.y + region.box.h - 1; ++y) {
+      const std::string text = row_text(frame, y);
+      std::set<int> row_labels;
+      for (std::size_t i = 0; i + 1 < text.size(); ++i) {
+        if (text[i] != 'c' || std::isdigit(static_cast<unsigned char>(text[i + 1])) == 0) {
+          continue;
+        }
+        int value = 0;
+        std::size_t j = i + 1;
+        while (j < text.size() && std::isdigit(static_cast<unsigned char>(text[j])) != 0) {
+          value = value * 10 + (text[j] - '0');
+          ++j;
+        }
+        row_labels.insert(value);
+        i = j - 1;
+      }
+      if (!row_labels.empty()) {
+        out.labels.insert(row_labels.begin(), row_labels.end());
+        continue;  // a cell row also draws bars; those are not heat glyphs
+      }
+      for (int x = region.box.x + 1; x < region.box.x + region.box.w - 1; ++x) {
+        const auto& cell = frame.at(x, y);
+        if (!cell.continuation && is_heat_glyph(cell.text)) ++out.glyphs;
+      }
+    }
+  }
+  return out;
+}
+
+void require_core_coverage(const vt::Frame& frame, const vt::LayoutPlan& plan, int expected) {
+  const CoreCoverage coverage = core_coverage(frame, plan);
+  bool every_label = !coverage.labels.empty();
+  for (int i = 0; i < expected; ++i) {
+    if (!coverage.labels.contains(i)) {
+      every_label = false;
+      break;
+    }
+  }
+  const bool every_glyph = coverage.labels.empty() && coverage.glyphs >= expected;
+  if (every_label || every_glyph) return;
+  throw vt::test::Failure(std::format(
+      "only {} of {} cores represented ({} cN labels, {} heat glyphs); the summary "
+      "count is not a representation",
+      coverage.labels.size() + static_cast<std::size_t>(coverage.glyphs), expected,
+      coverage.labels.size(), coverage.glyphs));
+}
+
+// Invariants every frame must hold, independent of layout mode. Contrast is
+// checked against the painted canvas: a Default background means the theme's
+// Canvas role, exactly as the terminal driver maps it.
+void check_frame_invariants(const vt::Frame& frame, const vt::LayoutPlan& plan, int width,
+                            int height) {
+  const std::string text = frame.to_text();
+  VT_CHECK(widest_line(text) <= width);
+  VT_CHECK(text.find('\x1b') == std::string::npos);
+  const vt::Theme& theme = vt::default_theme();
+  for (int y = 0; y < frame.height(); ++y) {
+    for (int x = 0; x < frame.width(); ++x) {
+      const vt::Cell& cell = frame.at(x, y);
+      const vt::ColorRole bg =
+          cell.style.bg == vt::ColorRole::Default ? vt::ColorRole::Canvas : cell.style.bg;
+      const vt::Rgb fg = theme.rgb(cell.style.fg);
+      const vt::Rgb back = theme.rgb(bg);
+      // A blank cell may be a solid block (the unfilled part of a bar is
+      // deliberately fg == bg). Text painted in its own background is the
+      // illegibility bug this invariant exists to catch.
+      if (cell.text != " " && fg.r == back.r && fg.g == back.g && fg.b == back.b) {
+        throw vt::test::Failure(std::format(
+            "cell {},{} '{}' paints fg role {} and bg role {} with the same colour",
+            x, y, cell.text, static_cast<int>(cell.style.fg), static_cast<int>(bg)));
+      }
+    }
+  }
+
+  int area = 0;
+  for (std::size_t i = 0; i < plan.regions.size(); ++i) {
+    const auto& box = plan.regions[i].box;
+    VT_CHECK(box.w > 0 && box.h > 0);
+    VT_CHECK(box.x >= 0 && box.y >= 0);
+    VT_CHECK(box.x + box.w <= width);
+    VT_CHECK(box.y + box.h <= height);
+    area += box.w * box.h;
+    for (std::size_t j = i + 1; j < plan.regions.size(); ++j) {
+      const auto& other = plan.regions[j].box;
+      const bool overlap = box.x < other.x + other.w && other.x < box.x + box.w &&
+                           box.y < other.y + other.h && other.y < box.y + box.h;
+      VT_CHECK(!overlap);
+    }
+  }
+  VT_CHECK_EQ(area, width * height);  // the regions tile the whole screen
 }
 
 }  // namespace
@@ -121,7 +284,15 @@ VT_TEST(dashboard_keeps_a_multi_row_process_table_at_eighty_by_twenty_four) {
   // A machine-shaped snapshot: eight cores, four mounts, three interfaces.
   Snapshot snapshot = fake_snapshot();
   CpuSample cpu = *snapshot.cpu;
-  cpu.core_percent.assign(8, 12.0);
+  cpu.cores.clear();
+  for (int i = 0; i < 8; ++i) {
+    CoreSample core;
+    core.index = i;
+    core.percent = 12.0;
+    cpu.cores.push_back(core);
+  }
+  cpu.logical_cores = 8;
+  cpu.physical_cores = 8;
   snapshot.cpu = Metric<CpuSample>::ok(std::move(cpu), SourceId{"test"});
   std::vector<DiskSample> disks;
   for (const auto mount : {"/", "/home", "/boot", "/boot/efi"}) {
@@ -336,7 +507,9 @@ VT_TEST(dashboard_help_lists_every_binding) {
   DashboardState state;
   state.mode = "help";
   state.help = help_text();
-  const auto text = render(build_dashboard(120, 40, fake_snapshot(), state, plain_caps()));
+  // Tall enough that the whole table is visible at once; the short-terminal
+  // scrolling path has its own test.
+  const auto text = render(build_dashboard(120, 80, fake_snapshot(), state, plain_caps()));
   for (const auto& binding : bindings()) {
     VT_CHECK(text.find(binding.help) != std::string::npos);
   }
@@ -383,7 +556,14 @@ VT_TEST(dashboard_wide_layout_moves_processes_into_a_column) {
   Snapshot snapshot = fake_snapshot();
   CpuSample cpu = *snapshot.cpu;
   cpu.logical_cores = 8;
-  cpu.core_percent = {10.0, 20.0, 0.0, 20.0, 5.0, 15.0, 8.0, 30.0};
+  cpu.cores.clear();
+  const double percents[8] = {10.0, 20.0, 0.0, 20.0, 5.0, 15.0, 8.0, 30.0};
+  for (int i = 0; i < 8; ++i) {
+    CoreSample core;
+    core.index = i;
+    core.percent = percents[i];
+    cpu.cores.push_back(core);
+  }
   snapshot.cpu = Metric<CpuSample>::ok(std::move(cpu), SourceId{"test"});
 
   const auto plan = plan_layout(240, 47, snapshot);
@@ -397,7 +577,10 @@ VT_TEST(dashboard_wide_layout_moves_processes_into_a_column) {
   VT_CHECK(saw_processes_left);
   VT_CHECK(process_rows >= 20);  // the full interior, not a sliver
   for (const auto& region : plan.regions) {
-    if (region.panel == PanelId::Cpu) VT_CHECK_EQ(region.box.h, 3 + 4);  // borders, summary, 4 pair rows
+    if (region.panel == PanelId::Cpu) {
+      VT_CHECK_EQ(region.box.h, 3 + plan.cpu.rows);  // borders + summary + budgeted rows
+      VT_CHECK(plan.cpu.rows > 0);
+    }
   }
 
   const auto text = render(build_dashboard(240, 47, snapshot, DashboardState{}, plain_caps()));
@@ -449,10 +632,15 @@ VT_TEST(dashboard_network_orders_live_links_first_and_admits_overflow) {
 }
 
 VT_TEST(dashboard_process_cpu_severity_colours_the_cell) {
+  // On a one-core host a 96 % process really is using almost the whole machine.
   // The fixture has no other source of Critical: memory is a quarter full,
-  // disks are not critical, sensors are absent. So every Critical cell must
-  // come from the 96% process's CPU reading.
-  const auto snapshot = with_processes({process(10, "hotproc", "u", 96.0, 10)});
+  // disks are not critical, sensors are absent.
+  Snapshot snapshot = with_processes({process(10, "hotproc", "u", 96.0, 10)});
+  CpuSample cpu = *snapshot.cpu;
+  cpu.logical_cores = 1;
+  cpu.physical_cores = 1;
+  cpu.cores = {CoreSample{0, 5.0, 2400.0, 0, 0, std::nullopt, true}};
+  snapshot.cpu = Metric<CpuSample>::ok(std::move(cpu), SourceId{"test"});
   const auto frame = build_dashboard(120, 30, snapshot, DashboardState{}, plain_caps());
   int critical_cells = 0;
   for (int y = 0; y < frame.height(); ++y) {
@@ -461,6 +649,57 @@ VT_TEST(dashboard_process_cpu_severity_colours_the_cell) {
     }
   }
   VT_CHECK(critical_cells >= 4);  // "96.0" is four cells
+}
+
+VT_TEST(process_cpu_value_stays_per_core_but_colour_uses_machine_share) {
+  FakeMachine machine;
+  machine.cores = 128;
+  machine.sockets = 2;
+  Snapshot snapshot = fake_machine(machine);
+  CpuSample cpu = *snapshot.cpu;
+  for (auto& core : cpu.cores) core.percent = 1.0;  // calm CPU panel
+  snapshot.cpu = Metric<CpuSample>::ok(std::move(cpu), SourceId{"test"});
+  snapshot = with_processes_on(std::move(snapshot),
+                               {process(10, "wideproc", "u", 400.0, 10)});
+  const auto plan = plan_layout(120, 40, snapshot);
+  const auto frame =
+      build_dashboard(120, 40, snapshot, DashboardState{}, plain_caps(), plan);
+  VT_CHECK(render(frame).find("400.0") != std::string::npos);
+  // 400 / 128 = 3.1 % of the machine: not an emergency.
+  VT_CHECK_EQ(coloured_cells(frame, plan, PanelId::Processes, ColorRole::Critical), 0);
+}
+
+VT_TEST(process_cpu_colour_is_critical_when_the_machine_is_saturated) {
+  FakeMachine machine;
+  machine.cores = 8;
+  Snapshot snapshot = fake_machine(machine);
+  CpuSample cpu = *snapshot.cpu;
+  for (auto& core : cpu.cores) core.percent = 1.0;
+  snapshot.cpu = Metric<CpuSample>::ok(std::move(cpu), SourceId{"test"});
+  snapshot = with_processes_on(std::move(snapshot),
+                               {process(10, "hotproc", "u", 700.0, 10)});
+  const auto plan = plan_layout(120, 40, snapshot);
+  const auto frame =
+      build_dashboard(120, 40, snapshot, DashboardState{}, plain_caps(), plan);
+  VT_CHECK(render(frame).find("700.0") != std::string::npos);
+  VT_CHECK(coloured_cells(frame, plan, PanelId::Processes, ColorRole::Critical) >= 4);
+}
+
+VT_TEST(process_cpu_colour_falls_back_when_logical_count_is_unknown) {
+  Snapshot snapshot = with_processes({process(10, "hotproc", "u", 96.0, 10)});
+  CpuSample cpu = *snapshot.cpu;
+  cpu.logical_cores = 0;
+  snapshot.cpu = Metric<CpuSample>::ok(std::move(cpu), SourceId{"test"});
+  const auto plan = plan_layout(120, 30, snapshot);
+  const auto frame =
+      build_dashboard(120, 30, snapshot, DashboardState{}, plain_caps(), plan);
+  VT_CHECK(coloured_cells(frame, plan, PanelId::Processes, ColorRole::Critical) >= 4);
+}
+
+VT_TEST(process_cpu_column_holds_values_above_999_percent) {
+  Snapshot snapshot = with_processes({process(10, "wideproc", "u", 12345.6, 10)});
+  const auto text = render(build_dashboard(120, 40, snapshot, DashboardState{}, plain_caps()));
+  VT_CHECK(text.find("12345.6") != std::string::npos);  // no silent digit loss
 }
 
 VT_TEST(dashboard_never_emits_control_bytes_from_system_data) {
@@ -588,4 +827,458 @@ VT_TEST(diff_emits_the_footer_when_focus_changes) {
   caps.utf8 = true;
   const std::string bytes = render_frame(after, &before, caps, default_theme());
   VT_CHECK(bytes.find("processes") != std::string::npos);
+}
+
+VT_TEST(cpu_layout_handles_empty_one_four_five_and_eight_cores) {
+  CpuSample empty;
+  const auto none = choose_cpu_layout(40, 4, empty);
+  VT_CHECK(none.mode == CpuViewMode::Summary);
+  VT_CHECK_EQ(none.rows, 0);
+  VT_CHECK_EQ(none.hidden, 0);
+
+  for (const int count : {1, 4, 5, 8}) {
+    FakeMachine machine;
+    machine.cores = count;
+    const auto snapshot = fake_machine(machine);
+    const auto layout = choose_cpu_layout(76, 4, *snapshot.cpu);
+    VT_CHECK(layout.valid);
+    VT_CHECK(layout.mode == CpuViewMode::Cells);
+    VT_CHECK_EQ(layout.shown, count);
+    VT_CHECK_EQ(layout.hidden, 0);
+    VT_CHECK_EQ(static_cast<int>(layout.order.size()), count);
+    VT_CHECK(layout.rows <= 4);
+    for (int i = 0; i < count; ++i) VT_CHECK_EQ(layout.order[static_cast<std::size_t>(i)], i);
+  }
+}
+
+VT_TEST(cpu_layout_prefers_the_widest_tier_that_fits) {
+  FakeMachine machine;
+  machine.cores = 8;
+  const auto snapshot = fake_machine(machine);
+  const auto wide = choose_cpu_layout(76, 4, *snapshot.cpu);
+  VT_CHECK(wide.mode == CpuViewMode::Cells);
+  VT_CHECK_EQ(wide.tier, 2);  // bar + frequency
+  VT_CHECK_EQ(wide.columns, 4);
+  VT_CHECK_EQ(wide.rows, 2);
+
+  const auto narrow = choose_cpu_layout(40, 3, *snapshot.cpu);
+  VT_CHECK(narrow.mode == CpuViewMode::Cells);
+  VT_CHECK_EQ(narrow.tier, 0);  // percentages only
+  VT_CHECK_EQ(narrow.columns, 5);
+  VT_CHECK_EQ(narrow.rows, 2);
+
+  // Sixteen cores at 46 cells: tier 0 is the only one that fits in four rows.
+  FakeMachine sixteen;
+  sixteen.cores = 16;
+  const auto s16 = fake_machine(sixteen);
+  const auto cells16 = choose_cpu_layout(46, 4, *s16.cpu);
+  VT_CHECK(cells16.mode == CpuViewMode::Cells);
+  VT_CHECK_EQ(cells16.tier, 0);
+  VT_CHECK_EQ(cells16.columns, 5);
+  VT_CHECK_EQ(cells16.rows, 4);
+
+  // 48 cores fit as cells in ten rows; 49 need heat at the same budget.
+  FakeMachine m48;
+  m48.cores = 48;
+  const auto s48 = fake_machine(m48);
+  const auto cells48 = choose_cpu_layout(46, 10, *s48.cpu);
+  VT_CHECK(cells48.mode == CpuViewMode::Cells);
+  VT_CHECK_EQ(cells48.rows, 10);
+
+  FakeMachine m49;
+  m49.cores = 49;
+  const auto s49 = fake_machine(m49);
+  const auto heat49 = choose_cpu_layout(46, 9, *s49.cpu);
+  VT_CHECK(heat49.mode == CpuViewMode::Heat);
+  VT_CHECK_EQ(heat49.rows, 2);  // 46 glyphs, then 3
+  VT_CHECK_EQ(heat49.shown, 49);
+}
+
+VT_TEST(cpu_layout_heat_rows_account_for_group_labels) {
+  FakeMachine machine;
+  machine.cores = 128;
+  machine.sockets = 2;
+  const auto snapshot = fake_machine(machine);
+
+  const auto at46 = choose_cpu_layout(46, 16, *snapshot.cpu);
+  VT_CHECK(at46.mode == CpuViewMode::Heat);
+  VT_CHECK_EQ(at46.rows, 4);  // each socket: 43 + 21 glyphs
+  VT_CHECK_EQ(at46.groups.size(), std::size_t{2});
+  VT_CHECK_EQ(at46.groups[0].label, std::string{"S0"});
+  VT_CHECK_EQ(at46.groups[0].count, 64);
+  VT_CHECK_EQ(at46.groups[1].label, std::string{"S1"});
+  VT_CHECK_EQ(static_cast<int>(at46.order.size()), 128);
+
+  VT_CHECK_EQ(choose_cpu_layout(56, 16, *snapshot.cpu).rows, 4);
+  VT_CHECK_EQ(choose_cpu_layout(76, 16, *snapshot.cpu).rows, 2);  // 64 fits per group row
+
+  FakeMachine single;
+  single.cores = 128;
+  single.sockets = 1;
+  const auto one = fake_machine(single);
+  const auto ungrouped = choose_cpu_layout(46, 16, *one.cpu);
+  VT_CHECK(ungrouped.mode == CpuViewMode::Heat);
+  VT_CHECK_EQ(ungrouped.rows, 3);  // 46 + 46 + 36, no label lost
+  VT_CHECK_EQ(ungrouped.groups.size(), std::size_t{1});
+  VT_CHECK(ungrouped.groups[0].label.empty());
+}
+
+VT_TEST(cpu_layout_summary_counts_every_hidden_core) {
+  FakeMachine machine;
+  machine.cores = 128;
+  machine.sockets = 2;
+  const auto snapshot = fake_machine(machine);
+  const auto layout = choose_cpu_layout(10, 3, *snapshot.cpu);
+  VT_CHECK(layout.mode == CpuViewMode::Summary);
+  VT_CHECK_EQ(layout.shown, 0);
+  VT_CHECK_EQ(layout.hidden, 128);
+  VT_CHECK_EQ(layout.busiest.size(), std::size_t{3});
+  VT_CHECK_EQ(layout.groups.size(), std::size_t{2});
+  VT_CHECK(layout.rows <= 3);
+
+  FakeMachine big;
+  big.cores = 256;
+  const auto s256 = fake_machine(big);
+  const auto summary = choose_cpu_layout(8, 3, *s256.cpu);
+  VT_CHECK(summary.mode == CpuViewMode::Summary);
+  VT_CHECK_EQ(summary.hidden, 256);
+}
+
+VT_TEST(cpu_plan_budget_bounds_the_panel_and_keeps_the_cores_visible) {
+  FakeMachine machine;
+  machine.cores = 128;
+  machine.sockets = 2;
+  const auto snapshot = fake_machine(machine);
+
+  for (const auto& size : {std::pair{80, 24}, std::pair{120, 40}, std::pair{240, 60}}) {
+    const auto plan = plan_layout(size.first, size.second, snapshot);
+    VT_CHECK(plan.cpu.valid);
+    VT_CHECK(plan.cpu.shown + plan.cpu.hidden == 128);
+    VT_CHECK(plan.cpu.rows <= 16);  // budgeted, not linear
+    for (const auto& region : plan.regions) {
+      if (region.panel == PanelId::Cpu) {
+        VT_CHECK_EQ(region.box.h, 3 + plan.cpu.rows);
+        VT_CHECK(region.box.h <= 3 + 16);
+      }
+    }
+  }
+
+  FakeMachine eight;
+  eight.cores = 8;
+  const auto s8 = fake_machine(eight);
+  const auto plan = plan_layout(80, 24, s8);
+  VT_CHECK(plan.cpu.mode == CpuViewMode::Cells);  // one row of eight labels
+  VT_CHECK_EQ(plan.cpu.tier, 0);
+  VT_CHECK_EQ(plan.cpu.shown, 8);
+  VT_CHECK_EQ(plan.cpu.hidden, 0);
+}
+
+VT_TEST(cpu_cells_render_every_label_at_one_twenty_by_forty) {
+  for (const int count : {8, 16, 32}) {
+    FakeMachine machine;
+    machine.cores = count;
+    const auto snapshot = fake_machine(machine);
+    const auto plan = plan_layout(120, 40, snapshot);
+    const auto frame =
+        build_dashboard(120, 40, snapshot, DashboardState{}, plain_caps(), plan);
+    VT_CHECK(plan.cpu.mode == CpuViewMode::Cells);
+    VT_CHECK(plan.cpu.tier >= 1);  // frequency is shown at this size
+    require_core_coverage(frame, plan, count);
+  }
+}
+
+VT_TEST(cpu_heat_preserves_the_unicode_and_ascii_glyph_sets) {
+  FakeMachine machine;
+  machine.cores = 128;
+  machine.sockets = 2;
+  const auto snapshot = fake_machine(machine);
+  const auto plan = plan_layout(120, 40, snapshot);
+  VT_CHECK(plan.cpu.mode == CpuViewMode::Heat);
+
+  const auto unicode =
+      build_dashboard(120, 40, snapshot, DashboardState{}, plain_caps(), plan);
+  const std::string unicode_text = cpu_content_text(unicode, plan);
+  bool saw_block = false;
+  for (const std::string_view glyph :
+       {"\u2581", "\u2582", "\u2583", "\u2584", "\u2585", "\u2586", "\u2587", "\u2588"}) {
+    if (unicode_text.find(glyph) != std::string::npos) saw_block = true;
+  }
+  VT_CHECK(saw_block);
+
+  const auto ascii =
+      build_dashboard(120, 40, snapshot, DashboardState{}, plain_caps(false), plan);
+  const std::string ascii_text = cpu_content_text(ascii, plan);
+  for (const char c : ascii_text) VT_CHECK(static_cast<unsigned char>(c) < 0x80);
+  bool saw_ascii_level = false;
+  for (const char glyph : std::string(".:-=+*#@")) {
+    if (ascii_text.find(glyph) != std::string::npos) saw_ascii_level = true;
+  }
+  VT_CHECK(saw_ascii_level);
+}
+
+VT_TEST(cpu_heat_marks_unread_and_out_of_set_cores_in_text) {
+  FakeMachine machine;
+  machine.cores = 128;
+  machine.sockets = 2;
+  machine.unread_percent_every = 7;
+  machine.cpuset_known = true;
+  for (int i = 0; i < 128; ++i) {
+    if (i != 5) machine.allowed_cpus.insert(i);
+  }
+  const auto snapshot = fake_machine(machine);
+  const auto plan = plan_layout(120, 40, snapshot);
+  const auto frame =
+      build_dashboard(120, 40, snapshot, DashboardState{}, plain_caps(), plan);
+  const std::string content = cpu_content_text(frame, plan);
+  VT_CHECK(content.find('?') != std::string::npos);  // unread core is not idle
+  VT_CHECK(content.find('-') != std::string::npos);  // cpuset-excluded core
+}
+
+VT_TEST(cpu_cells_show_out_and_unread_markers) {
+  FakeMachine machine;
+  machine.cores = 4;
+  machine.unread_percent_every = 3;  // cores 0 and 3 unread
+  machine.cpuset_known = true;
+  machine.allowed_cpus = {0, 2, 3};  // core 1 is outside the cpuset
+  const auto snapshot = fake_machine(machine);
+  const auto plan = plan_layout(120, 40, snapshot);
+  const auto frame =
+      build_dashboard(120, 40, snapshot, DashboardState{}, plain_caps(), plan);
+  const std::string content = cpu_content_text(frame, plan);
+  VT_CHECK(content.find("out") != std::string::npos);
+  VT_CHECK(content.find('?') != std::string::npos);  // unread, not idle
+}
+
+VT_TEST(cpu_summary_names_the_hidden_count_and_the_busiest_cores) {
+  FakeMachine machine;
+  machine.cores = 128;
+  machine.sockets = 2;
+  const auto snapshot = fake_machine(machine);
+  const auto plan = plan_layout(80, 24, snapshot);
+  VT_CHECK(plan.cpu.mode == CpuViewMode::Summary);
+  const auto frame =
+      build_dashboard(80, 24, snapshot, DashboardState{}, plain_caps(), plan);
+  const std::string text = render(frame);
+  const std::string content = cpu_content_text(frame, plan);
+  VT_CHECK(text.find("0/128 shown") != std::string::npos);
+  VT_CHECK(content.find("hot c") != std::string::npos);
+  VT_CHECK(text.find("0C") == std::string::npos);
+}
+
+VT_TEST(cpu_high_core_counts_keep_the_sensors_panel) {
+  FakeMachine machine;
+  machine.cores = 64;
+  machine.sockets = 2;
+  Snapshot snapshot = fake_machine(machine);
+  SensorSet sensors;
+  sensors.temps.push_back({"Package id 0", 61.0});
+  sensors.temps.push_back({"Core 0", 55.0});
+  snapshot.sensors = Metric<SensorSet>::ok(std::move(sensors), SourceId{"test"});
+
+  const auto plan = plan_layout(120, 40, snapshot);
+  bool saw_sensors = false;
+  for (const auto& region : plan.regions) {
+    if (region.panel == PanelId::Sensors) saw_sensors = true;
+    if (region.panel == PanelId::Cpu) VT_CHECK(region.box.h <= 3 + 16);
+  }
+  VT_CHECK(saw_sensors);
+}
+
+VT_TEST(dashboard_detail_reaches_the_last_of_256_cores) {
+  FakeMachine machine;
+  machine.cores = 256;
+  machine.sockets = 2;
+  const auto snapshot = fake_machine(machine);
+  DashboardState state;
+  state.mode = "detail";
+  auto frame = build_dashboard(100, 30, snapshot, state, plain_caps());
+  std::string text = render(frame);
+  VT_CHECK(text.find("CORES") != std::string::npos);
+  VT_CHECK(text.find("c0") != std::string::npos);
+  VT_CHECK(text.find("of 256") != std::string::npos);
+  VT_CHECK(widest_line(text) <= 100);
+
+  state.detail_scroll = 1 << 20;  // G
+  frame = build_dashboard(100, 30, snapshot, state, plain_caps());
+  text = render(frame);
+  VT_CHECK(text.find("c255") != std::string::npos);
+  VT_CHECK(text.find("232-256 of 256") != std::string::npos);
+  VT_CHECK(widest_line(text) <= 100);
+}
+
+VT_TEST(dashboard_detail_keeps_the_header_footer_and_replaces_panels) {
+  DashboardState state;
+  state.mode = "detail";
+  state.paused = true;
+  state.paused_at = "14:03:22";
+  state.stale = "3s";
+  const auto frame = build_dashboard(120, 40, fake_snapshot(), state, plain_caps());
+  const std::string text = render(frame);
+  VT_CHECK(text.find("testhost") != std::string::npos);  // header retained
+  VT_CHECK(text.find("quit") != std::string::npos);      // footer retained
+  VT_CHECK(text.find("[PAUSED @14:03:22]") != std::string::npos);
+  VT_CHECK(text.find("[STALE 3s]") != std::string::npos);
+  VT_CHECK(text.find("PROCESSES") == std::string::npos);  // data panels replaced
+  VT_CHECK(text.find("CORES") != std::string::npos);
+}
+
+VT_TEST(dashboard_detail_marks_unreadable_frequency_with_a_reason) {
+  FakeMachine machine;
+  machine.cores = 8;
+  machine.frequency = false;
+  const auto snapshot = fake_machine(machine);
+  DashboardState state;
+  state.mode = "detail";
+  const auto text = render(build_dashboard(120, 40, snapshot, state, plain_caps()));
+  VT_CHECK(text.find("--") != std::string::npos);
+  VT_CHECK(text.find("freq not exposed") != std::string::npos);
+}
+
+VT_TEST(dashboard_detail_shows_the_cpu_unavailable_reason) {
+  Snapshot snapshot = fake_snapshot();
+  snapshot.cpu = Metric<CpuSample>::absent(Availability::ParseFailure, SourceId{"/proc/stat"});
+  snapshot.failing.push_back(
+      FailingSection{std::string{kSectionCpu}, Availability::ParseFailure, snapshot.wall});
+  DashboardState state;
+  state.mode = "detail";
+  const auto text = render(build_dashboard(120, 40, snapshot, state, plain_caps()));
+  VT_CHECK(text.find("CORES") != std::string::npos);
+  VT_CHECK(text.find("down since") != std::string::npos);
+  VT_CHECK(text.find("c0") == std::string::npos);  // no invented rows
+}
+
+VT_TEST(dashboard_detail_drops_columns_as_width_shrinks) {
+  FakeMachine machine;
+  machine.cores = 8;
+  const auto snapshot = fake_machine(machine);
+  DashboardState state;
+  state.mode = "detail";
+
+  const std::string narrow = render(build_dashboard(60, 20, snapshot, state, plain_caps()));
+  VT_CHECK(narrow.find("PKG") == std::string::npos);
+  VT_CHECK(narrow.find("FREQ") == std::string::npos);
+  VT_CHECK(narrow.find("SET") == std::string::npos);
+  VT_CHECK(widest_line(narrow) <= 60);
+
+  const std::string medium = render(build_dashboard(90, 30, snapshot, state, plain_caps()));
+  VT_CHECK(medium.find("FREQ") != std::string::npos);
+  VT_CHECK(medium.find("PKG") == std::string::npos);
+
+  const std::string wide = render(build_dashboard(120, 40, snapshot, state, plain_caps()));
+  VT_CHECK(wide.find("PKG") != std::string::npos);
+  VT_CHECK(wide.find("CORE") != std::string::npos);
+  VT_CHECK(wide.find("SET") != std::string::npos);
+}
+
+VT_TEST(dashboard_detail_scroll_is_clamped_after_resize) {
+  FakeMachine machine;
+  machine.cores = 256;
+  const auto snapshot = fake_machine(machine);
+  DashboardState state;
+  state.mode = "detail";
+  state.detail_scroll = 1 << 20;
+  const auto tall = build_dashboard(120, 60, snapshot, state, plain_caps());
+  VT_CHECK(render(tall).find("c255") != std::string::npos);
+  const auto short_frame = build_dashboard(80, 24, snapshot, state, plain_caps());
+  const std::string text = render(short_frame);
+  VT_CHECK(text.find("c255") != std::string::npos);  // clamped start, still the tail
+  VT_CHECK(widest_line(text) <= 80);
+}
+
+VT_TEST(dashboard_recomputes_a_cpu_layout_when_a_plan_lacks_one) {
+  FakeMachine machine;
+  machine.cores = 8;
+  const auto snapshot = fake_machine(machine);
+  LayoutPlan plan;
+  plan.regions.push_back({PanelId::Header, -1, Box{0, 0, 80, 1}});
+  plan.regions.push_back({PanelId::Cpu, 0, Box{0, 1, 80, 6}});
+  plan.regions.push_back({PanelId::Footer, -1, Box{0, 9, 80, 1}});
+  const auto frame =
+      build_dashboard(80, 10, snapshot, DashboardState{}, plain_caps(), plan);
+  require_core_coverage(frame, plan, 8);
+}
+
+VT_TEST(cpu_scale_matrix_never_loses_a_core_or_overflows) {
+  for (const int count : {8, 16, 64, 128, 256}) {
+    for (const auto& size :
+         {std::pair{80, 24}, std::pair{120, 40}, std::pair{240, 60}, std::pair{318, 80}}) {
+      FakeMachine machine;
+      machine.cores = count;
+      machine.sockets = 2;
+      const auto snapshot = fake_machine(machine);
+      const auto plan = plan_layout(size.first, size.second, snapshot);
+      const auto frame = build_dashboard(size.first, size.second, snapshot,
+                                        DashboardState{}, plain_caps(), plan);
+      VT_CHECK_EQ(plan.cpu.shown + plan.cpu.hidden, count);
+      check_frame_invariants(frame, plan, size.first, size.second);
+      if (plan.cpu.mode == CpuViewMode::Summary) {
+        VT_CHECK_EQ(plan.cpu.hidden, count);
+        const std::string content = cpu_content_text(frame, plan);
+        VT_CHECK(content.find("shown") != std::string::npos ||
+                 render(frame).find("shown") != std::string::npos);
+      } else {
+        require_core_coverage(frame, plan, count);
+      }
+    }
+  }
+}
+
+VT_TEST(dashboard_unknown_physical_topology_never_prints_zero_cores) {
+  FakeMachine machine;
+  machine.cores = 8;
+  machine.topology = false;
+  const auto snapshot = fake_machine(machine);
+  const auto text = render(build_dashboard(120, 40, snapshot, DashboardState{}, plain_caps()));
+  VT_CHECK(text.find("0C") == std::string::npos);  // unknown is not zero
+  VT_CHECK(text.find("8T") != std::string::npos);  // the logical count is still known
+}
+
+VT_TEST(dashboard_renders_a_synthetic_128_core_snapshot_without_proc) {
+  // The fixture is arithmetic only: no /proc, no clock, no I/O. If this test
+  // ever needs a real machine it has stopped being a scale test.
+  FakeMachine machine;
+  machine.cores = 128;
+  machine.sockets = 2;
+  machine.numa_nodes = 4;
+  const auto snapshot = fake_machine(machine);
+  const auto plan = plan_layout(120, 40, snapshot);
+  const auto frame =
+      build_dashboard(120, 40, snapshot, DashboardState{}, plain_caps(), plan);
+  VT_CHECK_EQ(frame.width(), 120);
+  VT_CHECK_EQ(frame.height(), 40);
+  VT_CHECK(render(frame).find("CPU") != std::string::npos);
+  VT_CHECK(widest_line(render(frame)) <= 120);
+}
+
+VT_TEST(dashboard_frame_invariants_hold_at_every_supported_size) {
+  for (const auto& size :
+       {std::pair{60, 10}, std::pair{80, 24}, std::pair{120, 40}, std::pair{240, 60}}) {
+    const auto snapshot = fake_machine(FakeMachine{.cores = 8, .sockets = 2});
+    const auto plan = plan_layout(size.first, size.second, snapshot);
+    const auto frame = build_dashboard(size.first, size.second, snapshot, DashboardState{},
+                                       plain_caps(), plan);
+    check_frame_invariants(frame, plan, size.first, size.second);
+  }
+}
+
+VT_TEST(dashboard_represents_all_eight_cores_at_eighty_by_twenty_four) {
+  FakeMachine machine;
+  machine.cores = 8;
+  machine.sockets = 2;
+  const auto snapshot = fake_machine(machine);
+  const auto plan = plan_layout(80, 24, snapshot);
+  const auto frame =
+      build_dashboard(80, 24, snapshot, DashboardState{}, plain_caps(), plan);
+  require_core_coverage(frame, plan, 8);
+}
+
+VT_TEST(dashboard_represents_all_128_cores_at_one_twenty_by_forty) {
+  FakeMachine machine;
+  machine.cores = 128;
+  machine.sockets = 2;
+  const auto snapshot = fake_machine(machine);
+  const auto plan = plan_layout(120, 40, snapshot);
+  const auto frame =
+      build_dashboard(120, 40, snapshot, DashboardState{}, plain_caps(), plan);
+  require_core_coverage(frame, plan, 128);
 }

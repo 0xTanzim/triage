@@ -49,7 +49,7 @@ Unit conventions:
 | Section | Keys |
 |---|---|
 | `system` | `hostname`, `os`, `os_version`, `kernel`, `arch`, `uptime_seconds`, `boot_time` |
-| `cpu` | `model`, `physical_cores`, `logical_cores`, `total_percent`, `per_core_percent[]`, `load_1`, `load_5`, `load_15`, `context_switches_per_sec`, `procs_running` |
+| `cpu` | `model`, `physical_cores` (number or null), `logical_cores`, `total_percent`, `per_core_percent[]`, `core_indices[]`, `per_core_mhz[]`, `frequency`, `topology`, `load_1`, `load_5`, `load_15`, `context_switches_per_sec`, `procs_running` |
 | `memory` | `total_bytes`, `used_bytes`, `available_bytes`, `cached_bytes`, `buffers_bytes`, `swap_total_bytes`, `swap_used_bytes`, `used_percent` |
 | `disks` | array of `mount_point`, `device`, `fstype`, `total_bytes`, `used_bytes`, `available_bytes`, `use_percent`, `read_only`, `read_bps`, `write_bps` |
 | `network` | array of `name`, `state`, `ipv4`, `ipv6`, `mac`, `rx_bps`, `tx_bps`, `rx_errs`, `tx_errs` |
@@ -60,6 +60,39 @@ Unit conventions:
 
 `--only cpu,memory` limits the document to those sections plus the three
 metadata fields. Unknown section names are a usage error (exit 2).
+
+## CPU topology and frequency
+
+`core_indices[]` carries the kernel index (`cpuN`) for each entry in
+`per_core_percent[]` and `per_core_mhz[]`; the arrays are parallel and in
+ascending kernel order. A sparse or hotplugged CPU set therefore keeps its real
+numbers instead of being renumbered by array position.
+
+`physical_cores` is `null` when the platform does not expose physical packages
+and core ids (common on ARM, some VMs and containers). This is the one
+intentional type widening inside version 1: consumers must accept `null` where
+they previously saw a number. A number, when present, is never synthesized from
+the logical count.
+
+`frequency` is an object:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `available` | boolean | at least one CPU reported a frequency |
+| `reason` | string or null | `not exposed` when unavailable, null otherwise |
+| `source` | string or null | `cpufreq` or `cpuinfo` when available |
+| `average_mhz` | number or null | mean of the readable per-CPU values |
+
+`topology` is an object:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `sockets` | number or null | distinct physical package ids, only when complete |
+| `numa_nodes` | number or null | nodes with CPUs, only when every CPU mapped |
+| `cpuset_known` | boolean | whether the cgroup cpuset was readable |
+| `cpuset[]` | array of integers | CPUs inside the cpuset; empty when unknown |
+
+An unavailable frequency or topology is never serialized as zero.
 
 ## Compatibility
 

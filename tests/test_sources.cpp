@@ -1,5 +1,6 @@
 #include <unistd.h>
 
+#include <set>
 #include <string>
 
 #include "fixtures.hpp"
@@ -109,4 +110,77 @@ VT_TEST(environment_detects_container_vm_and_limits) {
   VT_CHECK_EQ(*m->cgroup_memory_limit, std::uint64_t{1073741824});
   VT_CHECK(m->cgroup_cpu_limit.has_value());
   VT_CHECK_NEAR(*m->cgroup_cpu_limit, 0.5, 1e-9);
+}
+
+VT_TEST(numa_nodes_map_cpus_to_nodes) {
+  const auto m = numa_nodes_at(fixture_root("sys"));
+  VT_CHECK(m.available());
+  VT_CHECK_EQ(m->size(), std::size_t{4});
+  VT_CHECK_EQ(m->at(0), 0);
+  VT_CHECK_EQ(m->at(1), 0);
+  VT_CHECK_EQ(m->at(2), 1);
+  VT_CHECK_EQ(m->at(3), 1);
+}
+
+VT_TEST(numa_single_node_and_absent_are_distinct) {
+  const auto single = numa_nodes_at(fixture_root("sys_numa_single"));
+  VT_CHECK(single.available());
+  VT_CHECK_EQ(single->size(), std::size_t{4});
+  for (const auto& [cpu, node] : *single) {
+    (void)cpu;
+    VT_CHECK_EQ(node, 0);
+  }
+  const auto absent = numa_nodes_at("/nonexistent-vitals-sys");
+  VT_CHECK(!absent.available());
+  VT_CHECK_EQ(absent.why(), Availability::NotExposed);
+}
+
+VT_TEST(cpuset_reads_v2_effective_and_v1_paths) {
+  const auto v2 = cpu_cpuset_at(fixture_root("sys/fs/cgroup"));
+  VT_CHECK(v2.available());
+  const std::set<int> expected{0, 1, 3};
+  VT_CHECK(*v2 == expected);
+
+  const auto v1 = cpu_cpuset_at(fixture_root("sys_cgroup_v1"));
+  VT_CHECK(v1.available());
+  const std::set<int> expected_v1{0, 1, 2};
+  VT_CHECK(*v1 == expected_v1);
+
+  const auto absent = cpu_cpuset_at("/nonexistent-vitals-cgroup");
+  VT_CHECK(!absent.available());
+  VT_CHECK_EQ(absent.why(), Availability::NotExposed);
+}
+
+VT_TEST(cpuset_resolves_the_process_cgroup_before_the_root) {
+  // The root cgroup says 0-1,3; the process's own scope says 0-1. Reading the
+  // root would overstate what this process may use.
+  const auto scoped = cpu_cpuset_from(
+      fixture_root("cgroup_v2_scoped"), "0::/user.slice/app.scope\n");
+  VT_CHECK(scoped.available());
+  const std::set<int> expected{0, 1};
+  VT_CHECK(*scoped == expected);
+
+  // A path that does not exist in the tree falls back to the root file.
+  const auto fallback =
+      cpu_cpuset_from(fixture_root("sys/fs/cgroup"), "0::/missing.scope\n");
+  VT_CHECK(fallback.available());
+  const std::set<int> root_expected{0, 1, 3};
+  VT_CHECK(*fallback == root_expected);
+}
+
+VT_TEST(cpu_frequencies_and_probe_read_the_fixture_tree) {
+  const auto probe = probe_cpu_frequency_at(fixture_root("sys"));
+  VT_CHECK(probe.present);
+  VT_CHECK(probe.micros >= 0);
+
+  const auto m = cpu_frequencies_at(fixture_root("sys"));
+  VT_CHECK(m.available());
+  VT_CHECK_EQ(m->size(), std::size_t{2});
+  VT_CHECK_NEAR(m->at(0), 2400.0, 1e-9);
+  VT_CHECK_NEAR(m->at(1), 2600.0, 1e-9);  // cpu2 has no cpufreq and is skipped
+
+  const auto absent = cpu_frequencies_at("/nonexistent-vitals-sys");
+  VT_CHECK(!absent.available());
+  VT_CHECK_EQ(absent.why(), Availability::NotExposed);
+  VT_CHECK(!probe_cpu_frequency_at("/nonexistent-vitals-sys").present);
 }

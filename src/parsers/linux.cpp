@@ -21,6 +21,7 @@ constexpr SourceId kNetDev{"/proc/net/dev"};
 constexpr SourceId kPidStat{"/proc/<pid>/stat"};
 constexpr SourceId kPidStatus{"/proc/<pid>/status"};
 constexpr SourceId kCpuInfo{"/proc/cpuinfo"};
+constexpr SourceId kCpuSet{"/sys/devices/system/cpu"};
 
 bool too_large(std::string_view text) { return text.size() > kMaxSourceBytes; }
 
@@ -342,34 +343,93 @@ Result<ProcStatus> parse_proc_pid_status(std::string_view text) {  if (too_large
 Result<CpuInfo> parse_cpuinfo(std::string_view text) {
   if (too_large(text)) return fail(Availability::ParseFailure, kCpuInfo, "input too large");
   CpuInfo out;
-  int logical = 0;
-  std::set<std::pair<int, int>> cores;
-  int physical_id = -1;
+  CpuInfoCore current;
+  bool in_block = false;
   bool any = false;
+  bool complete_topology = true;
+  std::set<std::pair<int, int>> physical;
+  std::set<int> packages;
+
+  const auto finish_block = [&] {
+    if (!in_block) return;
+    out.cores.push_back(current);
+    if (current.package_id.has_value() && current.core_id.has_value()) {
+      physical.insert({*current.package_id, *current.core_id});
+      packages.insert(*current.package_id);
+    } else {
+      complete_topology = false;
+    }
+    current = CpuInfoCore{};
+    in_block = false;
+  };
+
   for (const auto line : split_lines(text)) {
     const auto colon = line.find(':');
     if (colon == std::string_view::npos) continue;
     const auto key = trim(line.substr(0, colon));
     const auto value = trim(line.substr(colon + 1));
     if (key == "processor") {
-      ++logical;
+      const auto index = parse_u64(value);
+      if (!index) return fail(Availability::ParseFailure, kCpuInfo, "bad processor index");
+      finish_block();
+      current.index = static_cast<int>(*index);
+      in_block = true;
       any = true;
+      ++out.logical_cores;
     } else if (key == "model name") {
       if (out.model.empty()) out.model = std::string(value);
     } else if (key == "vendor_id") {
       if (out.vendor.empty()) out.vendor = std::string(value);
     } else if (key == "physical id") {
-      physical_id = static_cast<int>(parse_u64(value).value_or(0));
+      if (in_block) current.package_id = static_cast<int>(parse_u64(value).value_or(0));
     } else if (key == "core id") {
-      if (physical_id >= 0) {
-        cores.insert({physical_id, static_cast<int>(parse_u64(value).value_or(0))});
-      }
+      if (in_block) current.core_id = static_cast<int>(parse_u64(value).value_or(0));
+    } else if (key == "cpu MHz") {
+      if (in_block) current.mhz = parse_double(value);
     }
   }
+  finish_block();
   if (!any) return fail(Availability::ParseFailure, kCpuInfo, "no processor entries");
-  out.logical_cores = logical;
-  out.physical_cores = cores.empty() ? logical : static_cast<int>(cores.size());
+
+  std::sort(out.cores.begin(), out.cores.end(),
+            [](const CpuInfoCore& a, const CpuInfoCore& b) { return a.index < b.index; });
+  // A partial topology (some blocks with package/core and some without) gives
+  // an undercount, which is worse than admitting the count is unknown.
+  if (complete_topology && !physical.empty()) {
+    out.physical_cores = static_cast<int>(physical.size());
+    out.sockets = static_cast<int>(packages.size());
+  }
   return out;
+}
+
+Result<std::vector<int>> parse_cpu_list(std::string_view text) {
+  if (too_large(text)) return fail(Availability::ParseFailure, kCpuSet, "input too large");
+  constexpr std::uint64_t kMaxCpuIndex = 65535;
+  std::set<int> unique;
+  const auto body = trim(text);
+  if (body.empty()) return std::vector<int>{};
+  for (const auto raw : split_char(body, ',')) {
+    const auto token = trim(raw);
+    if (token.empty()) return fail(Availability::ParseFailure, kCpuSet, "empty range");
+    const auto dash = token.find('-');
+    if (dash == std::string_view::npos) {
+      const auto one = parse_u64(token);
+      if (!one || *one > kMaxCpuIndex) {
+        return fail(Availability::ParseFailure, kCpuSet, "bad cpu index");
+      }
+      unique.insert(static_cast<int>(*one));
+      continue;
+    }
+    const auto first = parse_u64(trim(token.substr(0, dash)));
+    const auto last = parse_u64(trim(token.substr(dash + 1)));
+    if (!first || !last || *last < *first || *last > kMaxCpuIndex) {
+      return fail(Availability::ParseFailure, kCpuSet, "bad cpu range");
+    }
+    for (std::uint64_t cpu = *first; cpu <= *last; ++cpu) {
+      unique.insert(static_cast<int>(cpu));
+    }
+  }
+  return std::vector<int>(unique.begin(), unique.end());
 }
 
 }  // namespace vt::parsers

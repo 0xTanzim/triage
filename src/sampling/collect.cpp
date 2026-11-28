@@ -14,6 +14,7 @@
 #include <cstdio>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -134,40 +135,135 @@ void collect_cpu(Snapshot& s, Baselines& baselines, double seconds) {
     return;
   }
 
+  const auto now = std::chrono::steady_clock::now();
+  constexpr auto kTopologyPeriod = std::chrono::seconds{60};
+  constexpr auto kFrequencyPeriod = std::chrono::seconds{2};
+
   CpuSample sample;
   sample.logical_cores = static_cast<int>(stat->cores.size());
   sample.procs_running = stat->procs_running;
 
-  constexpr auto kCpuInfoPeriod = std::chrono::seconds{60};
-  if (!baselines.cpu_info ||
-      std::chrono::steady_clock::now() - baselines.cpu_info_at >= kCpuInfoPeriod) {
+  if (!baselines.cpu_info || now - baselines.cpu_info_at >= kTopologyPeriod) {
     const auto info = linux_sources::cpu_info();
     if (info.available()) {
       baselines.cpu_info = *info;
-      baselines.cpu_info_at = std::chrono::steady_clock::now();
+      baselines.cpu_info_at = now;
     }
   }
   if (baselines.cpu_info) {
     sample.model = baselines.cpu_info->model;
     sample.physical_cores = baselines.cpu_info->physical_cores;
+    sample.sockets = baselines.cpu_info->sockets;
   }
 
-  std::map<int, const CpuTimes*> previous_cores;
+  if (!baselines.numa || now - baselines.numa_at >= kTopologyPeriod) {
+    const auto nodes = linux_sources::numa_nodes();
+    if (nodes.available()) {
+      baselines.numa = *nodes;
+      baselines.numa_at = now;
+    }
+  }
+  if (!baselines.cpuset || now - baselines.cpuset_at >= kTopologyPeriod) {
+    const auto allowed = linux_sources::cpu_cpuset();
+    if (allowed.available()) {
+      baselines.cpuset = *allowed;
+      baselines.cpuset_at = now;
+    }
+  }
+  sample.cpuset_known = baselines.cpuset.has_value();
+
   if (baselines.valid && baselines.cpu) {
     sample.total_percent = cpu_percent_between(baselines.cpu->total, stat->total);
     sample.context_switches_per_sec = compute_rate(baselines.cpu->ctxt, stat->ctxt, seconds);
-    for (const auto& core : baselines.cpu->cores) previous_cores[core.index] = &core.times;
   }
+  sample.cores = build_core_samples(*stat, baselines.valid && baselines.cpu ? &*baselines.cpu : nullptr,
+                                    baselines.cpu_info ? &*baselines.cpu_info : nullptr,
+                                    baselines.numa ? &*baselines.numa : nullptr,
+                                    baselines.cpuset ? &*baselines.cpuset : nullptr,
+                                    sample.cpuset_known);
 
-  sample.core_percent.reserve(stat->cores.size());
-  for (const auto& core : stat->cores) {
-    const auto it = previous_cores.find(core.index);
-    if (it == previous_cores.end()) {
-      sample.core_percent.emplace_back(std::nullopt);
+  // One timed probe decides whether sysfs frequency is affordable at all. A
+  // slow source is abandoned for the whole run; retrying it every few seconds
+  // is how a monitor turns into the stall it is meant to observe.
+  if (!baselines.frequency_probed) {
+    const auto probe = linux_sources::probe_cpu_frequency();
+    baselines.frequency_probe_micros = probe.micros;
+    bool cpuinfo_mhz = false;
+    if (baselines.cpu_info) {
+      for (const auto& core : baselines.cpu_info->cores) {
+        if (core.mhz.has_value()) {
+          cpuinfo_mhz = true;
+          break;
+        }
+      }
+    }
+    baselines.frequency_source =
+        choose_frequency_source(probe.present, probe.micros, cpuinfo_mhz);
+    baselines.frequency_why = baselines.frequency_source == FrequencySource::None
+                                  ? std::optional<Availability>{Availability::NotExposed}
+                                  : std::nullopt;
+    baselines.frequency_probed = true;
+  }
+  if (baselines.frequency_source == FrequencySource::Sysfs &&
+      (!baselines.frequencies || now - baselines.freq_at >= kFrequencyPeriod)) {
+    const auto fresh = linux_sources::cpu_frequencies();
+    if (fresh.available()) {
+      baselines.frequencies = *fresh;
+      baselines.freq_at = now;
     } else {
-      sample.core_percent.push_back(cpu_percent_between(*it->second, core.times));
+      // The probe passed but the full walk did not: do not repeat it per tick.
+      baselines.freq_at = now;
+      baselines.frequencies.reset();
+      bool cpuinfo_mhz = false;
+      for (const auto& core : sample.cores) {
+        if (core.mhz.has_value()) {
+          cpuinfo_mhz = true;
+          break;
+        }
+      }
+      baselines.frequency_source =
+          cpuinfo_mhz ? FrequencySource::CpuInfo : FrequencySource::None;
+      baselines.frequency_why =
+          cpuinfo_mhz ? std::nullopt
+                      : std::optional<Availability>{Availability::TransientFailure};
     }
   }
+  if (baselines.frequency_source == FrequencySource::Sysfs && baselines.frequencies) {
+    for (auto& core : sample.cores) {
+      const auto it = baselines.frequencies->find(core.index);
+      if (it != baselines.frequencies->end()) core.mhz = it->second;
+    }
+  }
+  sample.frequency_source = baselines.frequency_source;
+  double mhz_sum = 0;
+  int mhz_count = 0;
+  for (const auto& core : sample.cores) {
+    if (!core.mhz.has_value()) continue;
+    mhz_sum += *core.mhz;
+    ++mhz_count;
+  }
+  if (mhz_count > 0) {
+    sample.total_mhz = mhz_sum / static_cast<double>(mhz_count);
+  } else {
+    sample.frequency_source = FrequencySource::None;
+    if (!baselines.frequency_why.has_value()) {
+      baselines.frequency_why = Availability::NotExposed;
+    }
+  }
+  sample.frequency_why = baselines.frequency_why;
+
+  // Node count is only reported when every online CPU could be mapped; a
+  // partial map would understate the machine.
+  bool all_mapped = !sample.cores.empty();
+  std::set<int> nodes;
+  for (const auto& core : sample.cores) {
+    if (!core.numa_node.has_value()) {
+      all_mapped = false;
+      break;
+    }
+    nodes.insert(*core.numa_node);
+  }
+  if (all_mapped) sample.numa_nodes = static_cast<int>(nodes.size());
 
   const auto la = linux_sources::loadavg();
   if (la.available()) {
@@ -483,6 +579,49 @@ void collect_sensors(Snapshot& s, Baselines& baselines, std::chrono::steady_cloc
 }
 
 }  // namespace
+
+std::vector<CoreSample> build_core_samples(const CpuStat& current, const CpuStat* previous,
+                                           const CpuInfo* info,
+                                           const std::map<int, int>* numa,
+                                           const std::set<int>* cpuset, bool cpuset_known) {
+  std::map<int, const CpuTimes*> previous_cores;
+  if (previous != nullptr) {
+    for (const auto& core : previous->cores) previous_cores[core.index] = &core.times;
+  }
+  std::vector<CoreSample> out;
+  out.reserve(current.cores.size());
+  // /proc/stat and /proc/cpuinfo are both ascending; walk the topology once
+  // instead of a find per core (256 cores would be 65k comparisons per tick).
+  std::size_t info_index = 0;
+  for (const auto& core : current.cores) {
+    CoreSample sample;
+    sample.index = core.index;
+    const auto it = previous_cores.find(core.index);
+    if (it != previous_cores.end()) {
+      sample.percent = cpu_percent_between(*it->second, core.times);
+    }
+    if (info != nullptr) {
+      while (info_index < info->cores.size() && info->cores[info_index].index < core.index) {
+        ++info_index;
+      }
+      if (info_index < info->cores.size() && info->cores[info_index].index == core.index) {
+        const auto& topology = info->cores[info_index];
+        sample.package_id = topology.package_id;
+        sample.core_id = topology.core_id;
+        sample.mhz = topology.mhz;
+      }
+    }
+    if (numa != nullptr) {
+      const auto node = numa->find(core.index);
+      if (node != numa->end()) sample.numa_node = node->second;
+    }
+    if (cpuset_known && cpuset != nullptr) {
+      sample.in_cpuset = cpuset->find(core.index) != cpuset->end();
+    }
+    out.push_back(std::move(sample));
+  }
+  return out;
+}
 
 ProcessSample make_process_sample(const ProcessRecord& record,
                                   std::optional<std::uint64_t> previous_ticks, double seconds,

@@ -1,5 +1,7 @@
 #include <atomic>
 #include <chrono>
+#include <map>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -22,6 +24,13 @@ Snapshot make_snapshot(std::uint64_t sequence) {
   return s;
 }
 
+CpuTimes ticks(std::uint64_t busy, std::uint64_t idle) {
+  CpuTimes t;
+  t.user = busy;
+  t.idle = idle;
+  return t;
+}
+
 }  // namespace
 
 VT_TEST(collect_populates_sections_on_this_host) {
@@ -30,7 +39,7 @@ VT_TEST(collect_populates_sections_on_this_host) {
   VT_CHECK(s.system.available());
   VT_CHECK(!s.system->hostname.empty());
   VT_CHECK(s.cpu.available());
-  VT_CHECK(!s.cpu->core_percent.empty());
+  VT_CHECK(!s.cpu->cores.empty());
   VT_CHECK(s.mem.available());
   VT_CHECK(s.mem->total.v > 0);
   VT_CHECK(s.disks.available());
@@ -146,8 +155,75 @@ VT_TEST(a_suspend_sized_gap_invalidates_rates) {
   VT_CHECK(!snapshot.cpu->total_percent.has_value());
   VT_CHECK(!snapshot.cpu->context_switches_per_sec.has_value());
   bool any_core_rate = false;
-  for (const auto& core : snapshot.cpu->core_percent) {
-    if (core.has_value()) any_core_rate = true;
+  for (const auto& core : snapshot.cpu->cores) {
+    if (core.percent.has_value()) any_core_rate = true;
   }
   VT_CHECK(!any_core_rate);
+}
+
+VT_TEST(core_samples_preserve_sparse_indices_and_hotplug) {
+  CpuStat previous;
+  previous.cores = {{0, CpuTimes{}}, {1, CpuTimes{}}, {3, CpuTimes{}}};
+  CpuStat current;
+  current.cores = {{0, ticks(50, 50)}, {2, ticks(25, 75)}, {3, ticks(100, 0)}};
+
+  const auto cores = build_core_samples(current, &previous, nullptr, nullptr, nullptr, false);
+  VT_CHECK_EQ(cores.size(), std::size_t{3});
+  VT_CHECK_EQ(cores[0].index, 0);
+  VT_CHECK_EQ(cores[1].index, 2);  // sparse: not relabelled 1
+  VT_CHECK_EQ(cores[2].index, 3);
+  VT_CHECK(cores[0].percent.has_value());
+  VT_CHECK_NEAR(*cores[0].percent, 50.0, 1e-9);
+  VT_CHECK(!cores[1].percent.has_value());  // added since the last sample
+  VT_CHECK(cores[2].percent.has_value());
+  VT_CHECK_NEAR(*cores[2].percent, 100.0, 1e-9);
+
+  CpuStat removed;
+  removed.cores = {{0, ticks(60, 40)}, {1, ticks(60, 40)}};
+  const auto after = build_core_samples(removed, &current, nullptr, nullptr, nullptr, false);
+  VT_CHECK_EQ(after.size(), std::size_t{2});
+  VT_CHECK_EQ(after[0].index, 0);
+  VT_CHECK_EQ(after[1].index, 1);
+}
+
+VT_TEST(core_samples_attach_topology_by_kernel_index) {
+  CpuStat current;
+  current.cores = {{0, ticks(10, 90)}, {2, ticks(20, 80)}, {4, ticks(30, 70)}};
+  CpuInfo info;
+  info.cores = {CpuInfoCore{0, 0, 0, 2400.0}, CpuInfoCore{2, 1, 3, 2200.0},
+                CpuInfoCore{4, 1, 4, 2000.0}};
+  const std::map<int, int> numa{{0, 0}, {2, 0}, {4, 1}};
+  const std::set<int> cpuset{0, 4};
+
+  const auto cores =
+      build_core_samples(current, nullptr, &info, &numa, &cpuset, true);
+  VT_CHECK_EQ(cores.size(), std::size_t{3});
+  VT_CHECK(cores[1].package_id.has_value());
+  VT_CHECK_EQ(*cores[1].package_id, 1);
+  VT_CHECK_EQ(*cores[1].core_id, 3);
+  VT_CHECK_NEAR(*cores[1].mhz, 2200.0, 1e-9);
+  VT_CHECK_EQ(*cores[1].numa_node, 0);
+  VT_CHECK(!cores[1].in_cpuset);  // 2 is outside the fixture set
+  VT_CHECK(cores[0].in_cpuset);
+  VT_CHECK_EQ(*cores[2].numa_node, 1);
+
+  // Without a known cpuset no core is marked as excluded.
+  const auto unknown = build_core_samples(current, nullptr, &info, &numa, &cpuset, false);
+  for (const auto& core : unknown) VT_CHECK(core.in_cpuset);
+
+  // Without topology the indices still come from the kernel, and nothing is
+  // invented for package/core.
+  const auto bare = build_core_samples(current, nullptr, nullptr, nullptr, nullptr, false);
+  VT_CHECK_EQ(bare[1].index, 2);
+  VT_CHECK(!bare[1].package_id.has_value());
+  VT_CHECK(!bare[1].mhz.has_value());
+}
+
+VT_TEST(frequency_source_policy_respects_the_probe_budget) {
+  VT_CHECK(choose_frequency_source(true, 120.0, false) == FrequencySource::Sysfs);
+  VT_CHECK(choose_frequency_source(true, 500.0, false) == FrequencySource::Sysfs);
+  VT_CHECK(choose_frequency_source(true, 501.0, true) == FrequencySource::CpuInfo);
+  VT_CHECK(choose_frequency_source(true, 900.0, false) == FrequencySource::None);
+  VT_CHECK(choose_frequency_source(false, 0.0, true) == FrequencySource::CpuInfo);
+  VT_CHECK(choose_frequency_source(false, 0.0, false) == FrequencySource::None);
 }

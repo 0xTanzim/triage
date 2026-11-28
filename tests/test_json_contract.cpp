@@ -255,11 +255,55 @@ VT_TEST(json_never_emits_nan_or_infinity) {
   Snapshot snapshot = full_snapshot();
   CpuSample cpu = *snapshot.cpu;
   cpu.total_percent = std::nullopt;
-  CpuSample core = cpu;
-  core.core_percent = {std::nullopt};
-  snapshot.cpu = Metric<CpuSample>::ok(std::move(core), SourceId{"test"});
+  cpu.cores = {CoreSample{0, std::nullopt, std::nullopt, std::nullopt, std::nullopt,
+                          std::nullopt, true}};
+  snapshot.cpu = Metric<CpuSample>::ok(std::move(cpu), SourceId{"test"});
   const auto document = snapshot_to_json(snapshot, {});
   VT_CHECK(parses(document));
-  VT_CHECK(document.find("nan") == std::string::npos);
-  VT_CHECK(document.find("inf") == std::string::npos);
+  VT_CHECK(document.find(":nan") == std::string::npos);
+  VT_CHECK(document.find(":inf") == std::string::npos);
+  VT_CHECK(document.find(":-inf") == std::string::npos);
+}
+
+VT_TEST(json_cpu_indices_frequency_and_topology_are_additive) {
+  const auto document = snapshot_to_json(fake_snapshot(), {});
+  VT_CHECK(parses(document));
+  VT_CHECK(document.find("\"per_core_percent\":[10.00,20.00,0.00,20.00]") !=
+           std::string::npos);
+  VT_CHECK(document.find("\"core_indices\":[0,1,2,3]") != std::string::npos);
+  VT_CHECK(document.find("\"per_core_mhz\":[2400.00,2400.00,2400.00,2400.00]") !=
+           std::string::npos);
+  VT_CHECK(document.find("\"frequency\":{\"available\":true,\"reason\":null,"
+                         "\"source\":\"cpuinfo\"") != std::string::npos);
+  VT_CHECK(document.find("\"topology\":{\"sockets\":1,\"numa_nodes\":null,"
+                         "\"cpuset_known\":false,\"cpuset\":[]}") != std::string::npos);
+}
+
+VT_TEST(json_physical_cores_is_null_when_topology_is_unknown) {
+  Snapshot snapshot = fake_snapshot();
+  CpuSample cpu = *snapshot.cpu;
+  cpu.physical_cores = std::nullopt;
+  cpu.sockets = std::nullopt;
+  cpu.numa_nodes = std::nullopt;
+  snapshot.cpu = Metric<CpuSample>::ok(std::move(cpu), SourceId{"test"});
+  const auto document = snapshot_to_json(snapshot, {});
+  VT_CHECK(parses(document));
+  VT_CHECK(document.find("\"physical_cores\":null") != std::string::npos);
+  VT_CHECK(document.find("\"physical_cores\":0") == std::string::npos);
+  VT_CHECK(document.find("\"sockets\":null") != std::string::npos);
+}
+
+VT_TEST(json_cpuset_and_unavailable_frequency_are_explicit) {
+  FakeMachine machine;
+  machine.cores = 4;
+  machine.frequency = false;
+  machine.cpuset_known = true;
+  machine.allowed_cpus = {0, 2};
+  Snapshot snapshot = fake_machine(machine);
+  const auto document = snapshot_to_json(snapshot, {});
+  VT_CHECK(parses(document));
+  VT_CHECK(document.find("\"cpuset_known\":true,\"cpuset\":[0,2]") != std::string::npos);
+  VT_CHECK(document.find("\"frequency\":{\"available\":false,"
+                         "\"reason\":\"not exposed\",\"source\":null") != std::string::npos);
+  VT_CHECK(document.find("\"per_core_mhz\":[null,null,null,null]") != std::string::npos);
 }

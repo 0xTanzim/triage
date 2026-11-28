@@ -1,0 +1,55 @@
+processor	: 0
+vendor_id	: GenuineIntel
+model name	: Intel(R) Xeon(R) Gold 6132 CPU @ 2.60GHz
+physical id	: 0
+core id		: 0
+cpu MHz		: 2600.000
+
+processor	: 1
+vendor_id	: GenuineIntel
+model name	: Intel(R) Xeon(R) Gold 6132 CPU @ 2.60GHz
+physical id	: 0
+core id		: 1
+cpu MHz		: 2600.000
+
+processor	: 2
+vendor_id	: GenuineIntel
+model name	: Intel(R) Xeon(R) Gold 6132 CPU @ 2.60GHz
+physical id	: 0
+core id		: 2
+cpu MHz		: 2600.000
+
+processor	: 3
+vendor_id	: GenuineIntel
+model name	: Intel(R) Xeon(R) Gold 6132 CPU @ 2.60GHz
+physical id	: 0
+core id		: 3
+cpu MHz		: 2600.000
+
+processor	: 4
+vendor_id	: GenuineIntel
+model name	: Intel(R) Xeon(R) Gold 6132 CPU @ 2.60GHz
+physical id	: 1
+core id		: 0
+cpu MHz		: 2600.000
+
+processor	: 5
+vendor_id	: GenuineIntel
+model name	: Intel(R) Xeon(R) Gold 6132 CPU @ 2.60GHz
+physical id	: 1
+core id		: 1
+cpu MHz		: 2600.000
+
+processor	: 6
+vendor_id	: GenuineIntel
+model name	: Intel(R) Xeon(R) Gold 6132 CPU @ 2.60GHz
+physical id	: 1
+core id		: 2
+cpu MHz		: 2600.000
+
+processor	: 7
+vendor_id	: GenuineIntel
+model name	: Intel(R) Xeon(R) Gold 6132 CPU @ 2.60GHz
+physical id	: 1
+core id		: 3
+cpu MHz		: 2600.000

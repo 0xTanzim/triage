@@ -226,6 +226,12 @@ class Session:
 
 
 def main():
+    try:
+        with open("/proc/stat", encoding="ascii") as proc_stat:
+            cpu_count = sum(
+                1 for line in proc_stat if line.startswith("cpu") and line[3:4].isdigit())
+    except OSError:
+        cpu_count = 0
     # Truecolor capabilities so the colour assertions below actually exercise
     # the SGR stream; without them the app emits no colours at all.
     session = Session(["monitor", "--interval", "250ms", "--no-mouse"],
@@ -283,7 +289,11 @@ def main():
     text = session.text()
     check("help lists every binding",
           "KEYS" in text and "filter processes" in text and "close this help" in text)
+    check("help lists the core detail entry", "inspect every core" in text)
     check("help hides the data panels", "MEMORY" not in text)
+    session.send("dddddd")  # page to the end of the binding table
+    session.read_for(0.6)
+    check("help reaches the detail bindings", "close the core detail" in session.text())
     session.send("q")
     session.read_for(0.5)
     check("closing help restores the dashboard", "MEMORY" in session.text())
@@ -316,6 +326,31 @@ def main():
     text = session.text()
     check("clicking a column header sorts by it",
           "USER^" in text or "USER\u25b2" in text)
+
+    # Per-core detail: Enter acts on the focused CPU panel, scrolling reaches
+    # the end, the modal ignores the mouse, and q closes without quitting.
+    session.send("1")
+    session.read_for(0.3)
+    session.send("\r")
+    session.read_for(0.7)
+    text = session.text()
+    check("Enter opens the per-core detail view", "CORES" in text and "Esc back" in text)
+    check("detail replaces the data panels", "MEMORY" not in text)
+    if cpu_count > 0:
+        check("detail lists the first core", "c0" in text)
+        session.send("G")
+        session.read_for(0.5)
+        text = session.text()
+        check("detail reaches the last core", f"of {cpu_count}" in text)
+    session.send("\x1b[<0;5;9M")  # click where the memory panel used to be
+    session.read_for(0.4)
+    text = session.text()
+    check("detail is modal to the mouse", "CORES" in text and "focus:cpu" in text)
+    session.send("q")
+    session.read_for(0.6)
+    text = session.text()
+    check("q closes the detail without quitting",
+          "MEMORY" in text and "CORES" not in text)
 
     # A large terminal must show every core the CPU reports, not the first
     # handful; 8 threads is the smallest common many-core layout.

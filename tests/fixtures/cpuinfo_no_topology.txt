@@ -1,0 +1,19 @@
+processor	: 0
+BogoMIPS	: 48.00
+Features	: fp asimd evtstrm aes pmull sha1 sha2 crc32
+model name	: ARMv8 Processor rev 1 (v8l)
+
+processor	: 1
+BogoMIPS	: 48.00
+Features	: fp asimd evtstrm aes pmull sha1 sha2 crc32
+model name	: ARMv8 Processor rev 1 (v8l)
+
+processor	: 2
+BogoMIPS	: 48.00
+Features	: fp asimd evtstrm aes pmull sha1 sha2 crc32
+model name	: ARMv8 Processor rev 1 (v8l)
+
+processor	: 3
+BogoMIPS	: 48.00
+Features	: fp asimd evtstrm aes pmull sha1 sha2 crc32
+model name	: ARMv8 Processor rev 1 (v8l)

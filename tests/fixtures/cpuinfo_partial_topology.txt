@@ -1,0 +1,11 @@
+processor	: 0
+vendor_id	: GenuineIntel
+model name	: Partial Topology CPU
+physical id	: 0
+core id		: 0
+cpu MHz		: 2200.000
+
+processor	: 1
+vendor_id	: GenuineIntel
+model name	: Partial Topology CPU
+cpu MHz		: 2200.000

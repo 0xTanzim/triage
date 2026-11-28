@@ -136,12 +136,58 @@ void write_system(Json& j, const SystemInfo& s) {
 
 void write_cpu(Json& j, const CpuSample& c) {
   j.key("model"); j.str(c.model);
-  j.key("physical_cores"); j.number(static_cast<std::uint64_t>(c.physical_cores));
+  // Null, not zero, when the platform does not expose physical topology.
+  j.key("physical_cores");
+  if (c.physical_cores.has_value()) {
+    j.number(static_cast<std::uint64_t>(*c.physical_cores));
+  } else {
+    j.null();
+  }
   j.key("logical_cores"); j.number(static_cast<std::uint64_t>(c.logical_cores));
   j.key("total_percent"); write_optional_number(j, c.total_percent);
   j.key("per_core_percent"); j.begin_array();
-  for (const auto& core : c.core_percent) write_optional_number(j, core);
+  for (const auto& core : c.cores) write_optional_number(j, core.percent);
   j.end_array();
+  j.key("core_indices"); j.begin_array();
+  for (const auto& core : c.cores) j.number(static_cast<std::int64_t>(core.index));
+  j.end_array();
+  j.key("per_core_mhz"); j.begin_array();
+  for (const auto& core : c.cores) write_optional_number(j, core.mhz);
+  j.end_array();
+  j.key("frequency");
+  j.begin_object();
+  j.key("available"); j.boolean(c.frequency_source != FrequencySource::None);
+  j.key("reason");
+  if (c.frequency_source == FrequencySource::None) {
+    j.str(to_string(c.frequency_why.value_or(Availability::NotExposed)));
+  } else {
+    j.null();
+  }
+  j.key("source");
+  switch (c.frequency_source) {
+    case FrequencySource::Sysfs: j.str("cpufreq"); break;
+    case FrequencySource::CpuInfo: j.str("cpuinfo"); break;
+    case FrequencySource::None: j.null(); break;
+  }
+  j.key("average_mhz"); write_optional_number(j, c.total_mhz);
+  j.end_object();
+  j.key("topology");
+  j.begin_object();
+  j.key("sockets");
+  if (c.sockets.has_value()) j.number(static_cast<std::uint64_t>(*c.sockets));
+  else j.null();
+  j.key("numa_nodes");
+  if (c.numa_nodes.has_value()) j.number(static_cast<std::uint64_t>(*c.numa_nodes));
+  else j.null();
+  j.key("cpuset_known"); j.boolean(c.cpuset_known);
+  j.key("cpuset"); j.begin_array();
+  if (c.cpuset_known) {
+    for (const auto& core : c.cores) {
+      if (core.in_cpuset) j.number(static_cast<std::int64_t>(core.index));
+    }
+  }
+  j.end_array();
+  j.end_object();
   j.key("load_1"); write_optional_number(j, c.load1);
   j.key("load_5"); write_optional_number(j, c.load5);
   j.key("load_15"); write_optional_number(j, c.load15);

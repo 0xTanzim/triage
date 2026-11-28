@@ -20,6 +20,7 @@ struct UiState {
   bool descending{true};
   int focus{0};
   int scroll{0};
+  int detail_scroll{0};  // core detail overlay, independent of the process list
   bool mouse{false};
   int theme_index{0};  // cycles through theme_at_index(); `t` advances it
   std::vector<PanelRegion> regions;

@@ -2,8 +2,11 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <format>
+#include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "domain/format.hpp"
@@ -200,36 +203,186 @@ std::string net_summary(const std::vector<NetSample>& ifaces, bool ascii) {
   return out;
 }
 
-// How many core-bar columns fit a panel of `width` cells. Wide panels split the
-// cores over two columns so an 8-thread CPU shows every core; narrow ones keep
-// a single column.
-int core_columns(int width, std::size_t cores) {
-  return (width >= 56 && cores > 4) ? 2 : 1;
+const CoreSample* find_core(const CpuSample& cpu, int index) {
+  const auto it = std::lower_bound(
+      cpu.cores.begin(), cpu.cores.end(), index,
+      [](const CoreSample& core, int value) { return core.index < value; });
+  if (it == cpu.cores.end() || it->index != index) return nullptr;
+  return &*it;
 }
 
-int core_rows(std::size_t cores, int columns) {
-  return columns <= 1 ? static_cast<int>(cores)
-                      : static_cast<int>((cores + 1) / 2);
+std::string format_mhz(const std::optional<double>& mhz) {
+  if (!mhz.has_value()) return "--";
+  if (*mhz >= 1000.0) return std::format("{:.1f}G", *mhz / 1000.0);
+  return std::format("{:.0f}M", *mhz);
 }
 
-void draw_core_bar(Frame& frame, int x, int y, int bar_width, std::size_t index,
-                   const std::optional<double>& percent, bool ascii) {
-  frame.put_text(x, y, std::format("c{:<2}", index), Style{ColorRole::Dim});
-  if (!percent.has_value()) {
-    // A core with no delta this tick is not idle; it is unread. Render the
-    // dash where the value belongs and leave the track unpainted.
-    frame.put_text(x + 5 + bar_width, y, "--", Style{ColorRole::Dim});
-    return;
+std::string_view heat_glyph(double percent, bool ascii) {
+  static constexpr std::string_view kUnicode[] = {
+      "\u2581", "\u2582", "\u2583", "\u2584", "\u2585", "\u2586", "\u2587", "\u2588"};
+  static constexpr std::string_view kAscii = ".:-=+*#@";
+  const int level =
+      std::clamp(static_cast<int>(percent / 100.0 * 8.0), 0, 7);
+  return ascii ? std::string_view(kAscii.data() + level, 1) : kUnicode[level];
+}
+
+int core_label_width(const CpuSample& cpu) {
+  int max_index = 0;
+  for (const auto& core : cpu.cores) max_index = std::max(max_index, core.index);
+  int digits = 1;
+  while (max_index >= 10) {
+    max_index /= 10;
+    ++digits;
   }
-  frame.bar(x + 4, y, bar_width, *percent / 100.0, Style{ColorRole::Bar},
-            Style{ColorRole::BarEmpty}, ascii);
-  frame.put_text(x + 5 + bar_width, y, std::format("{:>4.0f}%", *percent),
-                 Style{ColorRole::Default});
+  return 1 + digits;
+}
+
+void draw_cpu_cells(Frame& frame, const Box& box, const CpuSample& cpu, const CpuLayout& layout,
+                    bool ascii) {
+  constexpr int kGap = 1;
+  constexpr int kBarWidth = 4;
+  constexpr int kPercentWidth = 4;
+  constexpr int kFreqWidth = 5;
+  const int label_width = core_label_width(cpu);
+  const int stride = layout.cell_width + kGap;
+  for (int row = 0; row < layout.rows; ++row) {
+    for (int column = 0; column < layout.columns; ++column) {
+      const auto position = static_cast<std::size_t>(row * layout.columns + column);
+      if (position >= layout.order.size()) return;
+      const CoreSample* core = find_core(cpu, layout.order[position]);
+      if (core == nullptr) continue;
+      int x = box.x + 2 + column * stride;
+      const int y = box.y + 2 + row;
+      frame.put_text(x, y, pad(std::format("c{}", core->index), label_width, false, ascii),
+                     Style{ColorRole::Dim});
+      x += label_width + kGap;
+      const bool usable = !cpu.cpuset_known || core->in_cpuset;
+      if (layout.tier == 2) {
+        if (core->percent.has_value() && usable) {
+          frame.bar(x, y, kBarWidth, *core->percent / 100.0,
+                    Style{severity(*core->percent, ColorRole::Bar)},
+                    Style{ColorRole::BarEmpty}, ascii);
+        }
+        x += kBarWidth + kGap;
+      }
+      std::string percent_text;
+      ColorRole percent_role = ColorRole::Default;
+      if (!usable) {
+        percent_text = "out";
+        percent_role = ColorRole::Dim;
+      } else if (!core->percent.has_value()) {
+        percent_text = "?";
+        percent_role = ColorRole::Dim;
+      } else {
+        percent_text = std::format("{:>3.0f}%", *core->percent);
+        percent_role = severity(*core->percent, ColorRole::Default);
+      }
+      frame.put_text(x, y, std::format("{:>4}", percent_text), Style{percent_role});
+      x += kPercentWidth;
+      if (layout.tier >= 1) {
+        x += kGap;
+        frame.put_text(x, y, std::format("{:>5}", format_mhz(core->mhz)),
+                       Style{ColorRole::Dim});
+        x += kFreqWidth;
+      }
+    }
+  }
+}
+
+void draw_cpu_heat(Frame& frame, const Box& box, const CpuSample& cpu, const CpuLayout& layout,
+                   bool ascii) {
+  const int inner = box.w - 4;
+  const int bottom = box.y + box.h - 2;
+  int row = box.y + 2;
+  for (const auto& group : layout.groups) {
+    if (row > bottom) return;
+    int x = box.x + 2;
+    int capacity = inner;
+    if (!group.label.empty()) {
+      const std::string label = group.label + " ";
+      frame.put_text(x, row, label, Style{ColorRole::Dim});
+      x += display_width(label);
+      capacity -= display_width(label);
+    }
+    if (capacity <= 0) return;
+    int used = 0;
+    for (int i = group.begin; i < group.begin + group.count; ++i) {
+      if (used == capacity) {
+        ++row;
+        if (row > bottom) return;
+        x = box.x + 2;
+        capacity = inner;
+        used = 0;
+      }
+      const std::size_t position = static_cast<std::size_t>(i);
+      if (position >= layout.order.size()) return;
+      const CoreSample* core = find_core(cpu, layout.order[position]);
+      if (core == nullptr) continue;
+      std::string_view glyph = "?";
+      ColorRole role = ColorRole::Dim;
+      if (cpu.cpuset_known && !core->in_cpuset) {
+        glyph = "-";
+      } else if (core->percent.has_value()) {
+        glyph = heat_glyph(*core->percent, ascii);
+        role = severity(*core->percent, ColorRole::Bar);
+      }
+      frame.put_text(x, row, glyph, Style{role});
+      ++x;
+      ++used;
+    }
+    ++row;  // every group starts on a new row
+  }
+}
+
+void draw_cpu_summary(Frame& frame, const Box& box, const CpuSample& cpu,
+                      const CpuLayout& layout, bool ascii) {
+  const int bottom = box.y + box.h - 2;
+  int row = box.y + 2;
+  if (row <= bottom && !layout.busiest.empty()) {
+    std::string line = "hot ";
+    for (const int index : layout.busiest) {
+      const CoreSample* core = find_core(cpu, index);
+      if (core == nullptr || !core->percent.has_value()) continue;
+      line += std::format("c{} {:.0f}%  ", index, *core->percent);
+    }
+    frame.put_text(box.x + 2, row, fit(line, box.w - 4, ascii), Style{ColorRole::Default});
+    ++row;
+  }
+  if (row <= bottom && layout.groups.size() > 1) {
+    std::string line;
+    for (const auto& group : layout.groups) {
+      double sum = 0;
+      int count = 0;
+      for (int i = group.begin; i < group.begin + group.count; ++i) {
+        const std::size_t position = static_cast<std::size_t>(i);
+        if (position >= layout.order.size()) continue;
+        const CoreSample* core = find_core(cpu, layout.order[position]);
+        if (core == nullptr || !core->percent.has_value()) continue;
+        sum += *core->percent;
+        ++count;
+      }
+      if (!line.empty()) line += "  ";
+      line += group.label;
+      line += count > 0 ? std::format(" {:.0f}%", sum / static_cast<double>(count))
+                        : std::string{" --"};
+    }
+    frame.put_text(box.x + 2, row, fit(line, box.w - 4, ascii), Style{ColorRole::Dim});
+  }
 }
 
 void cpu_panel(Frame& frame, const Box& box, const Snapshot& snapshot,
-               const DashboardState& state, bool ascii, bool focused) {
-  panel_title(frame, box, "CPU", {}, ascii, focused);
+               const DashboardState& state, const CpuLayout& layout, bool ascii,
+               bool focused) {
+  std::string badge;
+  if (snapshot.cpu.available()) {
+    const int total = static_cast<int>(snapshot.cpu->cores.size());
+    if (layout.hidden > 0) {
+      badge = std::format("{}/{} shown", layout.shown, total);
+    } else if (total > 0) {
+      badge = std::format("{} cores", total);
+    }
+  }
+  panel_title(frame, box, "CPU", badge, ascii, focused);
   if (box.h < 2 || box.w < 8) return;
   if (!snapshot.cpu.available()) {
     frame.put_text(box.x + 2, box.y + 1, fit(unavailable_text(snapshot, kSectionCpu, ascii),
@@ -240,59 +393,50 @@ void cpu_panel(Frame& frame, const Box& box, const Snapshot& snapshot,
   const auto& cpu = *snapshot.cpu;
 
   // The sparkline of recent total utilisation sits at the right of the summary
-  // row when there is room for it. The summary leads with the load and core
-  // count so a narrow panel truncates the model name, never the numbers.
+  // row when there is room for it. The summary leads with the numbers so a
+  // narrow panel truncates the model name, never the counts or the shown count.
   const int spark_width = (box.w >= 44 && state.cpu_history.size() > 1)
                               ? std::min<int>(16, box.w / 3)
                               : 0;
   const int summary_width = box.w - 4 - (spark_width > 0 ? spark_width + 2 : 0);
-  const int columns = core_columns(box.w - 4, cpu.core_percent.size());
-  const int rows_reserved = box.y + box.h - 1 - (box.y + 2);
-  // A core the panel has no row for is never rendered as if it were fine: the
-  // summary carries a "+N more" note. It lives on the summary line because a
-  // height-starved panel may have no other row to put it on.
-  const int missing =
-      static_cast<int>(cpu.core_percent.size()) - std::min<int>(rows_reserved * columns,
-                                                                static_cast<int>(cpu.core_percent.size()));
-  const std::string more = missing > 0 ? std::format("  +{} more", missing) : std::string{};
-  // Order matters: the summary leads with the numbers, and a truncating panel
-  // eats the model name before it ever eats the "+N more" honesty note.
-  const std::string summary =
-      std::format("{}  {}C / {}T{}  {}",
-                  cpu.total_percent.has_value() ? std::format("{:.1f}%", *cpu.total_percent)
-                                                : std::string("--"),
-                  cpu.physical_cores, cpu.logical_cores, more,
-                  cpu.model.empty() ? "CPU" : cpu.model);
-  frame.put_text(box.x + 2, box.y + 1, fit(summary, summary_width, ascii), Style{ColorRole::Header});
+  const std::string physical =
+      cpu.physical_cores.has_value() ? std::format("{}C", *cpu.physical_cores) : "?C";
+  std::string counts = std::format("{} / {}T", physical, cpu.logical_cores);
+  if (cpu.sockets.has_value() && *cpu.sockets > 1) {
+    counts = std::format("{}S {}", *cpu.sockets, counts);
+  }
+  const std::string shown =
+      layout.hidden > 0 ? std::format("{}/{} shown", layout.shown, layout.hidden + layout.shown)
+                        : std::string{};
+  const std::string frequency =
+      cpu.total_mhz.has_value() ? std::format("{:.1f}G", *cpu.total_mhz / 1000.0)
+                                : std::string{};
+  std::string summary = cpu.total_percent.has_value()
+                            ? std::format("{:.1f}%", *cpu.total_percent)
+                            : std::string("--");
+  summary += "  ";
+  summary += counts;
+  if (!shown.empty()) {
+    summary += "  ";
+    summary += shown;
+  }
+  if (!frequency.empty()) {
+    summary += "  ";
+    summary += frequency;
+  }
+  summary += "  ";
+  summary += cpu.model.empty() ? "CPU" : cpu.model;
+  frame.put_text(box.x + 2, box.y + 1, fit(summary, summary_width, ascii),
+                 Style{ColorRole::Header});
   if (spark_width > 0) {
     frame.sparkline(box.x + box.w - spark_width - 2, box.y + 1, spark_width, state.cpu_history,
                     Style{ColorRole::Accent}, ascii);
   }
 
-  const int bar_x = box.x + 2;
-  int row = box.y + 2;
-  if (columns == 1) {
-    const int bar_width = std::max(4, box.w - 16);
-    for (std::size_t i = 0; i < cpu.core_percent.size() && row < box.y + box.h - 1; ++i) {
-      draw_core_bar(frame, bar_x, row++, bar_width, i, cpu.core_percent[i], ascii);
-    }
-  } else {
-    // Two columns of label + bar + percent; each column is half the interior
-    // width, and the bars leave room for the four-digit percentage.
-    const int col_width = (box.w - 4) / 2;
-    const int bar_width = std::max(4, col_width - 10);
-    const int second_x = bar_x + col_width;
-    const int pairs = std::min<int>(rows_reserved,
-                                    core_rows(cpu.core_percent.size(), 2));
-    for (int pair = 0; pair < pairs; ++pair) {
-      const std::size_t left = static_cast<std::size_t>(pair) * 2;
-      const std::size_t right = left + 1;
-      const int y = box.y + 2 + pair;
-      draw_core_bar(frame, bar_x, y, bar_width, left, cpu.core_percent[left], ascii);
-      if (right < cpu.core_percent.size()) {
-        draw_core_bar(frame, second_x, y, bar_width, right, cpu.core_percent[right], ascii);
-      }
-    }
+  switch (layout.mode) {
+    case CpuViewMode::Cells: draw_cpu_cells(frame, box, cpu, layout, ascii); break;
+    case CpuViewMode::Heat: draw_cpu_heat(frame, box, cpu, layout, ascii); break;
+    case CpuViewMode::Summary: draw_cpu_summary(frame, box, cpu, layout, ascii); break;
   }
 }
 
@@ -714,6 +858,11 @@ void process_panel(Frame& frame, const Box& box, const Snapshot& snapshot,
   const int visible = box.h - 3;
   const int max_start = std::max(0, static_cast<int>(rows.size()) - visible);
   const int start = std::clamp(state.scroll, 0, max_start);
+  // The displayed value stays the per-core percentage (top/htop semantics);
+  // the colour is the process's share of the whole machine, so 400 % on a
+  // 128-thread host is not painted as an emergency.
+  const int logical_cores =
+      snapshot.cpu.available() ? snapshot.cpu->logical_cores : 0;
   int row = box.y + 2;
   for (int i = start; i < static_cast<int>(rows.size()) && i < start + visible; ++i) {
     const auto& p = *rows[static_cast<std::size_t>(i)];
@@ -728,7 +877,12 @@ void process_panel(Frame& frame, const Box& box, const Snapshot& snapshot,
         case SortColumn::User: text = clean(p.user); right = false; break;
         case SortColumn::Cpu:
           text = p.cpu_percent.has_value() ? std::format("{:.1f}", *p.cpu_percent) : "--";
-          if (p.cpu_percent.has_value()) role = severity(*p.cpu_percent, ColorRole::Default);
+          if (p.cpu_percent.has_value()) {
+            const double share = logical_cores > 0
+                                     ? *p.cpu_percent / static_cast<double>(logical_cores)
+                                     : *p.cpu_percent;
+            role = severity(share, ColorRole::Default);
+          }
           break;
         case SortColumn::Memory: text = format_bytes(p.rss); break;
         case SortColumn::State:
@@ -799,6 +953,114 @@ void help_panel(Frame& frame, const Box& box, bool ascii, std::string_view text,
                  Style{ColorRole::Dim});
 }
 
+// The detail view lists every core, including the ones the panel cannot draw.
+// It is modal like Help: header and footer stay, the data panels are replaced.
+void detail_panel(Frame& frame, const Box& box, const Snapshot& snapshot,
+                  const DashboardState& state, bool ascii) {
+  if (box.h < 1 || box.w < 20) return;
+  frame.box(box.x, box.y, box.w, box.h, Style{ColorRole::Border}, ascii);
+  frame.put_text(box.x + 2, box.y, " CORES ",
+                 Style{ColorRole::Header, ColorRole::Default, true});
+  if (box.h < 3) return;
+  if (!snapshot.cpu.available()) {
+    frame.put_text(box.x + 2, box.y + 1,
+                   fit(unavailable_text(snapshot, kSectionCpu, ascii), box.w - 4, ascii),
+                   Style{ColorRole::Warn});
+    return;
+  }
+  const auto& cpu = *snapshot.cpu;
+  if (cpu.cores.empty()) {
+    frame.put_text(box.x + 2, box.y + 1, "no CPUs reported", Style{ColorRole::Dim});
+    return;
+  }
+
+  const bool wide = box.w >= 100;
+  const bool with_freq = box.w >= 70;
+  const bool with_bar = box.w >= 100;
+  const int x_cpu = box.x + 2;
+  const int x_pkg = x_cpu + 6;
+  const int x_core = x_pkg + 5;
+  const int x_use = wide ? x_core + 6 : x_cpu + 6;
+  const int use_width = with_bar ? 13 : 4;  // 8-cell bar, space, 4-cell percent
+  const int x_freq = x_use + use_width + 1;
+  const int x_set = x_freq + 7;
+  const auto header_style = Style{ColorRole::Header, ColorRole::Default, true};
+
+  frame.put_text(x_cpu, box.y + 1, pad("CPU", 5, false, ascii), header_style);
+  if (wide) {
+    frame.put_text(x_pkg, box.y + 1, pad("PKG", 4, true, ascii), header_style);
+    frame.put_text(x_core, box.y + 1, pad("CORE", 5, true, ascii), header_style);
+  }
+  frame.put_text(x_use, box.y + 1, pad("USE", with_bar ? 13 : 4, false, ascii),
+                 header_style);
+  if (with_freq) frame.put_text(x_freq, box.y + 1, pad("FREQ", 6, true, ascii), header_style);
+  if (wide) frame.put_text(x_set, box.y + 1, pad("SET", 4, false, ascii), header_style);
+
+  const int first_row = box.y + 2;
+  const int hint_row = box.y + box.h - 1;
+  const int visible = std::max(0, hint_row - first_row);
+  const int count = static_cast<int>(cpu.cores.size());
+  const int max_start = std::max(0, count - visible);
+  const int start = std::clamp(state.detail_scroll, 0, max_start);
+
+  for (int row = 0; row < visible; ++row) {
+    const int index = start + row;
+    if (index >= count) break;
+    const CoreSample& core = cpu.cores[static_cast<std::size_t>(index)];
+    const int y = first_row + row;
+    const bool usable = !cpu.cpuset_known || core.in_cpuset;
+    frame.put_text(x_cpu, y, pad(std::format("c{}", core.index), 5, false, ascii),
+                   Style{ColorRole::Dim});
+    if (wide) {
+      frame.put_text(x_pkg, y,
+                     core.package_id.has_value() ? std::format("{:>4}", *core.package_id)
+                                                 : std::string{"   -"},
+                     Style{ColorRole::Default});
+      frame.put_text(x_core, y,
+                     core.core_id.has_value() ? std::format("{:>5}", *core.core_id)
+                                              : std::string{"    -"},
+                     Style{ColorRole::Default});
+    }
+    if (with_bar) {
+      if (usable && core.percent.has_value()) {
+        frame.bar(x_use, y, 8, *core.percent / 100.0,
+                  Style{severity(*core.percent, ColorRole::Bar)},
+                  Style{ColorRole::BarEmpty}, ascii);
+      }
+    }
+    std::string percent_text;
+    ColorRole percent_role = ColorRole::Default;
+    if (!usable) {
+      percent_text = "out";
+      percent_role = ColorRole::Dim;
+    } else if (!core.percent.has_value()) {
+      percent_text = "?";
+      percent_role = ColorRole::Dim;
+    } else {
+      percent_text = std::format("{:>3.0f}%", *core.percent);
+      percent_role = severity(*core.percent, ColorRole::Default);
+    }
+    frame.put_text(x_use + (with_bar ? 9 : 0), y, std::format("{:>4}", percent_text),
+                   Style{percent_role});
+    if (with_freq) {
+      frame.put_text(x_freq, y, std::format("{:>6}", format_mhz(core.mhz)),
+                     Style{ColorRole::Dim});
+    }
+    if (wide) {
+      frame.put_text(x_set, y, pad(usable ? "yes" : "out", 4, false, ascii),
+                     Style{usable ? ColorRole::Default : ColorRole::Dim});
+    }
+  }
+
+  const int last = std::min(count, start + visible);
+  std::string hint = std::format("{}-{} of {}  Esc back  j/k scroll", start + 1, last, count);
+  if (cpu.frequency_source == FrequencySource::None) {
+    hint += "  freq ";
+    hint += to_string(cpu.frequency_why.value_or(Availability::NotExposed));
+  }
+  frame.put_text(box.x + 2, hint_row, fit(hint, box.w - 4, ascii), Style{ColorRole::Dim});
+}
+
 void footer(Frame& frame, const Box& box, const DashboardState& state, const Snapshot& snapshot,
             const LayoutPlan& plan, bool ascii) {
   if (box.h < 1) return;
@@ -853,7 +1115,7 @@ void footer(Frame& frame, const Box& box, const DashboardState& state, const Sna
 std::vector<ProcessColumn> process_columns(int content_width) {
   std::vector<ProcessColumn> columns = {{SortColumn::Pid, "PID", 7},
                                         {SortColumn::User, "USER", 10},
-                                        {SortColumn::Cpu, "CPU%", 6},
+                                        {SortColumn::Cpu, "CPU%", 8},
                                         {SortColumn::Memory, "MEM", 8}};
   if (content_width >= 112) {
     columns.push_back({SortColumn::State, "STATE", 11});
@@ -874,13 +1136,193 @@ ColumnHit process_column_at(int content_width, int offset) {
   return {SortColumn::Cpu, false};
 }
 
+namespace {
+
+int decimal_digits(int value) {
+  int digits = 1;
+  while (value >= 10) {
+    value /= 10;
+    ++digits;
+  }
+  return digits;
+}
+
+// Grouping is only as strong as the data: sockets when every core has a
+// package id, NUMA only when every core has a node, otherwise one set. Never
+// infer a package from the index range.
+struct CpuGrouping {
+  std::vector<int> order;
+  std::vector<CpuGroup> groups;
+};
+
+CpuGrouping group_cores(const CpuSample& cpu) {
+  CpuGrouping out;
+  const auto& cores = cpu.cores;
+  std::set<int> packages;
+  std::set<int> nodes;
+  bool all_packages = !cores.empty();
+  bool all_nodes = !cores.empty();
+  for (const auto& core : cores) {
+    if (core.package_id.has_value()) {
+      packages.insert(*core.package_id);
+    } else {
+      all_packages = false;
+    }
+    if (core.numa_node.has_value()) {
+      nodes.insert(*core.numa_node);
+    } else {
+      all_nodes = false;
+    }
+  }
+  const bool by_socket = all_packages && packages.size() >= 2;
+  const bool by_numa = !by_socket && all_nodes && nodes.size() >= 2;
+  if (!by_socket && !by_numa) {
+    out.order.reserve(cores.size());
+    for (const auto& core : cores) out.order.push_back(core.index);
+    out.groups.push_back(CpuGroup{"", 0, static_cast<int>(out.order.size())});
+    return out;
+  }
+  const auto& keys = by_socket ? packages : nodes;
+  for (const int key : keys) {
+    CpuGroup group;
+    group.label = std::format("{}{}", by_socket ? "S" : "N", key);
+    group.begin = static_cast<int>(out.order.size());
+    for (const auto& core : cores) {
+      const auto& field = by_socket ? core.package_id : core.numa_node;
+      if (field.has_value() && *field == key) out.order.push_back(core.index);
+    }
+    group.count = static_cast<int>(out.order.size()) - group.begin;
+    if (group.count > 0) out.groups.push_back(std::move(group));
+  }
+  return out;
+}
+
+}  // namespace
+
+CpuLayout choose_cpu_layout(int inner_width, int max_rows, const CpuSample& cpu) {
+  CpuLayout layout;
+  layout.valid = true;
+  const int count = static_cast<int>(cpu.cores.size());
+  const auto summarise = [&layout, count](int rows) {
+    layout.mode = CpuViewMode::Summary;
+    layout.columns = 1;
+    layout.rows = rows;
+    layout.cell_width = 0;
+    layout.tier = 0;
+    layout.shown = 0;
+    layout.hidden = count;
+  };
+  if (count == 0 || inner_width < 8 || max_rows <= 0) {
+    summarise(0);
+    return layout;
+  }
+
+  // Numeric cells: exact values while every core fits. Widest tier first, so
+  // a machine with room gets bar + frequency instead of bare percentages.
+  constexpr int kGap = 1;
+  constexpr int kPercentWidth = 4;  // "100%"
+  constexpr int kFreqWidth = 5;     // "3.8G "
+  constexpr int kBarWidth = 4;
+  const int label_width = 1 + decimal_digits(cpu.cores.back().index);
+  for (int tier = 2; tier >= 0; --tier) {
+    const int cell_width = label_width + kGap + (tier == 2 ? kBarWidth + kGap : 0) +
+                           kPercentWidth + (tier >= 1 ? kGap + kFreqWidth : 0);
+    if (cell_width > inner_width) continue;
+    const int columns = std::max(1, (inner_width + kGap) / (cell_width + kGap));
+    if (columns * cell_width + (columns - 1) * kGap > inner_width) continue;
+    const int rows = (count + columns - 1) / columns;
+    if (rows > max_rows) continue;
+    layout.mode = CpuViewMode::Cells;
+    layout.columns = columns;
+    layout.rows = rows;
+    layout.cell_width = cell_width;
+    layout.tier = tier;
+    layout.shown = count;
+    layout.hidden = 0;
+    layout.order.reserve(static_cast<std::size_t>(count));
+    for (const auto& core : cpu.cores) layout.order.push_back(core.index);
+    return layout;
+  }
+
+  // Heat strip: one glyph per core. Groups start on a new row and their first
+  // row loses the label width.
+  const CpuGrouping grouping = group_cores(cpu);
+  int heat_rows = 0;
+  bool fits = true;
+  for (const auto& group : grouping.groups) {
+    const int group_label_width =
+        group.label.empty() ? 0 : display_width(group.label) + 1;
+    const int first_capacity = inner_width - group_label_width;
+    if (first_capacity <= 0) {
+      fits = false;
+      break;
+    }
+    heat_rows += 1;
+    if (group.count > first_capacity) {
+      heat_rows += (group.count - first_capacity + inner_width - 1) / inner_width;
+    }
+    if (heat_rows > max_rows) {
+      fits = false;
+      break;
+    }
+  }
+  if (fits && heat_rows > 0) {
+    layout.mode = CpuViewMode::Heat;
+    layout.columns = 1;
+    layout.rows = heat_rows;
+    layout.cell_width = 1;
+    layout.tier = 0;
+    layout.shown = count;
+    layout.hidden = 0;
+    layout.order = grouping.order;
+    layout.groups = grouping.groups;
+    return layout;
+  }
+
+  // Representation beats grouping. If per-socket rows do not fit but one
+  // ungrouped strip does, drop the labels rather than the cores.
+  if (grouping.groups.size() > 1) {
+    const int ungrouped_rows = (count + inner_width - 1) / inner_width;
+    if (ungrouped_rows <= max_rows) {
+      layout.mode = CpuViewMode::Heat;
+      layout.columns = 1;
+      layout.rows = ungrouped_rows;
+      layout.cell_width = 1;
+      layout.tier = 0;
+      layout.shown = count;
+      layout.hidden = 0;
+      layout.order.clear();
+      for (const auto& core : cpu.cores) layout.order.push_back(core.index);
+      layout.groups.push_back(CpuGroup{"", 0, count});
+      return layout;
+    }
+  }
+
+  // Summary: the number of hidden cores is explicit, and the busiest three keep
+  // the panel useful when not even a strip fits.
+  summarise(std::min(max_rows, (grouping.groups.size() > 1 ? 1 : 0) +
+                                    (cpu.cores.empty() ? 0 : 1)));
+  layout.order = grouping.order;
+  layout.groups = grouping.groups;
+  std::vector<std::pair<double, int>> ranked;
+  ranked.reserve(cpu.cores.size());
+  for (const auto& core : cpu.cores) {
+    if (core.percent.has_value()) ranked.emplace_back(*core.percent, core.index);
+  }
+  const std::size_t top = std::min<std::size_t>(3, ranked.size());
+  std::partial_sort(ranked.begin(), ranked.begin() + static_cast<std::ptrdiff_t>(top),
+                    ranked.end(), [](const auto& a, const auto& b) {
+                      if (a.first != b.first) return a.first > b.first;
+                      return a.second < b.second;
+                    });
+  for (std::size_t i = 0; i < top; ++i) layout.busiest.push_back(ranked[i].second);
+  return layout;
+}
+
 LayoutPlan plan_layout(int width, int height, const Snapshot& snapshot) {
   LayoutPlan plan;
   if (width < kMinDashboardWidth || height < kMinDashboardHeight) return plan;
 
-  const int cores = snapshot.cpu.available()
-                        ? static_cast<int>(snapshot.cpu->core_percent.size())
-                        : 0;
   const bool sensors_available = snapshot.sensors.available();
 
   // Wide terminals move the process table into a tall right-hand column and
@@ -895,9 +1337,16 @@ LayoutPlan plan_layout(int width, int height, const Snapshot& snapshot) {
     const Box& left = column_boxes[0];
     const Box& right = column_boxes[1];
 
-    // Height = two borders + one summary row + the core grid.
-    int cpu_height = 3 + core_rows(static_cast<std::size_t>(cores),
-                                   core_columns(left.w - 4, static_cast<std::size_t>(cores)));
+    // Height = two borders + one summary row + the chosen content rows. The
+    // row budget is a third of the available column, capped at 16: core count
+    // can no longer evict the other panels.
+    const int cpu_max_rows = std::clamp(left.h / 3, 3, 16);
+    CpuLayout cpu_layout;
+    int cpu_height = 3;
+    if (snapshot.cpu.available()) {
+      cpu_layout = choose_cpu_layout(left.w - 4, cpu_max_rows, *snapshot.cpu);
+      cpu_height = 3 + cpu_layout.rows;
+    }
     int mem_height = (snapshot.mem.available() && snapshot.mem->swap_total.v > 0) ? 4 : 3;
     int disk_full =
         2 + std::min<int>(4, snapshot.disks.available() ? static_cast<int>(snapshot.disks->size())
@@ -959,7 +1408,14 @@ LayoutPlan plan_layout(int width, int height, const Snapshot& snapshot) {
       show_sensors = false;
       plan.hidden.push_back("sensors");
     }
-    while (left_total() > left.h && cpu_height > 3) --cpu_height;
+    // The CPU panel downgrades Cells -> Heat -> Summary instead of dropping the
+    // tail: shrinking its rows without re-choosing the mode would hide cores.
+    for (int budget = cpu_max_rows;
+         snapshot.cpu.available() && left_total() > left.h && budget > 0;) {
+      --budget;
+      cpu_layout = choose_cpu_layout(left.w - 4, budget, *snapshot.cpu);
+      cpu_height = 3 + cpu_layout.rows;
+    }
     while (left_total() > left.h && mem_height > 3) --mem_height;
     if (left_total() > left.h) disk_mode = PanelMode::Compact;
     if (left_total() > left.h) net_mode = PanelMode::Compact;
@@ -975,10 +1431,26 @@ LayoutPlan plan_layout(int width, int height, const Snapshot& snapshot) {
     // let the process table take the whole interior.
     if (left_total() > left.h) {
       plan.hidden.push_back("gauges");
+      plan.cpu = cpu_layout;
       plan.regions.push_back({PanelId::Header, -1, Box{0, 0, width, 1}});
       plan.regions.push_back({PanelId::Processes, 4, right});
       plan.regions.push_back({PanelId::Footer, -1, Box{0, height - 1, width, 1}});
       return plan;
+    }
+    // Content limits can leave slack that no card wants. Give it to the last
+    // visible card instead of leaving unpainted canvas inside the column: the
+    // panels must tile the interior, and a bordered card that is taller than
+    // its readings is honest about having room.
+    if (const int leftover = left.h - left_total(); leftover > 0) {
+      if (show_sensors) {
+        sensors_height += leftover;
+      } else if (net_mode == PanelMode::Full) {
+        net_full += leftover;
+      } else if (disk_mode == PanelMode::Full) {
+        disk_full += leftover;
+      } else {
+        mem_height += leftover;
+      }
     }
 
     plan.regions.push_back({PanelId::Header, -1, Box{0, 0, width, 1}});
@@ -989,6 +1461,7 @@ LayoutPlan plan_layout(int width, int height, const Snapshot& snapshot) {
     specs.push_back({-1, 0});  // anything the sacrifice rounds down to zero
     const auto left_boxes = split_rows(left, specs);
     std::size_t i = 0;
+    plan.cpu = cpu_layout;
     plan.regions.push_back({PanelId::Cpu, 0, left_boxes[i++]});
     plan.regions.push_back({PanelId::Memory, 1, left_boxes[i++]});
     if (disk_mode != PanelMode::Hidden) plan.regions.push_back({PanelId::Disk, 2, left_boxes[i++]});
@@ -999,8 +1472,13 @@ LayoutPlan plan_layout(int width, int height, const Snapshot& snapshot) {
     return plan;
   }
 
-  int cpu_height = 3 + core_rows(static_cast<std::size_t>(cores),
-                                 core_columns(width - 4, static_cast<std::size_t>(cores)));
+  const int cpu_max_rows = std::clamp((height - 2) / 3, 3, 16);
+  CpuLayout cpu_layout;
+  int cpu_height = 3;
+  if (snapshot.cpu.available()) {
+    cpu_layout = choose_cpu_layout(width - 4, cpu_max_rows, *snapshot.cpu);
+    cpu_height = 3 + cpu_layout.rows;
+  }
   // Usage plus a swap row need four rows (two borders, two interior); without
   // swap the panel closes up.
   int mem_height =
@@ -1032,8 +1510,14 @@ LayoutPlan plan_layout(int width, int height, const Snapshot& snapshot) {
     show_sensors = false;
     plan.hidden.push_back("sensors");
   }
-  while (total(cpu_height, mem_height) + kProcessTarget > height && cpu_height > 3) {
-    --cpu_height;
+  // Re-choose rather than only shrinking: a smaller budget downgrades the mode
+  // (Cells -> Heat -> Summary) and keeps every core represented or counted.
+  for (int budget = cpu_max_rows;
+       snapshot.cpu.available() && total(cpu_height, mem_height) + kProcessTarget > height &&
+       budget > 0;) {
+    --budget;
+    cpu_layout = choose_cpu_layout(width - 4, budget, *snapshot.cpu);
+    cpu_height = 3 + cpu_layout.rows;
   }
   while (total(cpu_height, mem_height) + kProcessTarget > height && mem_height > 3) {
     --mem_height;
@@ -1075,6 +1559,7 @@ LayoutPlan plan_layout(int width, int height, const Snapshot& snapshot) {
   const Box area{0, 0, width, height};
   const auto boxes = split_rows(area, specs);
   std::size_t index = 0;
+  plan.cpu = cpu_layout;
   plan.regions.push_back({PanelId::Header, -1, boxes[index++]});
   plan.regions.push_back({PanelId::Cpu, 0, boxes[index++]});
   plan.regions.push_back({PanelId::Memory, 1, boxes[index++]});
@@ -1124,10 +1609,25 @@ Frame build_dashboard(int width, int height, const Snapshot& snapshot,
   const bool ascii = glyphs == GlyphMode::Ascii;
   frame.fill(Style{ColorRole::Default});
 
+  // The monitor plans once and carries the CPU layout for hit-testing. A
+  // hand-built plan may not have one; recompute from the box it allocated
+  // rather than rendering the default Summary with zero content.
+  CpuLayout cpu_layout = plan.cpu;
+  if (!cpu_layout.valid && snapshot.cpu.available()) {
+    for (const auto& region : plan.regions) {
+      if (region.panel != PanelId::Cpu) continue;
+      cpu_layout = choose_cpu_layout(region.box.w - 4, std::max(0, region.box.h - 3),
+                                     *snapshot.cpu);
+      break;
+    }
+  }
+
   for (const auto& region : plan.regions) {
     switch (region.panel) {
       case PanelId::Header: header(frame, region.box, snapshot, state, ascii); break;
-      case PanelId::Cpu: cpu_panel(frame, region.box, snapshot, state, ascii, state.focus == 0); break;
+      case PanelId::Cpu:
+        cpu_panel(frame, region.box, snapshot, state, cpu_layout, ascii, state.focus == 0);
+        break;
       case PanelId::Memory:
         memory_panel(frame, region.box, snapshot, ascii, state.focus == 1);
         break;
@@ -1142,7 +1642,16 @@ Frame build_dashboard(int width, int height, const Snapshot& snapshot,
     }
   }
 
-  if (state.mode == "help") {
+  if (state.mode == "detail") {
+    // The per-core view replaces the data panels; the header and footer stay so
+    // the host context and the quit hint are never lost.
+    const Box area{0, 1, width, height - 2};
+    detail_panel(frame, area, snapshot, state, ascii);
+    const auto& header_region = plan.regions.front();
+    header(frame, header_region.box, snapshot, state, ascii);
+    const auto& footer_region = plan.regions.back();
+    footer(frame, footer_region.box, state, snapshot, plan, ascii);
+  } else if (state.mode == "help") {
     // The help view replaces the data panels so every binding fits; the header
     // and footer stay so the context is not lost.
     const Box area{0, 1, width, height - 2};

@@ -252,3 +252,73 @@ VT_TEST(every_help_line_comes_from_the_binding_table) {
     VT_CHECK(text.find(binding.help) != std::string::npos);
   }
 }
+
+VT_TEST(enter_opens_detail_only_when_the_cpu_panel_is_focused) {
+  UiState ui;
+  std::string buffer = "\r";
+  (void)process_input(ui, buffer);
+  VT_CHECK(ui.mode == Mode::Detail);
+
+  UiState elsewhere;
+  elsewhere.focus = 1;
+  buffer = "\r";
+  (void)process_input(elsewhere, buffer);
+  VT_CHECK(elsewhere.mode == Mode::Normal);
+}
+
+VT_TEST(detail_closes_without_quitting_and_keeps_its_own_scroll) {
+  UiState ui;
+  std::string buffer = "\r";
+  (void)process_input(ui, buffer);
+  buffer = "jjd";
+  (void)process_input(ui, buffer);
+  VT_CHECK_EQ(ui.scroll, 0);  // the process list behind the overlay did not move
+  VT_CHECK_EQ(ui.detail_scroll, 12);  // 2 rows + one page
+  buffer = "g";
+  (void)process_input(ui, buffer);
+  VT_CHECK_EQ(ui.detail_scroll, 0);
+  buffer = "G";
+  (void)process_input(ui, buffer);
+  VT_CHECK(ui.detail_scroll > 0);
+
+  buffer = "q";
+  const auto result = process_input(ui, buffer);
+  VT_CHECK(!result.quit);
+  VT_CHECK(ui.mode == Mode::Normal);
+}
+
+VT_TEST(detail_closes_on_enter_and_escape) {
+  UiState ui;
+  std::string buffer = "\r";
+  (void)process_input(ui, buffer);
+  buffer = "\r";
+  (void)process_input(ui, buffer);
+  VT_CHECK(ui.mode == Mode::Normal);
+
+  buffer = "\r";
+  (void)process_input(ui, buffer);
+  VT_CHECK(ui.mode == Mode::Detail);
+  buffer = "\x1b";
+  (void)process_input(ui, buffer);  // could be the start of a sequence
+  (void)process_pending_escape(ui, buffer);
+  VT_CHECK(ui.mode == Mode::Normal);
+}
+
+VT_TEST(mouse_events_are_ignored_in_detail) {
+  UiState ui = with_regions();
+  ui.mode = Mode::Detail;
+  std::string buffer = "\x1b[<0;5;9M";  // would focus memory in Normal
+  (void)process_input(ui, buffer);
+  VT_CHECK(ui.mode == Mode::Detail);
+  VT_CHECK_EQ(ui.focus, 0);
+  buffer = "\x1b[<65;10;20M";  // would scroll processes in Normal
+  (void)process_input(ui, buffer);
+  VT_CHECK_EQ(ui.scroll, 0);
+}
+
+VT_TEST(help_lists_the_detail_bindings) {
+  const std::string text(help_text());
+  VT_CHECK(text.find("inspect every core") != std::string::npos);
+  VT_CHECK(text.find("close the core detail") != std::string::npos);
+  VT_CHECK(text.find("scroll the core list down") != std::string::npos);
+}

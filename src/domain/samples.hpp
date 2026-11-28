@@ -2,6 +2,7 @@
 // Plain data produced by parsers and consumed by sampling and rendering.
 #include <chrono>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -128,11 +129,25 @@ struct ProcStatus {
   std::uint64_t vm_rss_bytes{0};
 };
 
+// One processor block of /proc/cpuinfo. Every topology field is optional:
+// ARM, some VMs and containers omit package/core entirely, and an invented
+// package would be worse than no grouping.
+struct CpuInfoCore {
+  int index{0};
+  std::optional<int> package_id;
+  std::optional<int> core_id;
+  std::optional<double> mhz;
+};
+
 struct CpuInfo {
   std::string model;
   std::string vendor;
-  int physical_cores{0};
   int logical_cores{0};
+  // Both stay null unless every processor block carries the topology fields;
+  // a partial count would understate the machine.
+  std::optional<int> physical_cores;
+  std::optional<int> sockets;
+  std::vector<CpuInfoCore> cores;  // ascending processor index
 };
 
 }  // namespace vt

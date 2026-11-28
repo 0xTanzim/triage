@@ -63,12 +63,14 @@ DashboardState to_dashboard_state(const UiState& ui, const std::string& stale,
   switch (ui.mode) {
     case Mode::Filter: state.mode = "filter"; break;
     case Mode::Help: state.mode = "help"; break;
+    case Mode::Detail: state.mode = "detail"; break;
     default: state.mode = "normal"; break;
   }
   state.filter = ui.filter;
   state.sort_column = ui.sort_column;
   state.descending = ui.descending;
   state.scroll = ui.scroll;
+  state.detail_scroll = ui.detail_scroll;
   state.focus = ui.focus;
   state.paused = ui.paused;
   state.paused_at = paused_at;

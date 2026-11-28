@@ -28,7 +28,7 @@ there. macOS support is explicitly absent rather than unverified code.
 ```sh
 cmake --preset dev        # Debug + tests
 cmake --build --preset dev
-./build/dev/vitals_tests  # 222 tests
+./build/dev/vitals_tests  # 272 tests
 ./build/dev/vitals info
 ```
 
@@ -37,7 +37,7 @@ Release:
 ```sh
 cmake --preset release
 cmake --build --preset release
-strip build/release/vitals   # ~616 KiB
+strip build/release/vitals   # ~716 KiB stripped
 ```
 
 Requirements: a C++23 compiler (GCC 16.2 verified), CMake ≥ 3.28, Ninja.
@@ -68,7 +68,8 @@ all. A closed output pipe is treated as success and produces no diagnostic.
 | `/` | filter processes by name, user or PID |
 | `s` | next sort column (CPU %, memory, PID, user, command, state, threads) |
 | `r` | reverse the sort direction |
-| `j` / `k`, `d` / `u`, `g` / `G` | scroll one row, one page, or to the ends |
+| `j` / `k`, `d` / `u`, `g` / `G` | scroll one row, one page, or to the ends of the active list |
+| `Enter` | inspect every core when the CPU panel is focused; closes the core detail |
 | `1`–`5` | focus a panel |
 | `?` | help (scrollable, lists every binding) |
 | mouse | click a panel to focus, click a process header to sort by that column, wheel over the process list to scroll (only when the terminal answers the probe) |
@@ -78,6 +79,16 @@ panel names the age of its value (`447 procs 5s`) because the full `/proc`
 scan runs on a slower tier than the redraw. Panels that do not fit are
 summarised to one line, then dropped with `[+2 hidden: disk network]` in the
 footer — never silently.
+
+The CPU panel adapts to the machine instead of assuming eight cores: numeric
+cells carry the real `cpuN` label while every core fits, a one-glyph-per-core
+heat strip grouped by socket or NUMA node takes over on larger hosts, and a
+summary with the busiest cores and an explicit `shown/total` count is the last
+resort. The title badge always states the core count, and `Enter` opens a
+scrollable table of every core with package, core, usage, frequency and cpuset
+membership. Process CPU values stay per-core (as in top/htop) but their colour
+is the process's share of the whole machine, so 400 % on a 128-thread host is
+not painted as an emergency.
 
 The dashboard is strictly read-only: it never signals, reniced, mounts, or
 opens a network connection.
@@ -134,11 +145,15 @@ tests/           unit, fixture, fuzz, guardrail, process-level tests
 
 ## Tests
 
-222 tests, including:
+272 tests, including:
 
-- pure-parser fixtures (real captures plus hostile synthetic cases)
+- pure-parser fixtures (real captures plus hostile synthetic cases), including
+  `/proc/cpuinfo` two-socket, sparse-core and missing-topology captures
 - a deterministic fuzz harness (100k inputs per parser when `VT_FUZZ_ITERS=100000`)
 - golden text frames for layout and truncation
+- a synthetic many-core matrix (8, 16, 64, 128 and 256 cores at 80×24, 120×40,
+  240×60 and 318×80) plus CPU mode, coverage, heat-glyph, cpuset and detail-view
+  assertions; no test reads `/proc` to build a scale fixture
 - process-level exit-code and closed-pipe tests against the real binary
 - a strict JSON contract test that parses the whole document (all sections,
   absent sections, hostile strings)
@@ -149,7 +164,8 @@ tests/           unit, fixture, fuzz, guardrail, process-level tests
 - a pty-driven dashboard smoke test (`tests/monitor_smoke.py`) that replays the
   byte stream into a screen model and asserts rendering, header, pause with
   timestamp, filter, sorting, help, focus, mouse, resize, hidden-panel marker,
-  quit and signal-time terminal restoration
+  the per-core detail overlay (open, scroll to the last core, close), quit and
+  signal-time terminal restoration
 - a real-desktop smoke test (`tests/desktop_smoke.sh`) that launches the app in
   a ptyxis window through `agent-desktop` and checks its lifecycle
 

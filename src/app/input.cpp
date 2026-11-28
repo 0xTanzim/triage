@@ -63,6 +63,21 @@ void scroll_by(UiState& ui, int delta) {
   ui.scroll = std::max(0, ui.scroll + delta);
 }
 
+void detail_scroll_by(UiState& ui, int delta) {
+  ui.detail_scroll = std::max(0, ui.detail_scroll + delta);
+}
+
+// Arrow keys and wheel gestures have no binding-table row, so they need the
+// same mode-aware routing as the actions. In Detail they must never move the
+// process list behind the overlay.
+void scroll_active(UiState& ui, int delta) {
+  if (ui.mode == Mode::Detail) {
+    detail_scroll_by(ui, delta);
+  } else if (ui.mode == Mode::Normal || ui.mode == Mode::Help) {
+    scroll_by(ui, delta);
+  }
+}
+
 const PanelRegion* region_at(const UiState& ui, int row, int column) {
   // The wide layout puts panels side by side on the same rows, so a hit needs
   // both coordinates; taking the first row match would always favour the left
@@ -77,6 +92,8 @@ const PanelRegion* region_at(const UiState& ui, int row, int column) {
 }
 
 void consume_mouse(UiState& ui, std::string_view sequence, InputResult& result) {
+  // The detail overlay is modal: mouse hit-testing belongs to the dashboard.
+  if (ui.mode != Mode::Normal) return;
   // CSI '<' button ';' x ';' y ('M' press | 'm' release)
   const bool press = !sequence.empty() && sequence.back() == 'M';
   std::size_t pos = esc::kCsi.size() + 1;
@@ -159,12 +176,29 @@ void apply(UiState& ui, Action action, char key, InputResult& result) {
       break;
     case Action::HelpOpen: ui.mode = Mode::Help; break;
     case Action::HelpClose: ui.mode = Mode::Normal; break;
+    case Action::OpenDetail:
+      // Enter is documented as "inspect every core" but only means that when
+      // the CPU panel is focused; elsewhere it is harmless.
+      if (ui.mode == Mode::Normal && ui.focus == 0) {
+        ui.mode = Mode::Detail;
+        ui.detail_scroll = 0;
+      }
+      break;
+    case Action::CloseDetail:
+      if (ui.mode == Mode::Detail) ui.mode = Mode::Normal;
+      break;
     case Action::ScrollUp: scroll_by(ui, -1); break;
     case Action::ScrollDown: scroll_by(ui, 1); break;
     case Action::PageUp: scroll_by(ui, -kPageRows); break;
     case Action::PageDown: scroll_by(ui, kPageRows); break;
     case Action::ScrollTop: ui.scroll = 0; break;
     case Action::ScrollBottom: ui.scroll = 1 << 20; break;
+    case Action::DetailScrollUp: detail_scroll_by(ui, -1); break;
+    case Action::DetailScrollDown: detail_scroll_by(ui, 1); break;
+    case Action::DetailPageUp: detail_scroll_by(ui, -kPageRows); break;
+    case Action::DetailPageDown: detail_scroll_by(ui, kPageRows); break;
+    case Action::DetailScrollTop: ui.detail_scroll = 0; break;
+    case Action::DetailScrollBottom: ui.detail_scroll = 1 << 20; break;
     case Action::Focus:
       if (key >= '1' && key <= '5') ui.focus = key - '1';
       break;
@@ -172,7 +206,9 @@ void apply(UiState& ui, Action action, char key, InputResult& result) {
 }
 
 void apply_escape(UiState& ui, InputResult& result) {
-  if (ui.mode == Mode::Filter) {
+  if (ui.mode == Mode::Detail) {
+    ui.mode = Mode::Normal;
+  } else if (ui.mode == Mode::Filter) {
     ui.filter = ui.filter_backup;
     ui.mode = Mode::Normal;
   } else if (ui.mode == Mode::Help) {
@@ -221,12 +257,12 @@ InputResult process_input(UiState& ui, std::string& buffer) {
         if (end == std::string::npos) break;
         const char code = buffer[end];
         switch (code) {
-          case 'A': scroll_by(ui, -1); break;
-          case 'B': scroll_by(ui, 1); break;
+          case 'A': scroll_active(ui, -1); break;
+          case 'B': scroll_active(ui, 1); break;
           case '~':
             // CSI 5~ / CSI 6~ are page up / page down; anything else is ignored.
-            if (end >= i + 3 && buffer[end - 1] == '5') scroll_by(ui, -kPageRows);
-            if (end >= i + 3 && buffer[end - 1] == '6') scroll_by(ui, kPageRows);
+            if (end >= i + 3 && buffer[end - 1] == '5') scroll_active(ui, -kPageRows);
+            if (end >= i + 3 && buffer[end - 1] == '6') scroll_active(ui, kPageRows);
             break;
           default: break;
         }

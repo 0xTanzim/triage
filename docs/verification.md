@@ -1,6 +1,6 @@
 # Verification report
 
-Date: 2026-11-28. Host: Fedora 44, x86_64, GCC 16.2.1, CMake 4.3.0, Ninja 1.13.
+Date: 2026-11-29. Host: Fedora 44, x86_64, GCC 16.2.1, CMake 4.3.0, Ninja 1.13.
 No macOS host, no aarch64 sysroot with C++ headers, no musl-built libstdc++.
 
 Every row below was produced by a command in this repository on this host. Where
@@ -13,23 +13,23 @@ something could not be verified, it says so instead of implying success.
 | `cmake --preset dev && cmake --build` | clean |
 | `cmake --preset strict` (full warning matrix, `-Werror`) | clean |
 | `cmake --preset fallbacks` (`std::expected` fallback path) | clean |
-| `vitals_tests` (dev / strict / fallbacks) | **222 passed, 0 failed** in each |
+| `vitals_tests` (dev / strict / fallbacks) | **272 passed, 0 failed** in each |
 | `ctest --test-dir build/strict` | 1/1 suite passed |
-| ASan (`detect_leaks=1`) | 222 passed, 0 findings |
-| UBSan (`halt_on_error=1`) | 222 passed, 0 findings |
-| TSan (`halt_on_error=1`) | 222 passed, 0 findings |
-| C++26 opt-in (`-DVITALS_CXX_STANDARD=26`) | build clean, 222 passed |
+| ASan (`detect_leaks=1`) | 272 passed, 0 findings |
+| UBSan (`halt_on_error=1`) | 272 passed, 0 findings |
+| TSan (`halt_on_error=1`) | 272 passed, 0 findings |
+| C++26 opt-in (`-DVITALS_CXX_STANDARD=26`) | build clean, 272 passed |
 | Fuzz, `VT_FUZZ_ITERS=100000` | passed (10.6 s) |
 | Guardrails fail on planted violations | `fopen(`, `kill(` and `htons(` each detected, then removed |
-| pty dashboard smoke, 48 checks | all passed |
+| pty dashboard smoke, 56 checks | all passed on the dev and ASan binaries |
 | Desktop smoke (real ptyxis window, AT-SPI) | all 3 checks passed |
 | `vitals info`, `--plain`, `--json`, `--only`, `--explain` | run against this host |
 | Exit codes 0 / 1 / 2 / 3 and closed-pipe quiet exit | process-level tests |
-| Release build | 723 KiB, stripped 644 KiB (target < 3 MiB) |
-| Ubuntu 24.04 x86_64 container: strict build + tests | **222 passed** |
-| Alpine 3.22 x86_64 (musl) static: build + tests | **222 passed**, `file` statically linked, `ldd` not a dynamic executable, `info --json` valid on the host |
-| Idle cost, **5-minute** run, pty 120×40 | **0.23 %** of one core, 5.9 MiB peak RSS |
-| Idle cost, 90 s in a real ptyxis window | 0.30 % of one core, 5.7 MiB RSS |
+| Release build | 802 KiB, stripped 716 KiB (target < 3 MiB) |
+| Ubuntu 24.04 x86_64 container: strict build + tests | **272 passed** |
+| Alpine 3.22 x86_64 (musl) static: build + tests | **272 passed**, `file` statically linked, `ldd` not a dynamic executable, `info --json` valid on the host |
+| Idle cost, 90 s run, pty 120×40 | **0.49 %** of one core, 6.0 MiB peak RSS |
+| Idle cost, 90 s in a real ptyxis window | 0.63 % of one core, 6.7 MiB RSS |
 
 ### How the sanitizers were unblocked
 
@@ -72,6 +72,44 @@ This is a local verification method, not a supported installation.
    static and returns a view, and a `static_assert` in
    `tests/test_dashboard.cpp` keeps the owning return type from coming back.
 
+## Many-core CPU view — measured matrix
+
+The CPU panel chooses its representation from core count, interior width and
+the content-row budget (`clamp(interior / 3, 3, 16)`). Measured by rendering the
+synthetic fixture through `plan_layout` and `build_dashboard`:
+
+| Cores | 80×24 | 120×40 | 240×60 | 318×80 |
+|---|---|---|---|---|
+| 8 | cells, 1 row | cells tier2, 2×4 | cells tier2, 3×3 | cells tier2, 3×3 |
+| 16 | heat, 1 row (ungrouped) | cells tier2, 2×8 | cells tier2, 2×8 | cells tier2, 3×6 |
+| 32 | heat, 1 row | cells tier1, 3×11 | cells tier2, 2×16 | cells tier2, 3×11 |
+| 64 | heat, 1 row | heat, S0/S1 in 2 rows | cells tier0, 6×11 | cells tier1, 4×16 |
+| 128 | summary, 0/128 shown + hot 3 | heat, S0/S1 in 4 rows | heat, 4 rows | heat, 4 rows |
+| 256 | summary, 0/256 shown + hot 3 | heat, S0/S1 in 6 rows | heat, 6 rows | heat, 6 rows |
+
+`cells tier2` = label + bar + percent + frequency; tier1 = label + percent +
+frequency; tier0 = label + percent. Heat rows are one glyph per core; `S0/S1`
+means grouped by the two synthetic sockets, and the ungrouped one-row form is
+chosen when socket groups would not fit. A summary states `shown/total` and
+lists the three busiest cores; it is never silent about the hidden count.
+`Enter` on the focused CPU panel lists every core with package, core, usage,
+frequency and cpuset membership, and scrolls to the last one at 256 cores.
+
+The same fixture (`tests/fake_snapshot.hpp::fake_machine`) drives the coverage,
+glyph-set, cpuset, detail-view and 60/80/120/240 invariant tests, so none of
+these measurements requires a many-core host.
+
+### Render budget (release, 256 cores at 120×40)
+
+`build/bench_cores` (disposable): 2,100 iterations of `plan_layout` +
+`build_dashboard` + a full `render_frame` encode.
+
+| Measure | Result | Budget |
+|---|---|---|
+| layout + frame + encode | **0.32 ms/frame** | ≤ 1 ms |
+| peak `VmRSS` of the benchmark process | **4.5 MiB** | ≤ 8 MiB |
+| stripped release binary | **716 KiB** | ≤ 800 KiB |
+
 ## Container targets — verified
 
 Three matrix rows were produced by running the project in containers, not by
@@ -79,8 +117,8 @@ asserting that it should work:
 
 | Target | Method | Result |
 |---|---|---|
-| Ubuntu 24.04 x86_64 | `docker run ubuntu:24.04`, `build-essential cmake ninja-build`, `cmake --preset strict` + tests | 222 passed; `--version` and `info --json` correct |
-| Alpine 3.22 x86_64, musl static | `docker run alpine:3.22`, `cmake --preset musl-static` (`-static`), tests inside; artifact verified on the host | 222 passed; statically linked; `ldd` reports a static executable; `info --json` parses |
+| Ubuntu 24.04 x86_64 | `docker run ubuntu:24.04`, `build-essential cmake ninja-build`, strict CMake build + tests | 272 passed; `--version` and `info --json` correct |
+| Alpine 3.22 x86_64, musl static | `docker run alpine:3.22`, `cmake --preset musl-static` (`-static`), tests inside; artifact verified on the host | 272 passed; statically linked; `ldd` reports a static executable; `info --json` parses |
 | Fedora 44 x86_64 (host) | dev / strict / fallbacks / sanitizers / pty / desktop | see the tables above |
 
 Reproduce the musl row with `tests/musl_static_smoke.sh` (skips cleanly without
@@ -121,8 +159,8 @@ capability the user has not granted.
 
 | Target | Status |
 |---|---|
-| Ubuntu x86_64 | **verified** (container, 222 tests) |
-| Alpine musl static x86_64 | **verified** (container, 222 tests) |
+| Ubuntu x86_64 | **verified** (container, 272 tests) |
+| Alpine musl static x86_64 | **verified** (container, 272 tests) |
 | Ubuntu aarch64 | **blocked** (binfmt + root; see above) |
 | macOS 14 arm64 | **unverified** — no macOS host, SDK or runner |
 | macOS 13 x86_64 | **unverified** — same |
@@ -139,7 +177,10 @@ into a screen model and asserts what a user would see:
 - pause with the timestamp of the frozen sample
 - filter no-match state and clearing it
 - sort glyph moving between columns and reversing
-- help overlay listing every binding and hiding the data panels
+- help overlay listing every binding and hiding the data panels; paging to the
+  detail bindings at the end of the table
+- per-core detail overlay: Enter opens it, `G` reaches the last host core, the
+  mouse cannot act behind it, and `q` closes it without quitting
 - theme toggle, panel focus by key and by mouse click, header click sorting
 - short terminal: disk and network summarised, nothing clipped, width respected
 - below-minimum size message, and restoring the layout afterwards
@@ -169,7 +210,7 @@ stay in the pty test; the desktop test covers launch/lifecycle only.
 | macOS parsers and sources (3.8, 4.10) | **not implemented**. No macOS host, SDK or CI runner; shipping ~300 lines of uncompiled adapter code was rejected. |
 | aarch64 build (9.2) | **blocked**: no binfmt handler for arm64 containers, no passwordless sudo to register one, qemu-user cannot spawn the compiler's children, and Fedora publishes no aarch64 C++ headers. Exact outputs above. |
 | Five-target matrix (9.4) | **not green**: 3 of 5 targets verified (Ubuntu x86_64, Alpine musl static, host Fedora); aarch64 blocked, macOS unverified because no macOS host or runner exists. |
-| Dashboard golden frames at every size | covered by assertions over the rendered text at 60×10, 72×20, 80×24, 80×13/14/16, 120×40 and 220×50, not by stored golden files. |
+| Dashboard golden frames at every size | covered by assertions over the rendered text at 60×10, 72×20, 80×24, 120×40, 220×50 and the 8–256 core matrix at 80×24, 120×40, 240×60 and 318×80, not by stored golden files. |
 | Unicode width beyond the constexpr tables | wide/combining handled; ZWJ emoji clusters are approximated (documented in the design). |
 
 ## Measurements

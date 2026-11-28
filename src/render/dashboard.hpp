@@ -54,12 +54,13 @@ struct NetSeries {
 enum class GlyphMode : std::uint8_t { Unicode, Ascii };
 
 struct DashboardState {
-  std::string mode{"normal"};  // normal | filter | help
+  std::string mode{"normal"};  // normal | filter | help | detail
   std::string_view help{};     // prebuilt key listing for the help overlay
   std::string filter;
   SortColumn sort_column{SortColumn::Cpu};
   bool descending{true};
   int scroll{0};
+  int detail_scroll{0};  // core detail overlay, independent of the process list
   int focus{0};
   bool paused{false};
   std::string paused_at;  // wall clock of the frozen sample
@@ -112,9 +113,40 @@ struct PanelRegion {
   Box box{};
 };
 
+// How the CPU panel spends its bounded content rows. Cells keeps exact values
+// while every core fits; Heat is one glyph per core; Summary is the honest
+// fallback that carries an explicit hidden count.
+enum class CpuViewMode : std::uint8_t { Cells, Heat, Summary };
+
+struct CpuGroup {
+  std::string label;  // "S0", "N1", or empty when the set is not grouped
+  int begin{0};       // index into CpuLayout::order
+  int count{0};
+};
+
+struct CpuLayout {
+  bool valid{false};
+  CpuViewMode mode{CpuViewMode::Summary};
+  int columns{1};
+  int rows{0};        // content rows, excluding borders and the summary row
+  int cell_width{0};
+  int tier{0};        // 2 = bar + frequency, 1 = frequency, 0 = percent only
+  int shown{0};       // cores represented individually
+  int hidden{0};      // cores only counted in the summary
+  std::vector<int> order;    // kernel indices in draw order
+  std::vector<CpuGroup> groups;
+  std::vector<int> busiest;  // summary: up to three busiest indices
+};
+
+// Pure policy: choose the widest representation that fits `max_rows` content
+// rows in `inner_width` cells. No Snapshot, no Frame, so every boundary is a
+// table test.
+CpuLayout choose_cpu_layout(int inner_width, int max_rows, const CpuSample& cpu);
+
 struct LayoutPlan {
   std::vector<PanelRegion> regions;
   std::vector<std::string_view> hidden;  // panels dropped for lack of height
+  CpuLayout cpu;
 };
 
 // Panels are dropped in a fixed priority order when the terminal is short:
