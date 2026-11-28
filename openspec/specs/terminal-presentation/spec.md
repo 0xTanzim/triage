@@ -21,11 +21,15 @@ The tool SHALL determine the terminal's supported colour depth among none, 16, 2
 - **THEN** the output contains no colour escape sequences and remains fully legible
 
 ### Requirement: Unicode fallback
-The tool SHALL use Unicode box-drawing, bar and sparkline glyphs only when the locale and terminal indicate UTF-8 support, and SHALL substitute ASCII equivalents otherwise.
+The tool SHALL use Unicode box-drawing, bar, sparkline and core-level glyphs only when the locale and terminal indicate UTF-8 support, and SHALL substitute ASCII equivalents otherwise.
 
 #### Scenario: ASCII-only environment
 - **WHEN** the active locale is not UTF-8
 - **THEN** every box, bar and sparkline is rendered with ASCII characters and no Unicode glyph appears in the output
+
+#### Scenario: ASCII core strip
+- **WHEN** the host exposes more cores than the panel can draw as numeric cells and the locale is not UTF-8
+- **THEN** each core is represented by a distinct ASCII level glyph from a documented eight-level set and no Unicode block or heat glyph appears in the output
 
 ### Requirement: Display width correctness
 Rendered output MUST NOT exceed the terminal width; widths SHALL be computed from the number of terminal columns occupied by each glyph, including wide and combining characters, and over-long values SHALL be truncated with a visible marker at a documented position.
