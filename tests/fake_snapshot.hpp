@@ -75,12 +75,12 @@ inline vt::Snapshot fake_snapshot() {
   procs.top_mem = {proc};
   s.processes = Metric<ProcessSummary>::ok(std::move(procs), SourceId{"test"});
 
-  s.gpus = Metric<std::vector<linux_sources::GpuInfo>>::absent(Availability::NotExposed,
+  s.gpus = Metric<std::vector<GpuInfo>>::absent(Availability::NotExposed,
                                                               SourceId{"/sys/class/drm"});
-  s.sensors = Metric<linux_sources::SensorSet>::absent(Availability::NotExposed,
+  s.sensors = Metric<SensorSet>::absent(Availability::NotExposed,
                                                        SourceId{"/sys/class/hwmon"});
-  linux_sources::EnvironmentInfo env;
+  EnvironmentInfo env;
   env.detail = "bare metal";
-  s.environment = Metric<linux_sources::EnvironmentInfo>::ok(std::move(env), SourceId{"test"});
+  s.environment = Metric<EnvironmentInfo>::ok(std::move(env), SourceId{"test"});
   return s;
 }

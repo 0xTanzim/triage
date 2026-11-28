@@ -466,7 +466,7 @@ void collect_sensors(Snapshot& s, Baselines& baselines, std::chrono::steady_cloc
 
 }  // namespace
 
-ProcessSample make_process_sample(const linux_sources::ProcessRecord& record,
+ProcessSample make_process_sample(const ProcessRecord& record,
                                   std::optional<std::uint64_t> previous_ticks, double seconds,
                                   long clock_ticks, long page_size) {
   ProcessSample sample;
@@ -546,7 +546,7 @@ Snapshot collect(const CollectOptions& options, Baselines& baselines) {
       baselines.environment_at = now;
     }
   } else {
-    snapshot.environment = Metric<linux_sources::EnvironmentInfo>::ok(*baselines.environment,
+    snapshot.environment = Metric<EnvironmentInfo>::ok(*baselines.environment,
                                                                       SourceId{"/proc/self/cgroup"});
   }
 

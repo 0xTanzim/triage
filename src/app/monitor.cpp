@@ -56,9 +56,10 @@ std::string format_interval(std::int64_t milliseconds) {
 
 DashboardState to_dashboard_state(const UiState& ui, const std::string& stale,
                                   const std::string& paused_at, const std::string& interval,
-                                  std::span<const double> history,
+                                  std::string_view help, std::span<const double> history,
                                   std::span<const NetSeries> net_history) {
   DashboardState state;
+  state.help = help;
   switch (ui.mode) {
     case Mode::Filter: state.mode = "filter"; break;
     case Mode::Help: state.mode = "help"; break;
@@ -137,6 +138,8 @@ int run_monitor(const MonitorOptions& options) {
   sampler.start();
 
   const std::string interval_text = format_interval(options.interval_ms);
+  const std::string help_lines = help_text(caps.ascii());
+  const GlyphMode glyphs = caps.ascii() ? GlyphMode::Ascii : GlyphMode::Unicode;
   UiState ui;
   ui.mouse = mouse;
   ui.theme_index = theme_index_by_name(options.theme);
@@ -274,12 +277,13 @@ int run_monitor(const MonitorOptions& options) {
         net_series.push_back(NetSeries{track.name, track.norm.values()});
       }
       if (shown) {
+        LayoutPlan plan = plan_layout(caps.width, caps.height, *shown);
         frame = build_dashboard(
             caps.width, caps.height, *shown,
-            to_dashboard_state(ui, stale_age, paused_at, interval_text, cpu_history.values(),
-                               net_series),
-            caps);
-        ui.regions = dashboard_regions(caps.width, caps.height, *shown);
+            to_dashboard_state(ui, stale_age, paused_at, interval_text, help_lines,
+                               cpu_history.values(), net_series),
+            glyphs, plan);
+        ui.regions = std::move(plan.regions);
       } else {
         frame.put_text(0, 0,
                        caps.ascii() ? "vitals - collecting..." : "vitals \u2014 collecting\u2026",

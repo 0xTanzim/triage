@@ -9,7 +9,6 @@
 #include "render/frame.hpp"
 #include "render/layout.hpp"
 #include "sampling/snapshot.hpp"
-#include "terminal/capabilities.hpp"
 
 namespace vt {
 
@@ -50,8 +49,13 @@ struct NetSeries {
   std::span<const double> rx;  // 0..1, oldest first
 };
 
+// How the renderer draws boxes, sort arrows and unit suffixes. The terminal
+// layer decides which one applies; the renderer never looks at capabilities.
+enum class GlyphMode : std::uint8_t { Unicode, Ascii };
+
 struct DashboardState {
   std::string mode{"normal"};  // normal | filter | help
+  std::string_view help{};     // prebuilt key listing for the help overlay
   std::string filter;
   SortColumn sort_column{SortColumn::Cpu};
   bool descending{true};
@@ -85,6 +89,23 @@ enum class PanelId : std::uint8_t {
   Sensors,
 };
 
+// One table for panel identity, focus index and footer name. Adding a panel
+// means adding one row here instead of editing a switch, a name array and an
+// index separately.
+struct PanelSpec {
+  PanelId id;
+  std::string_view name;
+  int focus;  // -1 = not focusable
+};
+
+inline constexpr PanelSpec kPanelSpecs[] = {
+    {PanelId::Cpu, "cpu", 0},        {PanelId::Memory, "memory", 1},
+    {PanelId::Disk, "disk", 2},      {PanelId::Network, "network", 3},
+    {PanelId::Processes, "processes", 4},
+};
+
+[[nodiscard]] const PanelSpec* panel_for_focus(int focus);
+
 struct PanelRegion {
   PanelId panel{PanelId::Header};
   int focus{-1};  // -1 for the header and footer bands
@@ -101,9 +122,15 @@ struct LayoutPlan {
 LayoutPlan plan_layout(int width, int height, const Snapshot& snapshot);
 
 Frame build_dashboard(int width, int height, const Snapshot& snapshot,
-                      const DashboardState& state, const Capabilities& caps);
+                      const DashboardState& state, GlyphMode glyphs);
 
-Frame build_too_small(int width, int height, const Capabilities& caps);
+// The layout is computed once by the caller (the monitor needs the same plan
+// for hit-testing, so planning twice per redraw was wasted work).
+Frame build_dashboard(int width, int height, const Snapshot& snapshot,
+                      const DashboardState& state, GlyphMode glyphs,
+                      const LayoutPlan& plan);
+
+Frame build_too_small(int width, int height, GlyphMode glyphs);
 
 // Convenience for the input layer, which only needs the hit regions.
 std::vector<PanelRegion> dashboard_regions(int width, int height, const Snapshot& snapshot);

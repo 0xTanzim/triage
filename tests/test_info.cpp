@@ -35,10 +35,10 @@ VT_TEST(info_sanitises_untrusted_system_names) {
   auto ifaces = *snapshot.net;
   ifaces[0].name = "eth\x1b[31m0";
   snapshot.net = Metric<std::vector<NetSample>>::ok(std::move(ifaces), SourceId{"test"});
-  linux_sources::SensorSet sensors;
+  SensorSet sensors;
   sensors.temps.push_back({"pkg\x1b[0m", 40.0});
   snapshot.sensors =
-      Metric<linux_sources::SensorSet>::ok(std::move(sensors), SourceId{"/sys/class/hwmon"});
+      Metric<SensorSet>::ok(std::move(sensors), SourceId{"/sys/class/hwmon"});
 
   InfoRenderOptions options;
   options.no_color = true;

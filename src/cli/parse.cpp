@@ -1,4 +1,5 @@
 #include "cli/options.hpp"
+#include "render/theme.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -136,8 +137,15 @@ Parsed parse_args(int argc, char** argv, bool stdout_is_tty) {
       if (arg == "--theme") {
         if (i + 1 >= argc) return Parsed{ParseError{"--theme requires a value"}};
         const std::string_view value = argv[++i];
-        if (value != "default" && value != "light" && value != "high-contrast") {
-          return Parsed{ParseError{"unknown theme; use default, light or high-contrast"}};
+        const bool known = std::any_of(std::begin(kThemeNames), std::end(kThemeNames),
+                                       [&](std::string_view name) { return name == value; });
+        if (!known) {
+          std::string names;
+          for (const std::string_view name : kThemeNames) {
+            if (!names.empty()) names += ", ";
+            names += name;
+          }
+          return Parsed{ParseError{std::format("unknown theme; use {}", names)}};
         }
         monitor->theme = std::string(value);
         continue;

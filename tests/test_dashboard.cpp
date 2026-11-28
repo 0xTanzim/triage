@@ -14,12 +14,8 @@ using namespace vt;
 
 namespace {
 
-Capabilities plain_caps(bool utf8 = true) {
-  Capabilities caps;
-  caps.is_tty = false;
-  caps.color = ColorDepth::None;
-  caps.utf8 = utf8;
-  return caps;
+GlyphMode plain_caps(bool utf8 = true) {
+  return utf8 ? GlyphMode::Unicode : GlyphMode::Ascii;
 }
 
 std::string render(const vt::Frame& frame) { return frame.to_text(); }
@@ -332,6 +328,7 @@ VT_TEST(dashboard_reports_a_down_section_with_timestamp_and_reason) {
 VT_TEST(dashboard_help_lists_every_binding) {
   DashboardState state;
   state.mode = "help";
+  state.help = help_text(true);
   const auto text = render(build_dashboard(120, 40, fake_snapshot(), state, plain_caps()));
   for (const auto& binding : bindings()) {
     VT_CHECK(text.find(binding.help) != std::string::npos);
@@ -342,6 +339,7 @@ VT_TEST(dashboard_help_lists_every_binding) {
 VT_TEST(dashboard_help_scrolls_on_a_short_terminal) {
   DashboardState state;
   state.mode = "help";
+  state.help = help_text(true);
   const auto first = render(build_dashboard(80, 10, fake_snapshot(), state, plain_caps()));
   VT_CHECK(first.find("KEYS") != std::string::npos);
   VT_CHECK(first.find(" of ") != std::string::npos);  // "1-5 of 33"
@@ -469,11 +467,11 @@ VT_TEST(dashboard_never_emits_control_bytes_from_system_data) {
   ifaces[0].name = "eth\x1b[2J0";
   ifaces[0].ipv4 = "10.0.0.1\x1b[1m";
   snapshot.net = Metric<std::vector<NetSample>>::ok(std::move(ifaces), SourceId{"test"});
-  linux_sources::SensorSet sensors;
+  SensorSet sensors;
   sensors.temps.push_back({"pkg\x1b[0m", 90.0});
-  sensors.battery = linux_sources::BatteryReading{"BAT0", 50, "Discharging", std::nullopt};
+  sensors.battery = BatteryReading{"BAT0", 50, "Discharging", std::nullopt};
   snapshot.sensors =
-      Metric<linux_sources::SensorSet>::ok(std::move(sensors), SourceId{"/sys/class/hwmon"});
+      Metric<SensorSet>::ok(std::move(sensors), SourceId{"/sys/class/hwmon"});
   auto processes = std::vector<ProcessSample>{process(9, "safe", "us\x1b[31mer", 1.0, 1)};
   ProcessSummary summary;
   summary.all = std::move(processes);
@@ -491,10 +489,10 @@ VT_TEST(dashboard_absent_load_and_battery_are_not_zero) {
   CpuSample cpu = *snapshot.cpu;
   cpu.load1 = cpu.load5 = cpu.load15 = std::nullopt;
   snapshot.cpu = Metric<CpuSample>::ok(std::move(cpu), SourceId{"test"});
-  linux_sources::SensorSet sensors;
-  sensors.battery = linux_sources::BatteryReading{"BAT0", std::nullopt, "Unknown", std::nullopt};
+  SensorSet sensors;
+  sensors.battery = BatteryReading{"BAT0", std::nullopt, "Unknown", std::nullopt};
   snapshot.sensors =
-      Metric<linux_sources::SensorSet>::ok(std::move(sensors), SourceId{"/sys/class/hwmon"});
+      Metric<SensorSet>::ok(std::move(sensors), SourceId{"/sys/class/hwmon"});
 
   const auto text = render(build_dashboard(190, 47, snapshot, DashboardState{}, plain_caps()));
   VT_CHECK(text.find("load 0.00") == std::string::npos);   // no invented zero
@@ -511,11 +509,11 @@ VT_TEST(dashboard_absent_load_and_battery_are_not_zero) {
 
 VT_TEST(dashboard_ascii_mode_has_no_non_ascii_sensors) {
   Snapshot snapshot = fake_snapshot();
-  linux_sources::SensorSet sensors;
+  SensorSet sensors;
   sensors.temps.push_back({"Package id 0", 87.0});
-  sensors.battery = linux_sources::BatteryReading{"BAT0", 55, "Charging", std::nullopt};
+  sensors.battery = BatteryReading{"BAT0", 55, "Charging", std::nullopt};
   snapshot.sensors =
-      Metric<linux_sources::SensorSet>::ok(std::move(sensors), SourceId{"/sys/class/hwmon"});
+      Metric<SensorSet>::ok(std::move(sensors), SourceId{"/sys/class/hwmon"});
   const auto frame = build_dashboard(160, 40, snapshot, DashboardState{}, plain_caps(false));
   for (const char c : render(frame)) {
     VT_CHECK(static_cast<unsigned char>(c) < 0x80);
@@ -524,14 +522,14 @@ VT_TEST(dashboard_ascii_mode_has_no_non_ascii_sensors) {
 
 VT_TEST(dashboard_sensor_strip_only_when_source_speaks) {
   Snapshot snapshot = fake_snapshot();
-  linux_sources::SensorSet sensors;
+  SensorSet sensors;
   sensors.temps.push_back({"Package id 0", 87.0});
   sensors.temps.push_back({"acpitz temp1", 45.0});
-  linux_sources::BatteryReading battery;
+  BatteryReading battery;
   battery.percent = 80;
   battery.state = "Discharging";
   sensors.battery = battery;
-  snapshot.sensors = Metric<linux_sources::SensorSet>::ok(std::move(sensors), SourceId{"/sys/class/hwmon"});
+  snapshot.sensors = Metric<SensorSet>::ok(std::move(sensors), SourceId{"/sys/class/hwmon"});
 
   const auto text = render(build_dashboard(240, 47, snapshot, DashboardState{}, plain_caps()));
   VT_CHECK(text.find("SENSORS") != std::string::npos);
@@ -577,6 +575,10 @@ VT_TEST(diff_emits_the_footer_when_focus_changes) {
   DashboardState focused;
   focused.focus = 4;
   const auto after = build_dashboard(80, 24, fake_snapshot(), focused, plain_caps());
-  const std::string bytes = render_frame(after, &before, plain_caps(), default_theme());
+  Capabilities caps;
+  caps.is_tty = true;
+  caps.color = ColorDepth::None;
+  caps.utf8 = true;
+  const std::string bytes = render_frame(after, &before, caps, default_theme());
   VT_CHECK(bytes.find("processes") != std::string::npos);
 }

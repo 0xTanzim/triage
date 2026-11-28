@@ -13,8 +13,23 @@ set(VITALS_SANITIZE "none" CACHE STRING "Sanitizer to enable: none|address|undef
 
 find_package(Threads REQUIRED)
 
-file(GLOB_RECURSE VITALS_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp")
-list(REMOVE_ITEM VITALS_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/main.cpp")
+# Exactly one platform backend is compiled into the shared code. The previous
+# recursive glob picked up every src/*.cpp, so a second platform directory
+# would have linked two adapters into one binary.
+set(VITALS_SOURCES "")
+foreach(dir app cli compat domain parsers render sampling terminal)
+  file(GLOB _sources CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/${dir}/*.cpp")
+  list(APPEND VITALS_SOURCES ${_sources})
+endforeach()
+file(GLOB VITALS_PLATFORM_SHARED CONFIGURE_DEPENDS
+  "${CMAKE_CURRENT_SOURCE_DIR}/src/platform/*.cpp")
+list(APPEND VITALS_SOURCES ${VITALS_PLATFORM_SHARED})
+file(GLOB VITALS_PLATFORM_BACKEND CONFIGURE_DEPENDS
+  "${CMAKE_CURRENT_SOURCE_DIR}/src/platform/linux/*.cpp")
+if(NOT VITALS_PLATFORM_BACKEND)
+  message(FATAL_ERROR "No platform backend sources found under src/platform/<os>/")
+endif()
+list(APPEND VITALS_SOURCES ${VITALS_PLATFORM_BACKEND})
 
 add_library(vitals_core STATIC ${VITALS_SOURCES})
 target_include_directories(vitals_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")

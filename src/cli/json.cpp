@@ -224,7 +224,7 @@ void write_processes(Json& j, const ProcessSummary& p) {
   j.key("top_mem"); write_process_list(j, p.top_mem);
 }
 
-void write_gpus(Json& j, const std::vector<linux_sources::GpuInfo>& gpus) {
+void write_gpus(Json& j, const std::vector<GpuInfo>& gpus) {
   j.begin_array();
   for (const auto& g : gpus) {
     j.begin_object();
@@ -238,7 +238,7 @@ void write_gpus(Json& j, const std::vector<linux_sources::GpuInfo>& gpus) {
   j.end_array();
 }
 
-void write_sensors(Json& j, const linux_sources::SensorSet& s) {
+void write_sensors(Json& j, const SensorSet& s) {
   j.key("temperatures"); j.begin_array();
   for (const auto& t : s.temps) {
     j.begin_object();
@@ -274,7 +274,7 @@ void write_sensors(Json& j, const linux_sources::SensorSet& s) {
   }
 }
 
-void write_environment(Json& j, const linux_sources::EnvironmentInfo& e) {
+void write_environment(Json& j, const EnvironmentInfo& e) {
   j.key("container"); j.boolean(e.container);
   j.key("wsl"); j.boolean(e.wsl);
   j.key("virtual_machine"); j.boolean(e.virtual_machine);
@@ -371,13 +371,13 @@ std::string snapshot_to_json(const Snapshot& s, const std::vector<std::string>& 
   }
   if (wanted(sections, kSectionGpu)) {
     write_metric(j, kSectionGpu, s.gpus,
-                 [](Json& out, const std::vector<linux_sources::GpuInfo>& v) {
+                 [](Json& out, const std::vector<GpuInfo>& v) {
                    write_gpus(out, v);
                  });
   }
   if (wanted(sections, kSectionSensors)) {
     write_metric(j, kSectionSensors, s.sensors,
-                 [](Json& out, const linux_sources::SensorSet& v) {
+                 [](Json& out, const SensorSet& v) {
                    out.begin_object();
                    write_sensors(out, v);
                    out.end_object();
@@ -385,7 +385,7 @@ std::string snapshot_to_json(const Snapshot& s, const std::vector<std::string>& 
   }
   if (wanted(sections, kSectionEnvironment)) {
     write_metric(j, kSectionEnvironment, s.environment,
-                 [](Json& out, const linux_sources::EnvironmentInfo& v) {
+                 [](Json& out, const EnvironmentInfo& v) {
                    out.begin_object();
                    write_environment(out, v);
                    out.end_object();

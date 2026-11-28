@@ -9,7 +9,7 @@
 
 #include "domain/metric.hpp"
 #include "domain/samples.hpp"
-#include "platform/linux/sources.hpp"
+#include "domain/records.hpp"
 
 namespace vt {
 
@@ -115,9 +115,9 @@ struct Snapshot {
   Metric<std::vector<DiskSample>> disks;
   Metric<std::vector<NetSample>> net;
   Metric<ProcessSummary> processes;
-  Metric<linux_sources::SensorSet> sensors;
-  Metric<std::vector<linux_sources::GpuInfo>> gpus;
-  Metric<linux_sources::EnvironmentInfo> environment;
+  Metric<SensorSet> sensors;
+  Metric<std::vector<GpuInfo>> gpus;
+  Metric<EnvironmentInfo> environment;
   // Which sections are down (after kFailureThreshold consecutive failures) and
   // since when. Empty while everything works.
   std::vector<FailingSection> failing;
@@ -148,7 +148,7 @@ struct Baselines {
 
   // Slow tier caches: the last good value and when it was taken.
   std::optional<Metric<ProcessSummary>> processes;
-  std::optional<Metric<linux_sources::SensorSet>> sensors;
+  std::optional<Metric<SensorSet>> sensors;
   std::chrono::steady_clock::time_point processes_at{};
   bool processes_primed{false};  // false until one scan has a real rate window
   std::chrono::steady_clock::time_point sensors_at{};
@@ -159,9 +159,9 @@ struct Baselines {
   std::chrono::steady_clock::time_point mounts_at{};
   std::optional<CpuInfo> cpu_info;
   std::chrono::steady_clock::time_point cpu_info_at{};
-  std::optional<Metric<std::vector<linux_sources::GpuInfo>>> gpus;
+  std::optional<Metric<std::vector<GpuInfo>>> gpus;
   std::chrono::steady_clock::time_point gpus_at{};
-  std::optional<linux_sources::EnvironmentInfo> environment;
+  std::optional<EnvironmentInfo> environment;
   std::chrono::steady_clock::time_point environment_at{};
 
   // Consecutive-failure tracking per section name.
@@ -211,7 +211,7 @@ struct CollectOptions {
 
 // Pure conversion from a scanned record plus the previous counter reading.
 // Exposed so portability tests can inject page size and clock tick values.
-ProcessSample make_process_sample(const linux_sources::ProcessRecord& record,
+ProcessSample make_process_sample(const ProcessRecord& record,
                                   std::optional<std::uint64_t> previous_ticks, double seconds,
                                   long clock_ticks, long page_size);
 

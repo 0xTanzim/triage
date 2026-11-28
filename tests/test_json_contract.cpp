@@ -195,23 +195,23 @@ bool parses(std::string_view document) {
 
 Snapshot full_snapshot() {
   Snapshot snapshot = fake_snapshot();
-  linux_sources::SensorSet sensors;
+  SensorSet sensors;
   sensors.temps.push_back({"cpu", 42.5});
   sensors.fans.push_back({"fan1", 1200});
-  sensors.battery = linux_sources::BatteryReading{"BAT0", 88, "Discharging", 5400};
-  snapshot.sensors = Metric<linux_sources::SensorSet>::ok(std::move(sensors), SourceId{"test"});
+  sensors.battery = BatteryReading{"BAT0", 88, "Discharging", 5400};
+  snapshot.sensors = Metric<SensorSet>::ok(std::move(sensors), SourceId{"test"});
 
-  linux_sources::GpuInfo gpu;
+  GpuInfo gpu;
   gpu.vendor = "Intel";
   gpu.driver = "i915";
   gpu.device_id = "0x3e9b";
-  snapshot.gpus = Metric<std::vector<linux_sources::GpuInfo>>::ok({gpu}, SourceId{"test"});
+  snapshot.gpus = Metric<std::vector<GpuInfo>>::ok({gpu}, SourceId{"test"});
 
-  linux_sources::EnvironmentInfo env;
+  EnvironmentInfo env;
   env.container = false;
   env.detail = "bare metal";
   snapshot.environment =
-      Metric<linux_sources::EnvironmentInfo>::ok(std::move(env), SourceId{"test"});
+      Metric<EnvironmentInfo>::ok(std::move(env), SourceId{"test"});
   return snapshot;
 }
 

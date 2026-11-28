@@ -149,9 +149,11 @@ const Theme& high_contrast_theme() {
 }
 
 const Theme* theme_by_name(std::string_view name) {
-  if (name == "high-contrast" || name == "high") return &high_contrast_theme();
-  if (name == "light") return &light_theme();
-  if (name == "default" || name.empty()) return &default_theme();
+  if (name.empty()) return &default_theme();
+  for (int index = 0; index < kThemeCount; ++index) {
+    if (name == kThemeNames[index]) return &theme_at_index(index);
+  }
+  if (name == "high") return &high_contrast_theme();
   return nullptr;
 }
 
@@ -162,8 +164,12 @@ const Theme& theme_at_index(int index) {
 }
 
 int theme_index_by_name(std::string_view name) {
-  if (name == "light") return 1;
-  if (name == "high-contrast" || name == "high") return 2;
+  for (int index = 0; index < kThemeCount; ++index) {
+    if (name == kThemeNames[index]) return index;
+  }
+  // The short alias is accepted by the lookup, while the CLI validates the
+  // canonical names from kThemeNames only.
+  if (name == "high") return 2;
   return 0;
 }
 

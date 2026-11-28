@@ -49,8 +49,11 @@ const Theme& high_contrast_theme();
 const Theme* theme_by_name(std::string_view name);
 
 // The dashboard's `t` key cycles through these in order. The monitor accepts a
-// starting theme by name; an unknown name keeps the default.
+// starting theme by name; an unknown name keeps the default. One list feeds
+// the names, the CLI validation and the index helpers.
 inline constexpr int kThemeCount = 3;
+inline constexpr std::string_view kThemeNames[kThemeCount] = {"default", "light",
+                                                              "high-contrast"};
 const Theme& theme_at_index(int index);
 int theme_index_by_name(std::string_view name);
 

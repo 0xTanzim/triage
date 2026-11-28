@@ -6,7 +6,6 @@
 #include <string>
 #include <vector>
 
-#include "app/bindings.hpp"
 #include "domain/format.hpp"
 #include "domain/text.hpp"
 #include "render/theme.hpp"
@@ -560,7 +559,7 @@ void sensors_panel(Frame& frame, const Box& box, const Snapshot& snapshot, bool 
   // Hottest first: the reading most likely to matter sits at the top. A
   // temperature cooks at 85; 70 wants a glance. The number is always printed,
   // so colour is never the only signal.
-  std::vector<const linux_sources::TempReading*> temps;
+  std::vector<const TempReading*> temps;
   temps.reserve(sensors.temps.size());
   for (const auto& t : sensors.temps) temps.push_back(&t);
   std::sort(temps.begin(), temps.end(),
@@ -757,9 +756,8 @@ void process_panel(Frame& frame, const Box& box, const Snapshot& snapshot,
   }
 }
 
-std::vector<std::string_view> split_newlines(const std::string& text) {
+std::vector<std::string_view> split_newlines(std::string_view view) {
   std::vector<std::string_view> lines;
-  std::string_view view(text);
   std::size_t start = 0;
   while (start <= view.size()) {
     const auto end = view.find('\n', start);
@@ -775,11 +773,10 @@ std::vector<std::string_view> split_newlines(const std::string& text) {
 
 // The help view must list every binding even when the terminal is short, so it
 // scrolls rather than truncating.
-void help_panel(Frame& frame, const Box& box, bool ascii, int offset) {
+void help_panel(Frame& frame, const Box& box, bool ascii, std::string_view text, int offset) {
   frame.box(box.x, box.y, box.w, box.h, Style{ColorRole::Border}, ascii);
   frame.put_text(box.x + 2, box.y, " KEYS ",
                  Style{ColorRole::Header, ColorRole::Default, true});
-  const std::string text = help_text(ascii);
   const auto lines = split_newlines(text);
   const int usable_rows = box.h - 2;
   if (usable_rows <= 0 || lines.empty()) return;
@@ -823,11 +820,8 @@ void footer(Frame& frame, const Box& box, const DashboardState& state, const Sna
     status += "] ";
   }
 
-  static constexpr std::string_view kPanels[] = {"cpu", "memory", "disk", "network",
-                                                 "processes"};
-  const auto focus_name = kPanels[static_cast<std::size_t>(
-      std::clamp(state.focus, 0, static_cast<int>(std::size(kPanels)) - 1))];
-  status += std::format("focus:{} ", focus_name);
+  const PanelSpec* focused_panel = panel_for_focus(state.focus);
+  status += std::format("focus:{} ", focused_panel != nullptr ? focused_panel->name : "cpu");
 
   const std::string separator = ascii ? " | " : " \u00b7 ";
   std::string hint;
@@ -1096,26 +1090,40 @@ std::vector<PanelRegion> dashboard_regions(int width, int height, const Snapshot
   return plan_layout(width, height, snapshot).regions;
 }
 
-Frame build_too_small(int width, int height, const Capabilities& caps) {
+const PanelSpec* panel_for_focus(int focus) {
+  for (const auto& spec : kPanelSpecs) {
+    if (spec.focus == focus) return &spec;
+  }
+  return nullptr;
+}
+
+Frame build_too_small(int width, int height, GlyphMode glyphs) {
   Frame frame(std::max(width, 1), std::max(height, 1));
   frame.fill(Style{ColorRole::Default});
   const std::string message = std::format("terminal too small ({}x{}); need at least {}x{}",
                                           width, height, kMinDashboardWidth,
                                           kMinDashboardHeight);
-  frame.put_text(0, 0, fit(message, frame.width(), caps.ascii()), Style{ColorRole::Warn});
+  frame.put_text(0, 0, fit(message, frame.width(), glyphs == GlyphMode::Ascii),
+                 Style{ColorRole::Warn});
   return frame;
 }
 
 Frame build_dashboard(int width, int height, const Snapshot& snapshot,
-                      const DashboardState& state, const Capabilities& caps) {
+                      const DashboardState& state, GlyphMode glyphs) {
+  return build_dashboard(width, height, snapshot, state, glyphs,
+                         plan_layout(width, height, snapshot));
+}
+
+Frame build_dashboard(int width, int height, const Snapshot& snapshot,
+                      const DashboardState& state, GlyphMode glyphs,
+                      const LayoutPlan& plan) {
   Frame frame(std::max(width, 1), std::max(height, 1));
   if (width < kMinDashboardWidth || height < kMinDashboardHeight) {
-    return build_too_small(width, height, caps);
+    return build_too_small(width, height, glyphs);
   }
-  const bool ascii = caps.ascii();
+  const bool ascii = glyphs == GlyphMode::Ascii;
   frame.fill(Style{ColorRole::Default});
 
-  const auto plan = plan_layout(width, height, snapshot);
   for (const auto& region : plan.regions) {
     switch (region.panel) {
       case PanelId::Header: header(frame, region.box, snapshot, state, ascii); break;
@@ -1138,7 +1146,7 @@ Frame build_dashboard(int width, int height, const Snapshot& snapshot,
     // The help view replaces the data panels so every binding fits; the header
     // and footer stay so the context is not lost.
     const Box area{0, 1, width, height - 2};
-    help_panel(frame, area, ascii, state.scroll);
+    help_panel(frame, area, ascii, state.help, state.scroll);
     const auto& header_region = plan.regions.front();
     header(frame, header_region.box, snapshot, state, ascii);
     const auto& footer_region = plan.regions.back();

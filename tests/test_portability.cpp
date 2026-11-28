@@ -11,9 +11,9 @@ using namespace vt;
 
 namespace {
 
-linux_sources::ProcessRecord make_record(std::int64_t rss_pages, std::uint64_t utime,
+ProcessRecord make_record(std::int64_t rss_pages, std::uint64_t utime,
                                          std::uint64_t stime) {
-  linux_sources::ProcessRecord record;
+  ProcessRecord record;
   record.stat.pid = Pid{4242};
   record.stat.comm = "probe";
   record.stat.state = 'R';
