@@ -74,6 +74,13 @@ Result<CpuStat> parse_proc_stat(std::string_view text) {
   CpuStat out;
   bool saw_total = false;
   for (const auto line : split_lines(text)) {
+    // Cheap prefix gate before tokenising: /proc/stat carries very long lines
+    // this parser never reads (the intr line alone has ~2,000 tokens), and
+    // splitting them cost ~150 kB of allocation per sample.
+    if (!line.starts_with("cpu") && !line.starts_with("ctxt") &&
+        !line.starts_with("processes") && !line.starts_with("procs_")) {
+      continue;
+    }
     const auto t = split_ws(line);
     if (t.empty()) continue;
     const std::string_view key = t[0];

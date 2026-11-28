@@ -138,7 +138,7 @@ int run_monitor(const MonitorOptions& options) {
   sampler.start();
 
   const std::string interval_text = format_interval(options.interval_ms);
-  const std::string help_lines = help_text(caps.ascii());
+  const std::string_view help_lines = help_text();
   const GlyphMode glyphs = caps.ascii() ? GlyphMode::Ascii : GlyphMode::Unicode;
   UiState ui;
   ui.mouse = mouse;
@@ -265,7 +265,6 @@ int run_monitor(const MonitorOptions& options) {
 
     if (redraw) {
       const Theme& theme = theme_at_index(ui.theme_index);
-      Frame frame(std::max(caps.width, 1), std::max(caps.height, 1));
       // Series spans are rebuilt every redraw, after the pushes above, so they
       // always describe the tracks' current buffers. The normalised series is
       // relative to each interface's own peak, which keeps the shape readable
@@ -276,21 +275,30 @@ int run_monitor(const MonitorOptions& options) {
         if (track.norm.size() == 0) continue;
         net_series.push_back(NetSeries{track.name, track.norm.values()});
       }
-      if (shown) {
-        LayoutPlan plan = plan_layout(caps.width, caps.height, *shown);
-        frame = build_dashboard(
-            caps.width, caps.height, *shown,
-            to_dashboard_state(ui, stale_age, paused_at, interval_text, help_lines,
-                               cpu_history.values(), net_series),
-            glyphs, plan);
-        ui.regions = std::move(plan.regions);
-      } else {
-        frame.put_text(0, 0,
-                       caps.ascii() ? "vitals - collecting..." : "vitals \u2014 collecting\u2026",
-                       Style{ColorRole::Dim});
-      }
+      // Build directly into the frame that will be diffed; the old code
+      // allocated a full blank frame first and immediately overwrote it.
+      Frame frame = [&]() -> Frame {
+        if (shown) {
+          LayoutPlan plan = plan_layout(caps.width, caps.height, *shown);
+          Frame built = build_dashboard(
+              caps.width, caps.height, *shown,
+              to_dashboard_state(ui, stale_age, paused_at, interval_text, help_lines,
+                                 cpu_history.values(), net_series),
+              glyphs, plan);
+          ui.regions = std::move(plan.regions);
+          return built;
+        }
+        Frame collecting(std::max(caps.width, 1), std::max(caps.height, 1));
+        collecting.put_text(0, 0,
+                            caps.ascii() ? "vitals - collecting..."
+                                         : "vitals \u2014 collecting\u2026",
+                            Style{ColorRole::Dim});
+        return collecting;
+      }();
       const std::string bytes = render_frame(frame, previous.get(), caps, theme);
       if (!write_all(STDOUT_FILENO, bytes)) break;
+      // Keep the rendered frame for the next diff by moving its buffer, not by
+      // allocating a second copy.
       previous = std::make_unique<Frame>(std::move(frame));
       redraw = false;
     }

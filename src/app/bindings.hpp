@@ -95,22 +95,30 @@ inline std::string key_name(char key) {
 
 // Generated from bindings(), plus the gestures that are escape sequences or
 // mouse events and therefore cannot live in a (mode, char) table.
-inline std::string help_text(bool ascii) {
-  (void)ascii;
-  std::string out = "KEYS\n";
-  for (const auto& binding : bindings()) {
-    out += "  ";
-    out += key_name(binding.key);
-    out += "  ";
-    out += binding.help;
-    out += "\n";
-  }
-  out += "  Esc  close the filter or help\n";
-  out += "  up/down  scroll one row\n";
-  out += "  wheel  scroll the process list\n";
-  out += "  click  focus a panel; the process header sorts a column\n";
-  out += "  Ctrl-C  quit\n";
-  return out;
+//
+// The text is immutable for the life of the process, so it is built once into
+// a function-local static and handed out as a view. Returning an owning string
+// let callers do `state.help = help_text();` — the view outlived the temporary
+// and the dashboard read freed memory. The return type now makes that
+// impossible to write.
+inline std::string_view help_text() {
+  static const std::string text = [] {
+    std::string out = "KEYS\n";
+    for (const auto& binding : bindings()) {
+      out += "  ";
+      out += key_name(binding.key);
+      out += "  ";
+      out += binding.help;
+      out += "\n";
+    }
+    out += "  Esc  close the filter or help\n";
+    out += "  up/down  scroll one row\n";
+    out += "  wheel  scroll the process list\n";
+    out += "  click  focus a panel; the process header sorts a column\n";
+    out += "  Ctrl-C  quit\n";
+    return out;
+  }();
+  return text;
 }
 
 }  // namespace vt

@@ -9,10 +9,6 @@
 #include "compat/features.hpp"
 #include "render/theme.hpp"
 
-#if VITALS_HAS_MDSPAN
-#include <mdspan>
-#endif
-
 namespace vt {
 
 struct Style {
@@ -53,14 +49,6 @@ class Frame {
 
   [[nodiscard]] std::string to_text() const;
   [[nodiscard]] bool operator==(const Frame&) const = default;
-
-#if VITALS_HAS_MDSPAN
-  [[nodiscard]] auto view() {
-    return std::mdspan<Cell, std::dextents<std::size_t, 2>>(cells_.data(),
-                                                            static_cast<std::size_t>(height_),
-                                                            static_cast<std::size_t>(width_));
-  }
-#endif
 
  private:
   int width_{0};

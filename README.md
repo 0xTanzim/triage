@@ -28,7 +28,7 @@ there. macOS support is explicitly absent rather than unverified code.
 ```sh
 cmake --preset dev        # Debug + tests
 cmake --build --preset dev
-./build/dev/vitals_tests  # 209 tests
+./build/dev/vitals_tests  # 222 tests
 ./build/dev/vitals info
 ```
 
@@ -134,7 +134,7 @@ tests/           unit, fixture, fuzz, guardrail, process-level tests
 
 ## Tests
 
-209 tests, including:
+222 tests, including:
 
 - pure-parser fixtures (real captures plus hostile synthetic cases)
 - a deterministic fuzz harness (100k inputs per parser when `VT_FUZZ_ITERS=100000`)

@@ -1,6 +1,7 @@
 #pragma once
 // One immutable, point-in-time description of the machine.
 #include <chrono>
+#include <map>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -153,6 +154,17 @@ struct Baselines {
   bool processes_primed{false};  // false until one scan has a real rate window
   std::chrono::steady_clock::time_point sensors_at{};
 
+  // Addresses and operstate change rarely; getifaddrs and one sysfs read per
+  // interface every tick is pure cost. Rates still come from fresh counters.
+  struct NetIdentity {
+    std::string ipv4;
+    std::string ipv6;
+    std::string mac;
+  };
+  std::map<std::string, NetIdentity> net_identity;
+  std::map<std::string, std::string> net_states;
+  std::chrono::steady_clock::time_point net_identity_at{};
+
   // The mount table and CPU model change rarely; re-reading them every tick is
   // pure cost. Usage and rates still come from a fresh stat/read each tick.
   std::optional<MountTable> mounts;
@@ -170,7 +182,21 @@ struct Baselines {
     Availability why{Availability::TransientFailure};
     std::chrono::steady_clock::time_point since{};
   };
-  std::unordered_map<std::string, Health> health;
+  struct StringHash {
+    using is_transparent = void;
+    [[nodiscard]] std::size_t operator()(std::string_view text) const noexcept {
+      return std::hash<std::string_view>{}(text);
+    }
+  };
+  struct StringEqual {
+    using is_transparent = void;
+    [[nodiscard]] bool operator()(std::string_view a, std::string_view b) const noexcept {
+      return a == b;
+    }
+  };
+  // Transparent lookup: note/down/health_of run every tick and must not
+  // allocate a std::string just to look up a section name.
+  std::unordered_map<std::string, Health, StringHash, StringEqual> health;
 
   void note(std::string_view name, bool ok, std::chrono::steady_clock::time_point now,
             Availability why = Availability::TransientFailure) {
@@ -201,6 +227,7 @@ struct CollectOptions {
   // Slow tiers. 0 disables tiering for that section (every tick).
   std::chrono::milliseconds process_period{4000};
   std::chrono::milliseconds sensor_period{5000};
+  std::chrono::milliseconds net_identity_period{5000};
   // Injected overrides for portability tests; 0 means ask sysconf().
   long page_size{0};
   long clock_ticks{0};

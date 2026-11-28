@@ -102,14 +102,12 @@ void Frame::hline(int x, int y, int length, Style style, bool ascii, char ascii_
 
 void Frame::box(int x, int y, int w, int h, Style style, bool ascii) {
   if (w < 2 || h < 2) return;
-  const char* glyphs = ascii ? "+-|" : "\u250c\u2500\u2510\u2502\u2514\u2518";
   const std::string tl = ascii ? "+" : "\u250c";
   const std::string tr = ascii ? "+" : "\u2510";
   const std::string bl = ascii ? "+" : "\u2514";
   const std::string br = ascii ? "+" : "\u2518";
   const std::string hz = ascii ? "-" : "\u2500";
   const std::string vt = ascii ? "|" : "\u2502";
-  (void)glyphs;
 
   for (int i = 1; i < w - 1; ++i) {
     if (x + i >= 0 && x + i < width_) {

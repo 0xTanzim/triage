@@ -279,43 +279,59 @@ void collect_disks(Snapshot& s, Baselines& baselines, double seconds) {
   }
 }
 
-void collect_network(Snapshot& s, Baselines& baselines, double seconds) {
+void collect_network(Snapshot& s, Baselines& baselines, const CollectOptions& options,
+                     std::chrono::steady_clock::time_point now, double seconds) {
   const auto net = linux_sources::net_dev();
   if (!net.available()) {
     s.net = Metric<std::vector<NetSample>>::absent(net.why(), net.source());
     return;
   }
 
-  std::map<std::string, std::tuple<std::string, std::string, std::string>> addresses;
-  ifaddrs* list = nullptr;
-  if (::getifaddrs(&list) == 0) {
-    for (ifaddrs* it = list; it != nullptr; it = it->ifa_next) {
-      if (it->ifa_addr == nullptr) continue;
-      auto& entry = addresses[it->ifa_name];
-      if (it->ifa_addr->sa_family == AF_INET) {
-        char buf[INET_ADDRSTRLEN]{};
-        const auto* addr = reinterpret_cast<const sockaddr_in*>(it->ifa_addr);
-        if (::inet_ntop(AF_INET, &addr->sin_addr, buf, sizeof buf) != nullptr) {
-          std::get<0>(entry) = buf;
-        }
-      } else if (it->ifa_addr->sa_family == AF_INET6) {
-        char buf[INET6_ADDRSTRLEN]{};
-        const auto* addr = reinterpret_cast<const sockaddr_in6*>(it->ifa_addr);
-        if (::inet_ntop(AF_INET6, &addr->sin6_addr, buf, sizeof buf) != nullptr) {
-          std::get<1>(entry) = buf;
-        }
-      } else if (it->ifa_addr->sa_family == AF_PACKET) {
-        const auto* addr = reinterpret_cast<const sockaddr_ll*>(it->ifa_addr);
-        if (addr->sll_halen == 6) {
-          char buf[18]{};
-          std::snprintf(buf, sizeof buf, "%02x:%02x:%02x:%02x:%02x:%02x",
-                        addr->sll_addr[0], addr->sll_addr[1], addr->sll_addr[2],
-                        addr->sll_addr[3], addr->sll_addr[4], addr->sll_addr[5]);
-          std::get<2>(entry) = buf;
+  // Addresses and link state are a slow tier: refresh them on their own
+  // period, not on every tick.
+  const bool identity_due =
+      baselines.net_identity_at == std::chrono::steady_clock::time_point{} ||
+      options.net_identity_period <= std::chrono::milliseconds{0} ||
+      now - baselines.net_identity_at >= options.net_identity_period;
+  if (identity_due) {
+    baselines.net_identity.clear();
+    ifaddrs* list = nullptr;
+    if (::getifaddrs(&list) == 0) {
+      for (ifaddrs* it = list; it != nullptr; it = it->ifa_next) {
+        if (it->ifa_addr == nullptr) continue;
+        auto& entry = baselines.net_identity[it->ifa_name];
+        if (it->ifa_addr->sa_family == AF_INET) {
+          char buf[INET_ADDRSTRLEN]{};
+          const auto* addr = reinterpret_cast<const sockaddr_in*>(it->ifa_addr);
+          if (::inet_ntop(AF_INET, &addr->sin_addr, buf, sizeof buf) != nullptr) {
+            entry.ipv4 = buf;
+          }
+        } else if (it->ifa_addr->sa_family == AF_INET6) {
+          char buf[INET6_ADDRSTRLEN]{};
+          const auto* addr = reinterpret_cast<const sockaddr_in6*>(it->ifa_addr);
+          if (::inet_ntop(AF_INET6, &addr->sin6_addr, buf, sizeof buf) != nullptr) {
+            entry.ipv6 = buf;
+          }
+        } else if (it->ifa_addr->sa_family == AF_PACKET) {
+          const auto* addr = reinterpret_cast<const sockaddr_ll*>(it->ifa_addr);
+          if (addr->sll_halen == 6) {
+            char buf[18]{};
+            std::snprintf(buf, sizeof buf, "%02x:%02x:%02x:%02x:%02x:%02x",
+                          addr->sll_addr[0], addr->sll_addr[1], addr->sll_addr[2],
+                          addr->sll_addr[3], addr->sll_addr[4], addr->sll_addr[5]);
+            entry.mac = buf;
+          }
         }
       }
+      ::freeifaddrs(list);
     }
-    ::freeifaddrs(list);
+    baselines.net_states.clear();
+    for (const auto& iface : net->ifaces) {
+      const auto state = platform::read_file("/sys/class/net/" + iface.name + "/operstate",
+                                             SourceId{"/sys/class/net/<if>/operstate"});
+      if (state.has_value()) baselines.net_states[iface.name] = std::string(trim(*state));
+    }
+    baselines.net_identity_at = now;
   }
 
   std::map<std::string, const NetIfaceStat*> previous;
@@ -329,14 +345,15 @@ void collect_network(Snapshot& s, Baselines& baselines, double seconds) {
     sample.name = iface.name;
     sample.rx_errs = iface.rx_errs;
     sample.tx_errs = iface.tx_errs;
-    if (const auto it = addresses.find(iface.name); it != addresses.end()) {
-      sample.ipv4 = std::get<0>(it->second);
-      sample.ipv6 = std::get<1>(it->second);
-      sample.mac = std::get<2>(it->second);
+    if (const auto it = baselines.net_identity.find(iface.name);
+        it != baselines.net_identity.end()) {
+      sample.ipv4 = it->second.ipv4;
+      sample.ipv6 = it->second.ipv6;
+      sample.mac = it->second.mac;
     }
-    const auto state = platform::read_file("/sys/class/net/" + iface.name + "/operstate",
-                                           SourceId{"/sys/class/net/<if>/operstate"});
-    if (state.has_value()) sample.state = std::string(trim(*state));
+    if (const auto it = baselines.net_states.find(iface.name); it != baselines.net_states.end()) {
+      sample.state = it->second;
+    }
     if (const auto it = previous.find(iface.name); it != previous.end()) {
       sample.rx_bps = compute_rate(it->second->rx_bytes, iface.rx_bytes, seconds);
       sample.tx_bps = compute_rate(it->second->tx_bytes, iface.tx_bytes, seconds);
@@ -410,28 +427,29 @@ void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& 
     all.push_back(std::move(sample));
   }
 
-  const auto by_cpu = [](const ProcessSample& a, const ProcessSample& b) {
-    return a.cpu_percent.value_or(-1.0) > b.cpu_percent.value_or(-1.0);
-  };
-  const auto by_rss = [](const ProcessSample& a, const ProcessSample& b) {
-    return a.rss.v > b.rss.v;
-  };
-  const auto take = [&options](std::vector<ProcessSample> ranked) {
-    ranked.resize(std::min(ranked.size(), options.top_processes));
+  summary.all = std::move(all);
+
+  // Rank through pointers and copy only the winners: sorting two full copies
+  // of every process (with its strings) was the most expensive part of the
+  // scan after the /proc walk itself.
+  const auto top_by = [&](auto better) {
+    const std::size_t wanted = std::min(options.top_processes, summary.all.size());
+    std::vector<const ProcessSample*> order;
+    order.reserve(summary.all.size());
+    for (const auto& sample : summary.all) order.push_back(&sample);
+    std::partial_sort(order.begin(), order.begin() + static_cast<std::ptrdiff_t>(wanted),
+                      order.end(), better);
+    std::vector<ProcessSample> ranked;
+    ranked.reserve(wanted);
+    for (std::size_t i = 0; i < wanted; ++i) ranked.push_back(*order[i]);
     return ranked;
   };
-
-  summary.top_cpu = take([&] {
-    auto copy = all;
-    std::sort(copy.begin(), copy.end(), by_cpu);
-    return copy;
-  }());
-  summary.top_mem = take([&] {
-    auto copy = all;
-    std::sort(copy.begin(), copy.end(), by_rss);
-    return copy;
-  }());
-  summary.all = std::move(all);
+  summary.top_cpu = top_by([](const ProcessSample* a, const ProcessSample* b) {
+    return a->cpu_percent.value_or(-1.0) > b->cpu_percent.value_or(-1.0);
+  });
+  summary.top_mem = top_by([](const ProcessSample* a, const ProcessSample* b) {
+    return a->rss.v > b->rss.v;
+  });
 
   s.processes = Metric<ProcessSummary>::ok(std::move(summary), scan.source());
   s.processes_age = std::chrono::milliseconds{0};
@@ -524,7 +542,7 @@ Snapshot collect(const CollectOptions& options, Baselines& baselines) {
   collect_cpu(snapshot, baselines, seconds);
   collect_memory(snapshot);
   collect_disks(snapshot, baselines, seconds);
-  collect_network(snapshot, baselines, seconds);
+  collect_network(snapshot, baselines, options, now, seconds);
   collect_processes(snapshot, baselines, options, now, process_due);
   if (options.include_sensors) collect_sensors(snapshot, baselines, now, sensor_due);
 

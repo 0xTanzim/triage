@@ -13,22 +13,23 @@ something could not be verified, it says so instead of implying success.
 | `cmake --preset dev && cmake --build` | clean |
 | `cmake --preset strict` (full warning matrix, `-Werror`) | clean |
 | `cmake --preset fallbacks` (`std::expected` fallback path) | clean |
-| `vitals_tests` (dev / strict / fallbacks) | **209 passed, 0 failed** in each |
+| `vitals_tests` (dev / strict / fallbacks) | **222 passed, 0 failed** in each |
 | `ctest --test-dir build/strict` | 1/1 suite passed |
-| ASan (`detect_leaks=1`) | 209 passed, 0 findings |
-| UBSan (`halt_on_error=1`) | 209 passed, 0 findings |
-| TSan (`halt_on_error=1`) | 209 passed, 0 findings |
+| ASan (`detect_leaks=1`) | 222 passed, 0 findings |
+| UBSan (`halt_on_error=1`) | 222 passed, 0 findings |
+| TSan (`halt_on_error=1`) | 222 passed, 0 findings |
+| C++26 opt-in (`-DVITALS_CXX_STANDARD=26`) | build clean, 222 passed |
 | Fuzz, `VT_FUZZ_ITERS=100000` | passed (10.6 s) |
 | Guardrails fail on planted violations | `fopen(`, `kill(` and `htons(` each detected, then removed |
-| pty dashboard smoke, 42 checks | all passed |
+| pty dashboard smoke, 48 checks | all passed |
 | Desktop smoke (real ptyxis window, AT-SPI) | all 3 checks passed |
 | `vitals info`, `--plain`, `--json`, `--only`, `--explain` | run against this host |
 | Exit codes 0 / 1 / 2 / 3 and closed-pipe quiet exit | process-level tests |
-| Release build | 691 KiB, stripped 616 KiB (target < 3 MiB) |
-| Ubuntu 24.04 x86_64 container: strict build + tests | **209 passed** |
-| Alpine 3.22 x86_64 (musl) static: build + tests | **209 passed**, `file` statically linked, `ldd` not a dynamic executable, `info --json` valid on the host |
-| Idle cost, **5-minute** run, pty 120×40 | **0.52 %** of one core, 6.2 MiB peak RSS |
-| Idle cost, 90 s in a real ptyxis window | 0.63 % of one core, 6.7 MiB RSS |
+| Release build | 723 KiB, stripped 644 KiB (target < 3 MiB) |
+| Ubuntu 24.04 x86_64 container: strict build + tests | **222 passed** |
+| Alpine 3.22 x86_64 (musl) static: build + tests | **222 passed**, `file` statically linked, `ldd` not a dynamic executable, `info --json` valid on the host |
+| Idle cost, **5-minute** run, pty 120×40 | **0.23 %** of one core, 5.9 MiB peak RSS |
+| Idle cost, 90 s in a real ptyxis window | 0.30 % of one core, 5.7 MiB RSS |
 
 ### How the sanitizers were unblocked
 
@@ -39,6 +40,11 @@ them up through `VITALS_SANITIZER_LIB_DIR`:
 ```sh
 dnf download --destdir /tmp/opencode/rpms libasan libubsan libtsan
 cd /tmp/opencode/rpms && for f in *.x86_64.rpm; do rpm2cpio "$f" | cpio -idm -D x; done
+# The runtime RPMs ship only the versioned sonames; -lasan needs the unversioned
+# names, because the host GCC's libasan.so points at a runtime path that is not
+# installed. These symlinks satisfy both the linker and the loader.
+cd x/usr/lib64
+ln -sf libasan.so.8.0.0 libasan.so && ln -sf libtsan.so.2.0.0 libtsan.so && ln -sf libubsan.so.1.0.0 libubsan.so
 export VITALS_SANITIZER_LIB_DIR=/tmp/opencode/rpms/x/usr/lib64
 export LD_LIBRARY_PATH=$VITALS_SANITIZER_LIB_DIR
 cmake --preset asan && cmake --build --preset asan && ./build/asan/vitals_tests
@@ -46,7 +52,7 @@ cmake --preset asan && cmake --build --preset asan && ./build/asan/vitals_tests
 
 This is a local verification method, not a supported installation.
 
-### Two defects the sanitizers and the JSON check found
+### Defects the sanitizers and the JSON check found
 
 1. **TSan: use-after-close on the notification eventfd.** The descriptor was
    owned by `Sampler`; when a worker was detached because it was blocked in a
@@ -59,6 +65,12 @@ This is a local verification method, not a supported installation.
    whole document, so `tests/test_json_contract.cpp` now contains a strict
    recursive-descent JSON validator and parses the document for every section
    combination and for hostile strings. The test fails on the reintroduced bug.
+3. **ASan: heap-use-after-free in the dashboard help overlay.** `help_text()`
+   returned an owning `std::string` while `DashboardState::help` is a
+   `std::string_view`, so `state.help = help_text();` left a view into freed
+   memory. `help_text()` now builds its immutable text once in a function-local
+   static and returns a view, and a `static_assert` in
+   `tests/test_dashboard.cpp` keeps the owning return type from coming back.
 
 ## Container targets — verified
 
@@ -67,8 +79,8 @@ asserting that it should work:
 
 | Target | Method | Result |
 |---|---|---|
-| Ubuntu 24.04 x86_64 | `docker run ubuntu:24.04`, `build-essential cmake ninja-build`, `cmake --preset strict` + tests | 209 passed; `--version` and `info --json` correct |
-| Alpine 3.22 x86_64, musl static | `docker run alpine:3.22`, `cmake --preset musl-static` (`-static`), tests inside; artifact verified on the host | 209 passed; statically linked; `ldd` reports a static executable; `info --json` parses |
+| Ubuntu 24.04 x86_64 | `docker run ubuntu:24.04`, `build-essential cmake ninja-build`, `cmake --preset strict` + tests | 222 passed; `--version` and `info --json` correct |
+| Alpine 3.22 x86_64, musl static | `docker run alpine:3.22`, `cmake --preset musl-static` (`-static`), tests inside; artifact verified on the host | 222 passed; statically linked; `ldd` reports a static executable; `info --json` parses |
 | Fedora 44 x86_64 (host) | dev / strict / fallbacks / sanitizers / pty / desktop | see the tables above |
 
 Reproduce the musl row with `tests/musl_static_smoke.sh` (skips cleanly without
@@ -109,8 +121,8 @@ capability the user has not granted.
 
 | Target | Status |
 |---|---|
-| Ubuntu x86_64 | **verified** (container, 209 tests) |
-| Alpine musl static x86_64 | **verified** (container, 209 tests) |
+| Ubuntu x86_64 | **verified** (container, 222 tests) |
+| Alpine musl static x86_64 | **verified** (container, 222 tests) |
 | Ubuntu aarch64 | **blocked** (binfmt + root; see above) |
 | macOS 14 arm64 | **unverified** — no macOS host, SDK or runner |
 | macOS 13 x86_64 | **unverified** — same |

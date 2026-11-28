@@ -52,8 +52,15 @@ for _ in $(seq 1 20); do
 done
 [ -n "$window" ] || fail "the terminal window never appeared"
 
-pid="$(comm -13 <(printf '%s\n' "$before" | sort -u) \
-  <(pgrep -f -- "$BIN monitor" 2>/dev/null | sort -u) | head -1 || true)"
+# The window maps before the login shell has exec'd the app, so the new pid can
+# appear a moment after the window does. Poll instead of racing a single check.
+pid=""
+for _ in $(seq 1 20); do
+  pid="$(comm -13 <(printf '%s\n' "$before" | sort -u) \
+    <(pgrep -f -- "$BIN monitor" 2>/dev/null | sort -u) | head -1 || true)"
+  [ -n "$pid" ] && break
+  sleep 0.5
+done
 [ -n "$pid" ] || fail "the monitor process is not running"
 
 sleep 3

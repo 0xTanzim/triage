@@ -1,7 +1,19 @@
 cmake_minimum_required(VERSION 3.28)
 project(vitals VERSION 0.1.0 LANGUAGES CXX)
 
-set(CMAKE_CXX_STANDARD 23)
+# C++23 is the portability floor: CI's ubuntu-24.04 ships GCC 13 / CMake 3.28,
+# which cannot compile C++26. C++26 is opt-in for toolchains that can:
+#   cmake -DVITALS_CXX_STANDARD=26 ...
+# CMake only implemented cxx_std_26 in 3.30, and older CMake would silently
+# accept the request, so both the version and the feature list are checked.
+set(VITALS_CXX_STANDARD 23 CACHE STRING "C++ standard: 23 (floor) or 26 (opt-in)")
+if(VITALS_CXX_STANDARD EQUAL 26)
+  if(CMAKE_VERSION VERSION_LESS 3.30 OR NOT "cxx_std_26" IN_LIST CMAKE_CXX_COMPILE_FEATURES)
+    message(STATUS "C++26 requested but unsupported by this toolchain; staying on C++23")
+    set(VITALS_CXX_STANDARD 23)
+  endif()
+endif()
+set(CMAKE_CXX_STANDARD ${VITALS_CXX_STANDARD})
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)

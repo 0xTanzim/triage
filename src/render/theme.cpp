@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <utility>
 
 namespace vt {
 namespace {
@@ -52,18 +53,18 @@ Theme make_default() {
   t.name = "default";
   t.background = Rgb{16, 16, 20};
   t.dark = true;
-  t.roles[static_cast<std::size_t>(ColorRole::Canvas)] = t.background;
-  t.roles[static_cast<std::size_t>(ColorRole::Default)] = Rgb{208, 208, 216};
-  t.roles[static_cast<std::size_t>(ColorRole::Dim)] = Rgb{128, 128, 140};
-  t.roles[static_cast<std::size_t>(ColorRole::Accent)] = Rgb{86, 197, 255};
-  t.roles[static_cast<std::size_t>(ColorRole::Good)] = Rgb{110, 215, 140};
-  t.roles[static_cast<std::size_t>(ColorRole::Warn)] = Rgb{235, 190, 90};
-  t.roles[static_cast<std::size_t>(ColorRole::Critical)] = Rgb{245, 105, 105};
-  t.roles[static_cast<std::size_t>(ColorRole::Header)] = Rgb{235, 235, 245};
-  t.roles[static_cast<std::size_t>(ColorRole::Bar)] = Rgb{86, 197, 255};
-  t.roles[static_cast<std::size_t>(ColorRole::BarEmpty)] = Rgb{58, 58, 68};
-  t.roles[static_cast<std::size_t>(ColorRole::Border)] = Rgb{70, 70, 84};
-  t.roles[static_cast<std::size_t>(ColorRole::Focus)] = Rgb{255, 255, 255};
+  t.roles[std::to_underlying(ColorRole::Canvas)] = t.background;
+  t.roles[std::to_underlying(ColorRole::Default)] = Rgb{208, 208, 216};
+  t.roles[std::to_underlying(ColorRole::Dim)] = Rgb{128, 128, 140};
+  t.roles[std::to_underlying(ColorRole::Accent)] = Rgb{86, 197, 255};
+  t.roles[std::to_underlying(ColorRole::Good)] = Rgb{110, 215, 140};
+  t.roles[std::to_underlying(ColorRole::Warn)] = Rgb{235, 190, 90};
+  t.roles[std::to_underlying(ColorRole::Critical)] = Rgb{245, 105, 105};
+  t.roles[std::to_underlying(ColorRole::Header)] = Rgb{235, 235, 245};
+  t.roles[std::to_underlying(ColorRole::Bar)] = Rgb{86, 197, 255};
+  t.roles[std::to_underlying(ColorRole::BarEmpty)] = Rgb{58, 58, 68};
+  t.roles[std::to_underlying(ColorRole::Border)] = Rgb{70, 70, 84};
+  t.roles[std::to_underlying(ColorRole::Focus)] = Rgb{255, 255, 255};
   return t;
 }
 
@@ -72,18 +73,18 @@ Theme make_high_contrast() {
   t.name = "high-contrast";
   t.background = Rgb{0, 0, 0};
   t.dark = true;
-  t.roles[static_cast<std::size_t>(ColorRole::Canvas)] = t.background;
-  t.roles[static_cast<std::size_t>(ColorRole::Default)] = Rgb{255, 255, 255};
-  t.roles[static_cast<std::size_t>(ColorRole::Dim)] = Rgb{190, 190, 190};
-  t.roles[static_cast<std::size_t>(ColorRole::Accent)] = Rgb{0, 255, 255};
-  t.roles[static_cast<std::size_t>(ColorRole::Good)] = Rgb{0, 255, 0};
-  t.roles[static_cast<std::size_t>(ColorRole::Warn)] = Rgb{255, 255, 0};
-  t.roles[static_cast<std::size_t>(ColorRole::Critical)] = Rgb{255, 80, 80};
-  t.roles[static_cast<std::size_t>(ColorRole::Header)] = Rgb{255, 255, 255};
-  t.roles[static_cast<std::size_t>(ColorRole::Bar)] = Rgb{0, 255, 255};
-  t.roles[static_cast<std::size_t>(ColorRole::BarEmpty)] = Rgb{90, 90, 90};
-  t.roles[static_cast<std::size_t>(ColorRole::Border)] = Rgb{160, 160, 160};
-  t.roles[static_cast<std::size_t>(ColorRole::Focus)] = Rgb{255, 255, 255};
+  t.roles[std::to_underlying(ColorRole::Canvas)] = t.background;
+  t.roles[std::to_underlying(ColorRole::Default)] = Rgb{255, 255, 255};
+  t.roles[std::to_underlying(ColorRole::Dim)] = Rgb{190, 190, 190};
+  t.roles[std::to_underlying(ColorRole::Accent)] = Rgb{0, 255, 255};
+  t.roles[std::to_underlying(ColorRole::Good)] = Rgb{0, 255, 0};
+  t.roles[std::to_underlying(ColorRole::Warn)] = Rgb{255, 255, 0};
+  t.roles[std::to_underlying(ColorRole::Critical)] = Rgb{255, 80, 80};
+  t.roles[std::to_underlying(ColorRole::Header)] = Rgb{255, 255, 255};
+  t.roles[std::to_underlying(ColorRole::Bar)] = Rgb{0, 255, 255};
+  t.roles[std::to_underlying(ColorRole::BarEmpty)] = Rgb{90, 90, 90};
+  t.roles[std::to_underlying(ColorRole::Border)] = Rgb{160, 160, 160};
+  t.roles[std::to_underlying(ColorRole::Focus)] = Rgb{255, 255, 255};
   return t;
 }
 
@@ -95,18 +96,18 @@ Theme make_light() {
   t.name = "light";
   t.background = Rgb{241, 242, 246};
   t.dark = false;
-  t.roles[static_cast<std::size_t>(ColorRole::Canvas)] = t.background;
-  t.roles[static_cast<std::size_t>(ColorRole::Default)] = Rgb{52, 54, 72};
-  t.roles[static_cast<std::size_t>(ColorRole::Dim)] = Rgb{96, 98, 112};
-  t.roles[static_cast<std::size_t>(ColorRole::Accent)] = Rgb{10, 95, 190};
-  t.roles[static_cast<std::size_t>(ColorRole::Good)] = Rgb{21, 120, 60};
-  t.roles[static_cast<std::size_t>(ColorRole::Warn)] = Rgb{140, 94, 10};
-  t.roles[static_cast<std::size_t>(ColorRole::Critical)] = Rgb{178, 34, 34};
-  t.roles[static_cast<std::size_t>(ColorRole::Header)] = Rgb{28, 30, 44};
-  t.roles[static_cast<std::size_t>(ColorRole::Bar)] = Rgb{10, 95, 190};
-  t.roles[static_cast<std::size_t>(ColorRole::BarEmpty)] = Rgb{198, 200, 208};
-  t.roles[static_cast<std::size_t>(ColorRole::Border)] = Rgb{104, 107, 120};
-  t.roles[static_cast<std::size_t>(ColorRole::Focus)] = Rgb{0, 0, 0};
+  t.roles[std::to_underlying(ColorRole::Canvas)] = t.background;
+  t.roles[std::to_underlying(ColorRole::Default)] = Rgb{52, 54, 72};
+  t.roles[std::to_underlying(ColorRole::Dim)] = Rgb{96, 98, 112};
+  t.roles[std::to_underlying(ColorRole::Accent)] = Rgb{10, 95, 190};
+  t.roles[std::to_underlying(ColorRole::Good)] = Rgb{21, 120, 60};
+  t.roles[std::to_underlying(ColorRole::Warn)] = Rgb{140, 94, 10};
+  t.roles[std::to_underlying(ColorRole::Critical)] = Rgb{178, 34, 34};
+  t.roles[std::to_underlying(ColorRole::Header)] = Rgb{28, 30, 44};
+  t.roles[std::to_underlying(ColorRole::Bar)] = Rgb{10, 95, 190};
+  t.roles[std::to_underlying(ColorRole::BarEmpty)] = Rgb{198, 200, 208};
+  t.roles[std::to_underlying(ColorRole::Border)] = Rgb{104, 107, 120};
+  t.roles[std::to_underlying(ColorRole::Focus)] = Rgb{0, 0, 0};
   return t;
 }
 
@@ -125,7 +126,7 @@ double contrast_ratio(Rgb a, Rgb b) {
 }
 
 Rgb Theme::rgb(ColorRole role) const {
-  const auto idx = static_cast<std::size_t>(role);
+  const auto idx = std::to_underlying(role);
   if (idx >= roles.size()) return roles[0];
   return roles[idx];
 }

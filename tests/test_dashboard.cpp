@@ -1,6 +1,8 @@
 // Golden-frame tests for the dashboard: pure construction, no terminal.
 #include <algorithm>
 #include <string>
+#include <string_view>
+#include <type_traits>
 #include <vector>
 
 #include "app/bindings.hpp"
@@ -11,6 +13,11 @@
 #include "terminal/driver.hpp"
 
 using namespace vt;
+
+// DashboardState::help is a view into static storage. If help_text() ever goes
+// back to returning an owning string, `state.help = help_text();` starts
+// dangling again; fail the build instead of the sanitizer run.
+static_assert(std::is_same_v<decltype(help_text()), std::string_view>);
 
 namespace {
 
@@ -328,7 +335,7 @@ VT_TEST(dashboard_reports_a_down_section_with_timestamp_and_reason) {
 VT_TEST(dashboard_help_lists_every_binding) {
   DashboardState state;
   state.mode = "help";
-  state.help = help_text(true);
+  state.help = help_text();
   const auto text = render(build_dashboard(120, 40, fake_snapshot(), state, plain_caps()));
   for (const auto& binding : bindings()) {
     VT_CHECK(text.find(binding.help) != std::string::npos);
@@ -339,7 +346,7 @@ VT_TEST(dashboard_help_lists_every_binding) {
 VT_TEST(dashboard_help_scrolls_on_a_short_terminal) {
   DashboardState state;
   state.mode = "help";
-  state.help = help_text(true);
+  state.help = help_text();
   const auto first = render(build_dashboard(80, 10, fake_snapshot(), state, plain_caps()));
   VT_CHECK(first.find("KEYS") != std::string::npos);
   VT_CHECK(first.find(" of ") != std::string::npos);  // "1-5 of 33"

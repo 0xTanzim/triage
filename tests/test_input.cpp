@@ -247,7 +247,7 @@ VT_TEST(arrow_keys_scroll) {
 }
 
 VT_TEST(every_help_line_comes_from_the_binding_table) {
-  const auto text = help_text(true);
+  const auto text = help_text();
   for (const auto& binding : bindings()) {
     VT_CHECK(text.find(binding.help) != std::string::npos);
   }

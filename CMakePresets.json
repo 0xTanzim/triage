@@ -82,6 +82,15 @@
         "VITALS_BUILD_TESTS": "ON",
         "CMAKE_EXE_LINKER_FLAGS": "-static"
       }
+    },
+    {
+      "name": "cxx26",
+      "inherits": "dev",
+      "displayName": "Debug with the opt-in C++26 standard (toolchain permitting)",
+      "binaryDir": "${sourceDir}/build/cxx26",
+      "cacheVariables": {
+        "VITALS_CXX_STANDARD": "26"
+      }
     }
   ],
   "buildPresets": [
@@ -116,6 +125,10 @@
     {
       "name": "musl-static",
       "configurePreset": "musl-static"
+    },
+    {
+      "name": "cxx26",
+      "configurePreset": "cxx26"
     }
   ],
   "testPresets": [
