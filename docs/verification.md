@@ -13,21 +13,21 @@ something could not be verified, it says so instead of implying success.
 | `cmake --preset dev && cmake --build` | clean |
 | `cmake --preset strict` (full warning matrix, `-Werror`) | clean |
 | `cmake --preset fallbacks` (`std::expected` fallback path) | clean |
-| `vitals_tests` (dev / strict / fallbacks) | **272 passed, 0 failed** in each |
+| `vitals_tests` (dev / strict / fallbacks) | **288 passed, 0 failed** in each |
 | `ctest --test-dir build/strict` | 1/1 suite passed |
-| ASan (`detect_leaks=1`) | 272 passed, 0 findings |
-| UBSan (`halt_on_error=1`) | 272 passed, 0 findings |
-| TSan (`halt_on_error=1`) | 272 passed, 0 findings |
-| C++26 opt-in (`-DVITALS_CXX_STANDARD=26`) | build clean, 272 passed |
+| ASan (`detect_leaks=1`) | 288 passed, 0 findings |
+| UBSan (`halt_on_error=1`) | 288 passed, 0 findings |
+| TSan (`halt_on_error=1`) | 288 passed, 0 findings |
+| C++26 opt-in (`-DVITALS_CXX_STANDARD=26`) | build clean, 288 passed |
 | Fuzz, `VT_FUZZ_ITERS=100000` | passed (10.6 s) |
 | Guardrails fail on planted violations | `fopen(`, `kill(` and `htons(` each detected, then removed |
-| pty dashboard smoke, 56 checks | all passed on the dev and ASan binaries |
+| pty dashboard smoke, 63 checks | all passed on the dev and ASan binaries |
 | Desktop smoke (real ptyxis window, AT-SPI) | all 3 checks passed |
 | `vitals info`, `--plain`, `--json`, `--only`, `--explain` | run against this host |
 | Exit codes 0 / 1 / 2 / 3 and closed-pipe quiet exit | process-level tests |
-| Release build | 802 KiB, stripped 716 KiB (target < 3 MiB) |
-| Ubuntu 24.04 x86_64 container: strict build + tests | **272 passed** |
-| Alpine 3.22 x86_64 (musl) static: build + tests | **272 passed**, `file` statically linked, `ldd` not a dynamic executable, `info --json` valid on the host |
+| Release build | 815 KiB, stripped 728 KiB (target < 3 MiB) |
+| Ubuntu 24.04 x86_64 container: strict build + tests | **288 passed** |
+| Alpine 3.22 x86_64 (musl) static: build + tests | **288 passed**, `file` statically linked, `ldd` not a dynamic executable, `info --json` valid on the host |
 | Idle cost, 90 s run, pty 120×40 | **0.49 %** of one core, 6.0 MiB peak RSS |
 | Idle cost, 90 s in a real ptyxis window | 0.63 % of one core, 6.7 MiB RSS |
 
@@ -102,13 +102,36 @@ these measurements requires a many-core host.
 ### Render budget (release, 256 cores at 120×40)
 
 `build/bench_cores` (disposable): 2,100 iterations of `plan_layout` +
-`build_dashboard` + a full `render_frame` encode.
+`build_dashboard` + a full `render_frame` encode. The fixture speaks through
+both context cards (four GPU adapters, container with cgroup limits), so the
+measured frame includes them.
 
 | Measure | Result | Budget |
 |---|---|---|
-| layout + frame + encode | **0.32 ms/frame** | ≤ 1 ms |
-| peak `VmRSS` of the benchmark process | **4.5 MiB** | ≤ 8 MiB |
-| stripped release binary | **716 KiB** | ≤ 800 KiB |
+| layout + frame + encode | **0.29 ms/frame** | ≤ 1 ms |
+| peak `VmRSS` of the benchmark process | **4.6 MiB** | ≤ 8 MiB |
+| stripped release binary | **728 KiB** | ≤ 800 KiB |
+
+## Data surfaces — rendered where the sampler already measured
+
+Every card below is fed by a `Snapshot` field that existed before this change;
+nothing new is collected. Measured on this host (2 GPU adapters, bare-metal
+environment, no battery) plus synthetic fixtures:
+
+| Surface | Rule | Verified by |
+|---|---|---|
+| GPU card | one line per adapter (`vendor model (driver)` when known, `vendor device_id (driver)` otherwise), `+N more adapters` past the row cap; hidden before sensors | 16 unit tests incl. 1/4/6/10 adapters and hostile strings; pty host-conditional assertions |
+| Environment strip | `container · docker · mem limit … · cpu limit …`; absent on bare metal with no limits; planner-owned presence | unit fixtures (container/VM/WSL/limit-only); CPU panel byte-identity test; pty bare-metal assertion |
+| Disk throughput | `r … w …` after the capacity tail when the rate window exists; dropped by width before the bar; no placeholder on the first tick | golden frames at 80×24 (shown) and 120×40 (narrow left column drops them) |
+| Network diagnostics | `err N` text only when `rx_errs + tx_errs > 0` (Warn role, text not colour alone); IPv6 column at interior ≥ 96 cells, blank in place when an interface has none | unit tests incl. overflow + idle dimming; wide 160×23 vs 80×24 |
+| Battery time | `format_duration(seconds_left)` appended in card and strip; absent estimate renders no duration | unit tests with and without the estimate |
+| Sensor age | SENSORS title badge `age_text(sensors_age)`, exactly the process badge's shape | unit tests fresh (no badge) and 8 s stale |
+| Scan overflow | process badge composes `447 procs (+12 dropped)  5s` only when `dropped > 0` | unit tests for 0, non-zero, combined with age |
+| Sacrifice order | environment → gpu → sensors → the existing order; the footer names what was hidden | hidden-order unit test at 60×10; pty 80×24 assertion |
+
+The planner owns presence (`gpu_speaks` / `environment_speaks`): no region is
+allocated for a silent source, so no card renders a placeholder, and a source
+that dies mid-session disappears at the next plan.
 
 ## Container targets — verified
 

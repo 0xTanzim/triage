@@ -9,9 +9,11 @@ Exit status 0 means every assertion held.
 import fcntl
 import os
 import pty
+import re
 import select
 import signal
 import struct
+import subprocess
 import sys
 import termios
 import time
@@ -19,6 +21,74 @@ import unicodedata
 
 BINARY = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else "build/dev/vitals")
 failures = []
+
+
+def host_reports_gpus():
+    """What this host's GPU section actually reports, from `vitals info`.
+
+    The dashboard can only show adapters the sampler sees, so the pty assertions
+    for the GPU card are conditional on the product's own one-shot report
+    instead of a duplicated /sys walk in Python.
+    """
+    try:
+        out = subprocess.run([BINARY, "info", "--only", "gpu"], capture_output=True,
+                             text=True, timeout=30, check=False).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    adapters = []
+    for line in out.splitlines():
+        if not line.strip().startswith("gpu "):
+            continue
+        body = " ".join(line.strip()[len("gpu "):].split())
+        if body.startswith("\u2014") or body.startswith("- "):
+            continue  # the section is down or absent, not a silent card
+        adapters.append(body)
+    return adapters
+
+
+def host_environment_speaks():
+    """True when this host reports a container/VM/WSL marker or a cgroup limit.
+
+    `bare metal` is the detail string the collector writes when it found
+    nothing worth saying, so it means the monitor must render no strip.
+    """
+    try:
+        out = subprocess.run([BINARY, "info", "--only", "environment"], capture_output=True,
+                             text=True, timeout=30, check=False).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    for line in out.splitlines():
+        if not line.strip().startswith("env "):
+            continue
+        body = " ".join(line.strip()[len("env "):].split())
+        if body.startswith("\u2014") or body.startswith("- "):
+            return False
+        return "bare metal" not in body
+    return None
+
+
+def hidden_names(text):
+    """The panel names the footer reports as hidden, or an empty set."""
+    match = re.search(r"\[\+\d+ hidden: ([a-z ]+)\]", text)
+    return set(match.group(1).split()) if match else set()
+
+
+def check_gpu_card(text, adapters):
+    """Asserts the GPU card against what `vitals info` reports for this host.
+
+    With only PCI ids readable the card and the info line agree exactly; when a
+    model name is known the card leads with it, so the vendor token is what is
+    comparable from the outside.
+    """
+    for body in adapters:
+        if "model unavailable" in body:
+            prefix = body.split(" \u00b7 ")[0]
+            check(f"gpu card lists {prefix}", prefix in text)
+        else:
+            vendor = body.split()[0]
+            check(f"gpu card lists vendor {vendor}", vendor in text)
+    expected = f"{len(adapters)} adapters" if len(adapters) > 1 else "1 adapter"
+    check(f"gpu card counts {expected}", expected in text)
 
 
 def check(name, condition, detail=""):
@@ -253,6 +323,25 @@ def main():
     check("dashboard enters the alternate screen", b"\x1b[?1049h" in raw)
     check("dashboard hides the cursor", b"\x1b[?25l" in raw)
 
+    # Context cards are host-conditional: the monitor may only show what the
+    # sampler reports, so the expected surface is derived from `vitals info`.
+    # At 80x24 the cards are the first sacrifice, so they are either visible or
+    # named in the footer — never silently missing.
+    host_gpus = host_reports_gpus()
+    host_env = host_environment_speaks()
+    if host_gpus:
+        check("gpu card is visible or named as hidden at 80x24",
+              "GPU" in text or "gpu" in hidden_names(text))
+    else:
+        check("gpu-less host shows no gpu surface",
+              "GPU" not in text and "gpu" not in hidden_names(text))
+    if host_env:
+        check("environment strip is visible or named as hidden at 80x24",
+              "ENVIRONMENT" in text or "environment" in hidden_names(text))
+    else:
+        check("bare-metal host shows no environment surface",
+              "ENVIRONMENT" not in text and "environment" not in hidden_names(text))
+
     session.send("p")
     session.read_for(0.6)
     text = session.text()
@@ -362,6 +451,18 @@ def main():
           "missing " + ", ".join(f"c{i}" for i in range(8) if f"c{i}" not in text))
     check("wide layout keeps the process table", "PROCESSES" in text)
     check("wide terminal stays readable", not session.screen.invisible_cells())
+    # The wide layout has room for the context cards; what they say must match
+    # the host, and a silent environment stays silent on bare metal.
+    if host_gpus:
+        check("gpu card is visible in the wide layout", " GPU " in text)
+        check_gpu_card(text, host_gpus)
+    else:
+        check("gpu-less host shows no gpu card in the wide layout", " GPU " not in text)
+    if host_env:
+        check("environment card is visible in the wide layout", "ENVIRONMENT" in text)
+    else:
+        check("bare-metal host shows no environment card in the wide layout",
+              "ENVIRONMENT" not in text)
     session.resize(40, 120)
     session.read_for(0.6)
 

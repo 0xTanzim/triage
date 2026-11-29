@@ -718,6 +718,10 @@ VT_TEST(dashboard_never_emits_control_bytes_from_system_data) {
   sensors.battery = BatteryReading{"BAT0", 50, "Discharging", std::nullopt};
   snapshot.sensors =
       Metric<SensorSet>::ok(std::move(sensors), SourceId{"/sys/class/hwmon"});
+  snapshot.gpus = Metric<std::vector<GpuInfo>>::ok(
+      std::vector<GpuInfo>{GpuInfo{"NV\x1b[31mIDIA", "0x268\x1b[2J4", "nvi\x1b[1mdia",
+                                   "Ge\x1b[0mForce", true}},
+      SourceId{"/sys/class/drm"});
   auto processes = std::vector<ProcessSample>{process(9, "safe", "us\x1b[31mer", 1.0, 1)};
   ProcessSummary summary;
   summary.all = std::move(processes);
@@ -1281,4 +1285,533 @@ VT_TEST(dashboard_represents_all_128_cores_at_one_twenty_by_forty) {
   const auto frame =
       build_dashboard(120, 40, snapshot, DashboardState{}, plain_caps(), plan);
   require_core_coverage(frame, plan, 128);
+}
+
+// --- data surfaces: GPU and environment cards, disk rates, network
+// --- diagnostics, battery time, sensor age, dropped processes.
+
+GpuInfo test_gpu(std::string vendor, std::string device, std::string driver, std::string model,
+                 bool known) {
+  GpuInfo g;
+  g.vendor = std::move(vendor);
+  g.device_id = std::move(device);
+  g.driver = std::move(driver);
+  g.model = std::move(model);
+  g.model_known = known;
+  return g;
+}
+
+Snapshot with_gpus(std::vector<GpuInfo> gpus, Snapshot snapshot = fake_snapshot()) {
+  snapshot.gpus = Metric<std::vector<GpuInfo>>::ok(std::move(gpus), SourceId{"/sys/class/drm"});
+  return snapshot;
+}
+
+Snapshot with_environment(EnvironmentInfo env, Snapshot snapshot = fake_snapshot()) {
+  snapshot.environment = Metric<EnvironmentInfo>::ok(std::move(env), SourceId{"test"});
+  return snapshot;
+}
+
+std::string region_text(const vt::Frame& frame, const vt::LayoutPlan& plan, vt::PanelId panel) {
+  std::string out;
+  for (const auto& region : plan.regions) {
+    if (region.panel != panel) continue;
+    for (int y = region.box.y; y < region.box.y + region.box.h; ++y) out += row_text(frame, y) + '\n';
+  }
+  return out;
+}
+
+std::size_t hidden_index(const LayoutPlan& plan, std::string_view name) {
+  for (std::size_t i = 0; i < plan.hidden.size(); ++i) {
+    if (plan.hidden[i] == name) return i;
+  }
+  throw vt::test::Failure(std::format("'{}' is not in the hidden list", name));
+}
+
+VT_TEST(gpu_and_environment_cards_exist_only_when_their_source_speaks) {
+  // Bare-metal defaults: no GPU adapters, nothing to say about the environment.
+  Snapshot silent = fake_snapshot();
+  VT_CHECK(!gpu_speaks(silent));
+  VT_CHECK(!environment_speaks(silent));
+  const auto silent_plan = plan_layout(120, 40, silent);
+  for (const auto& region : silent_plan.regions) {
+    VT_CHECK(region.panel != PanelId::Gpu && region.panel != PanelId::Environment);
+  }
+  VT_CHECK(silent_plan.hidden.empty());
+  const auto silent_text = render(build_dashboard(120, 40, silent, DashboardState{}, plain_caps()));
+  VT_CHECK(silent_text.find("GPU") == std::string::npos);
+  VT_CHECK(silent_text.find("ENVIRONMENT") == std::string::npos);
+
+  // Speaking sources each own exactly one region, with nothing hidden.
+  Snapshot speaking = with_gpus({test_gpu("NVIDIA", "0x2684", "nvidia", "GeForce RTX 3080", true)});
+  EnvironmentInfo env;
+  env.container = true;
+  env.detail = "docker";
+  speaking.environment = Metric<EnvironmentInfo>::ok(env, SourceId{"test"});
+  VT_CHECK(gpu_speaks(speaking));
+  VT_CHECK(environment_speaks(speaking));
+  const auto plan = plan_layout(120, 40, speaking);
+  int gpu_regions = 0;
+  int env_regions = 0;
+  for (const auto& region : plan.regions) {
+    gpu_regions += region.panel == PanelId::Gpu ? 1 : 0;
+    env_regions += region.panel == PanelId::Environment ? 1 : 0;
+  }
+  VT_CHECK_EQ(gpu_regions, 1);
+  VT_CHECK_EQ(env_regions, 1);
+  VT_CHECK(plan.hidden.empty());
+
+  // A source that dies mid-session simply stops having a region on the next
+  // plan; no blank card survives it.
+  const auto gone_plan = plan_layout(120, 40, fake_snapshot());
+  for (const auto& region : gone_plan.regions) {
+    VT_CHECK(region.panel != PanelId::Gpu && region.panel != PanelId::Environment);
+  }
+}
+
+VT_TEST(gpu_card_renders_model_or_device_id_per_adapter) {
+  const auto one = with_gpus({test_gpu("NVIDIA", "0x2684", "nvidia", "GeForce RTX 3080", true)});
+  const auto one_text = render(build_dashboard(120, 40, one, DashboardState{}, plain_caps()));
+  VT_CHECK(one_text.find("NVIDIA GeForce RTX 3080 (nvidia)") != std::string::npos);
+  VT_CHECK(one_text.find("1 adapter") != std::string::npos);
+
+  // Unknown model falls back to the PCI device id, never to a guessed name.
+  const auto unknown =
+      with_gpus({test_gpu("AMD", "0x73bf", "amdgpu", "", false)});
+  const auto unknown_text =
+      render(build_dashboard(120, 40, unknown, DashboardState{}, plain_caps()));
+  VT_CHECK(unknown_text.find("AMD 0x73bf (amdgpu)") != std::string::npos);
+
+  // Four adapters: one line each, all visible.
+  std::vector<GpuInfo> four;
+  for (int i = 0; i < 4; ++i) {
+    four.push_back(test_gpu("NVIDIA", std::format("0x{:04x}", 0x2684 + i), "nvidia",
+                            std::format("GPU {}", i), true));
+  }
+  const auto four_text = render(build_dashboard(120, 40, with_gpus(std::move(four)),
+                                                DashboardState{}, plain_caps()));
+  for (int i = 0; i < 4; ++i) {
+    VT_CHECK(four_text.find(std::format("NVIDIA GPU {} (nvidia)", i)) != std::string::npos);
+  }
+  VT_CHECK(four_text.find("4 adapters") != std::string::npos);
+
+  // Six adapters: the card grows into the slack and still shows every one.
+  std::vector<GpuInfo> six;
+  for (int i = 0; i < 6; ++i) {
+    six.push_back(test_gpu("AMD", std::format("0x{:04x}", 0x73bf + i), "amdgpu",
+                           std::format("Radeon {}", i), true));
+  }
+  const auto six_text = render(build_dashboard(120, 40, with_gpus(std::move(six)),
+                                               DashboardState{}, plain_caps()));
+  for (int i = 0; i < 6; ++i) {
+    VT_CHECK(six_text.find(std::format("AMD Radeon {} (amdgpu)", i)) != std::string::npos);
+  }
+  VT_CHECK(six_text.find("more adapters") == std::string::npos);
+
+  // ASCII mode: same facts, no Unicode.
+  const auto ascii = render(build_dashboard(120, 40, one, DashboardState{}, plain_caps(false)));
+  VT_CHECK(ascii.find("NVIDIA GeForce RTX 3080 (nvidia)") != std::string::npos);
+  for (const char c : ascii) {
+    VT_CHECK(static_cast<unsigned char>(c) < 0x80);
+  }
+}
+
+VT_TEST(gpu_card_counts_adapters_it_cannot_show) {
+  std::vector<GpuInfo> ten;
+  for (int i = 0; i < 10; ++i) {
+    ten.push_back(test_gpu("NVIDIA", std::format("0x{:04x}", 0x2680 + i), "nvidia",
+                           std::format("A100 {}", i), true));
+  }
+  const auto text =
+      render(build_dashboard(120, 40, with_gpus(std::move(ten)), DashboardState{}, plain_caps()));
+  // The card is capped at eight adapter rows; the rest are counted, not lost.
+  VT_CHECK(text.find("+3 more adapters") != std::string::npos);
+  VT_CHECK(text.find("A100 6") != std::string::npos);
+  VT_CHECK(text.find("A100 7 (") == std::string::npos);
+}
+
+VT_TEST(environment_strip_names_markers_and_limits) {
+  EnvironmentInfo container;
+  container.container = true;
+  container.detail = "docker";
+  container.cgroup_memory_limit = 8ULL << 30;
+  const auto container_text =
+      render(build_dashboard(100, 40, with_environment(container), DashboardState{}, plain_caps()));
+  VT_CHECK(container_text.find(" ENV ") != std::string::npos);
+  VT_CHECK(container_text.find("container") != std::string::npos);
+  VT_CHECK(container_text.find("docker") != std::string::npos);
+  VT_CHECK(container_text.find("mem limit 8.0 GiB") != std::string::npos);
+
+  EnvironmentInfo vm;
+  vm.virtual_machine = true;
+  vm.detail = "KVM";
+  const auto vm_text =
+      render(build_dashboard(100, 40, with_environment(vm), DashboardState{}, plain_caps()));
+  VT_CHECK(vm_text.find("vm") != std::string::npos);
+  VT_CHECK(vm_text.find("KVM") != std::string::npos);
+
+  EnvironmentInfo wsl;
+  wsl.wsl = true;
+  wsl.detail = "wsl";
+  const auto wsl_text =
+      render(build_dashboard(100, 40, with_environment(wsl), DashboardState{}, plain_caps()));
+  VT_CHECK(wsl_text.find(" ENV wsl") != std::string::npos);  // no duplicated marker
+  VT_CHECK(wsl_text.find("wsl wsl") == std::string::npos);
+
+  EnvironmentInfo limited;
+  limited.cgroup_cpu_limit = 1.5;
+  const auto limit_text =
+      render(build_dashboard(100, 40, with_environment(limited), DashboardState{}, plain_caps()));
+  VT_CHECK(limit_text.find("cpu limit 1.50") != std::string::npos);
+  VT_CHECK(limit_text.find("container") == std::string::npos);
+
+  // The wide layout presents the same content as a titled card.
+  const auto card_text =
+      render(build_dashboard(240, 60, with_environment(container), DashboardState{}, plain_caps()));
+  VT_CHECK(card_text.find("ENVIRONMENT") != std::string::npos);
+  VT_CHECK(card_text.find("container \u00b7 docker \u00b7 mem limit 8.0 GiB") != std::string::npos);
+}
+
+VT_TEST(bare_metal_with_no_limits_renders_no_environment_surface) {
+  Snapshot snapshot = fake_snapshot();  // detail says bare metal, no markers
+  VT_CHECK(!environment_speaks(snapshot));
+  for (const auto& size : {std::pair{100, 40}, std::pair{240, 60}, std::pair{80, 24}}) {
+    const auto text = render(build_dashboard(size.first, size.second, snapshot, DashboardState{},
+                                             plain_caps()));
+    VT_CHECK(text.find("ENVIRONMENT") == std::string::npos);
+    VT_CHECK(text.find(" ENV ") == std::string::npos);
+    VT_CHECK(text.find("environment") == std::string::npos);  // not even in the footer
+  }
+}
+
+VT_TEST(cpu_panel_is_byte_identical_with_and_without_a_cgroup_limit) {
+  Snapshot plain = fake_snapshot();
+  EnvironmentInfo capped;
+  capped.container = true;
+  capped.detail = "kubepods";
+  capped.cgroup_cpu_limit = 4.0;
+  Snapshot limited = plain;
+  limited.environment = Metric<EnvironmentInfo>::ok(capped, SourceId{"test"});
+
+  const auto plan_a = plan_layout(120, 40, plain);
+  const auto frame_a = build_dashboard(120, 40, plain, DashboardState{}, plain_caps(), plan_a);
+  const auto plan_b = plan_layout(120, 40, limited);
+  const auto frame_b = build_dashboard(120, 40, limited, DashboardState{}, plain_caps(), plan_b);
+  const Box* box_a = nullptr;
+  const Box* box_b = nullptr;
+  for (const auto& region : plan_a.regions) {
+    if (region.panel == PanelId::Cpu) box_a = &region.box;
+  }
+  for (const auto& region : plan_b.regions) {
+    if (region.panel == PanelId::Cpu) box_b = &region.box;
+  }
+  VT_CHECK(box_a != nullptr && box_b != nullptr);
+  VT_CHECK_EQ(box_a->x, box_b->x);
+  VT_CHECK_EQ(box_a->y, box_b->y);
+  VT_CHECK_EQ(box_a->w, box_b->w);
+  VT_CHECK_EQ(box_a->h, box_b->h);
+  for (int y = box_a->y; y < box_a->y + box_a->h; ++y) {
+    for (int x = box_a->x; x < box_a->x + box_a->w; ++x) {
+      const auto& a = frame_a.at(x, y);
+      const auto& b = frame_b.at(x, y);
+      if (a.text != b.text || a.style.fg != b.style.fg || a.style.bg != b.style.bg ||
+          a.style.bold != b.style.bold || a.continuation != b.continuation) {
+        throw vt::test::Failure(std::format(
+            "cpu cell {},{} differs once a cgroup cpu limit is present: '{}' vs '{}'", x, y,
+            a.text, b.text));
+      }
+    }
+  }
+}
+
+VT_TEST(context_cards_are_hidden_before_sensors_and_the_core_panels) {
+  Snapshot snapshot = with_gpus({test_gpu("NVIDIA", "0x2684", "nvidia", "GeForce", true)});
+  EnvironmentInfo env;
+  env.container = true;
+  env.detail = "docker";
+  snapshot.environment = Metric<EnvironmentInfo>::ok(env, SourceId{"test"});
+  SensorSet sensors;
+  sensors.temps.push_back({"Package id 0", 87.0});
+  snapshot.sensors = Metric<SensorSet>::ok(std::move(sensors), SourceId{"/sys/class/hwmon"});
+
+  // At the documented minimum everything optional gives way, in the declared
+  // order: environment, gpu, sensors, then the rest of the existing order.
+  const auto plan = plan_layout(60, 10, snapshot);
+  VT_CHECK(!plan.hidden.empty());
+  VT_CHECK(hidden_index(plan, "environment") < hidden_index(plan, "gpu"));
+  VT_CHECK(hidden_index(plan, "gpu") < hidden_index(plan, "sensors"));
+  const auto text = render(build_dashboard(60, 10, snapshot, DashboardState{}, plain_caps(), plan));
+  VT_CHECK(text.find("hidden: environment gpu sensors") != std::string::npos);
+
+  // At 80x24 the process table still survives the cards being dropped.
+  const auto plan_24 = plan_layout(80, 24, snapshot);
+  const auto frame_24 =
+      build_dashboard(80, 24, snapshot, DashboardState{}, plain_caps(), plan_24);
+  const auto text_24 = render(frame_24);
+  VT_CHECK(text_24.find("PROCESSES") != std::string::npos);
+  VT_CHECK(text_24.find("testproc") != std::string::npos);
+  bool gpu_visible = false;
+  for (const auto& region : plan_24.regions) gpu_visible |= region.panel == PanelId::Gpu;
+  VT_CHECK(!gpu_visible);
+  VT_CHECK(text_24.find("hidden: environment gpu") != std::string::npos);
+}
+
+VT_TEST(frame_invariants_hold_with_context_cards_speaking) {
+  Snapshot snapshot =
+      with_gpus({test_gpu("NVIDIA", "0x2684", "nvidia", "GeForce RTX 3080", true),
+                 test_gpu("AMD", "0x73bf", "amdgpu", "Radeon RX 6800", true)});
+  EnvironmentInfo env;
+  env.virtual_machine = true;
+  env.detail = "KVM";
+  env.cgroup_memory_limit = 16ULL << 30;
+  snapshot.environment = Metric<EnvironmentInfo>::ok(env, SourceId{"test"});
+  for (const auto& size : {std::pair{60, 10}, std::pair{80, 24}, std::pair{120, 40},
+                           std::pair{240, 60}}) {
+    const auto plan = plan_layout(size.first, size.second, snapshot);
+    const auto frame = build_dashboard(size.first, size.second, snapshot, DashboardState{},
+                                       plain_caps(), plan);
+    check_frame_invariants(frame, plan, size.first, size.second);
+  }
+}
+
+VT_TEST(disk_rows_show_throughput_when_the_window_exists) {
+  Snapshot snapshot = fake_snapshot();
+  auto disks = *snapshot.disks;
+  disks[0].read_bps = 1024.0;
+  disks[0].write_bps = 512.0;
+  snapshot.disks = Metric<std::vector<DiskSample>>::ok(std::move(disks), SourceId{"test"});
+
+  // 80x24: the full-width disk row has room for the rates after the tail.
+  const auto text = render(build_dashboard(80, 24, snapshot, DashboardState{}, plain_caps()));
+  VT_CHECK(text.find("r 1.0 KiB/s w 512 B/s") != std::string::npos);
+
+  // 120x40: the gauge column is only 50 cells wide, so the rates yield their
+  // place to the bar and tail instead of squeezing them.
+  const auto narrow_text =
+      render(build_dashboard(120, 40, snapshot, DashboardState{}, plain_caps()));
+  VT_CHECK(narrow_text.find("r 1.0 KiB/s") == std::string::npos);
+  const auto plan = plan_layout(120, 40, snapshot);
+  const auto frame = build_dashboard(120, 40, snapshot, DashboardState{}, plain_caps(), plan);
+  check_frame_invariants(frame, plan, 120, 40);
+}
+
+VT_TEST(disk_rates_drop_before_the_bar_and_show_no_placeholder) {
+  Snapshot snapshot = fake_snapshot();
+  auto disks = *snapshot.disks;
+  // First tick: the window is absent, so neither rate exists yet.
+  disks[0].read_bps = std::nullopt;
+  disks[0].write_bps = std::nullopt;
+  snapshot.disks = Metric<std::vector<DiskSample>>::ok(std::move(disks), SourceId{"test"});
+  const auto no_plan = plan_layout(80, 24, snapshot);
+  const auto no_frame = build_dashboard(80, 24, snapshot, DashboardState{}, plain_caps(), no_plan);
+  // Scoped to the disk panel: stray "r " letters live in process names and the
+  // footer hints, so the panel region is the honest scope.
+  const auto disk_text = region_text(no_frame, no_plan, PanelId::Disk);
+  VT_CHECK(disk_text.find("r ") == std::string::npos);
+  VT_CHECK(disk_text.find("w ") == std::string::npos);
+  // A single-sided window is still no rate: both are required.
+  auto half = *snapshot.disks;
+  half[0].read_bps = 1024.0;
+  snapshot.disks = Metric<std::vector<DiskSample>>::ok(std::move(half), SourceId{"test"});
+  const auto one_sided = render(build_dashboard(80, 24, snapshot, DashboardState{}, plain_caps()));
+  VT_CHECK(one_sided.find("r 1.0 KiB/s") == std::string::npos);
+
+  // Per-mount independence: a second mount without rates stays quiet while the
+  // first one speaks.
+  auto two = *snapshot.disks;
+  DiskSample second = two[0];
+  second.mount_point = "/data";
+  second.read_bps = 1024.0;
+  second.write_bps = 512.0;
+  two.push_back(second);
+  two[0].read_bps = std::nullopt;
+  two[0].write_bps = std::nullopt;
+  snapshot.disks = Metric<std::vector<DiskSample>>::ok(std::move(two), SourceId{"test"});
+  const auto mixed = render(build_dashboard(80, 24, snapshot, DashboardState{}, plain_caps()));
+  VT_CHECK(mixed.find("r 1.0 KiB/s w 512 B/s") != std::string::npos);
+  // The compact one-line summary is unchanged by any of this.
+  const auto summary = render(build_dashboard(80, 14, snapshot, DashboardState{}, plain_caps()));
+  VT_CHECK(summary.find(" DISK / 40%") != std::string::npos);
+}
+
+VT_TEST(network_rows_surface_error_counters_as_text) {
+  Snapshot healthy = fake_snapshot();
+  const auto healthy_text =
+      render(build_dashboard(80, 24, healthy, DashboardState{}, plain_caps()));
+  VT_CHECK(healthy_text.find("err ") == std::string::npos);
+
+  Snapshot rx = fake_snapshot();
+  auto ifaces = *rx.net;
+  ifaces[0].rx_errs = 3;
+  rx.net = Metric<std::vector<NetSample>>::ok(std::move(ifaces), SourceId{"test"});
+  const auto plan = plan_layout(80, 24, rx);
+  const auto frame = build_dashboard(80, 24, rx, DashboardState{}, plain_caps(), plan);
+  const auto text = render(frame);
+  VT_CHECK(text.find("err 3") != std::string::npos);
+  // The count is emphasised in the warn role, but it is text either way.
+  bool warn_seen = false;
+  for (const auto& region : plan.regions) {
+    if (region.panel != PanelId::Network) continue;
+    for (int y = region.box.y; y < region.box.y + region.box.h; ++y) {
+      const std::string row = row_text(frame, y);
+      const auto pos = row.find("err 3");
+      if (pos != std::string::npos) {
+        const auto& cell = frame.at(static_cast<int>(pos), y);
+        VT_CHECK_EQ(static_cast<int>(cell.style.fg), static_cast<int>(ColorRole::Warn));
+        warn_seen = true;
+      }
+    }
+  }
+  VT_CHECK(warn_seen);
+
+  // Transmit errors count the same way.
+  Snapshot tx = fake_snapshot();
+  auto tx_ifaces = *tx.net;
+  tx_ifaces[0].tx_errs = 5;
+  tx.net = Metric<std::vector<NetSample>>::ok(std::move(tx_ifaces), SourceId{"test"});
+  VT_CHECK(render(build_dashboard(80, 24, tx, DashboardState{}, plain_caps()))
+               .find("err 5") != std::string::npos);
+}
+
+VT_TEST(network_ipv6_shows_at_wide_widths_only) {
+  Snapshot snapshot = fake_snapshot();
+  auto ifaces = *snapshot.net;
+  ifaces[0].ipv6 = "2001:db8::1";
+  NetSample plain = ifaces[0];
+  plain.name = "eth1";
+  plain.ipv6 = "";
+  ifaces.push_back(plain);
+  snapshot.net = Metric<std::vector<NetSample>>::ok(std::move(ifaces), SourceId{"test"});
+
+  // A stacked layout at 160 columns gives the network panel the full width, so
+  // the second address column earns its place. (The wide layout's gauge column
+  // never reaches the 96-cell tier.)
+  const auto wide_text =
+      render(build_dashboard(160, 23, snapshot, DashboardState{}, plain_caps()));
+  VT_CHECK(wide_text.find("2001:db8::1") != std::string::npos);
+  // An interface without an address keeps its row shape; the column shows
+  // nothing in its place.
+  const auto wide_plan = plan_layout(160, 23, snapshot);
+  const auto wide_frame =
+      build_dashboard(160, 23, snapshot, DashboardState{}, plain_caps(), wide_plan);
+  int v6_rows = 0;
+  for (const auto& region : wide_plan.regions) {
+    if (region.panel != PanelId::Network) continue;
+    for (int y = region.box.y; y < region.box.y + region.box.h; ++y) {
+      if (row_text(wide_frame, y).find("2001:db8::1") != std::string::npos) ++v6_rows;
+    }
+  }
+  VT_CHECK_EQ(v6_rows, 1);
+  VT_CHECK(wide_text.find("eth1") != std::string::npos);
+
+  const auto narrow_text =
+      render(build_dashboard(80, 24, snapshot, DashboardState{}, plain_caps()));
+  VT_CHECK(narrow_text.find("2001:db8::1") == std::string::npos);
+}
+
+VT_TEST(network_idle_dimming_and_overflow_survive_the_new_segments) {
+  Snapshot snapshot = fake_snapshot();
+  auto ifaces = *snapshot.net;
+  // The interface with errors carries the most traffic, so it survives the
+  // overflow cut; the idle tail is what gets counted away.
+  ifaces[0].rx_bps = 200000.0;
+  ifaces[0].tx_bps = 100000.0;
+  ifaces[0].rx_errs = 2;
+  for (const auto& name : {"br-a", "br-b", "br-c"}) {
+    NetSample bridge = ifaces[0];
+    bridge.name = name;
+    bridge.rx_bps = 1000.0;
+    bridge.tx_bps = 500.0;
+    bridge.rx_errs = 0;
+    ifaces.push_back(bridge);
+  }
+  snapshot.net = Metric<std::vector<NetSample>>::ok(std::move(ifaces), SourceId{"test"});
+  // Four interfaces against a three-row panel force the overflow path.
+  const auto plan = plan_layout(80, 24, snapshot);
+  const auto frame = build_dashboard(80, 24, snapshot, DashboardState{}, plain_caps(), plan);
+  const auto text = region_text(frame, plan, PanelId::Network);
+  VT_CHECK(text.find("err 2") != std::string::npos);
+  VT_CHECK(text.find("+2 more interfaces") != std::string::npos);
+  check_frame_invariants(frame, plan, 80, 24);
+}
+
+VT_TEST(battery_time_renders_when_reported) {
+  Snapshot snapshot = fake_snapshot();
+  SensorSet sensors;
+  sensors.temps.push_back({"Package id 0", 60.0});
+  sensors.battery = BatteryReading{"BAT0", 64, "Discharging", 7500};
+  snapshot.sensors = Metric<SensorSet>::ok(std::move(sensors), SourceId{"/sys/class/hwmon"});
+
+  const auto text = render(build_dashboard(190, 47, snapshot, DashboardState{}, plain_caps()));
+  VT_CHECK(text.find("battery") != std::string::npos);
+  VT_CHECK(text.find("64% Discharging 2h 05m") != std::string::npos);
+  const auto strip = render(build_dashboard(80, 40, snapshot, DashboardState{}, plain_caps()));
+  VT_CHECK(strip.find("batt 64% Discharging 2h 05m") != std::string::npos);
+
+  // Without an estimate the row keeps its original shape: charge and state
+  // render, no duration appears.
+  SensorSet untimed;
+  untimed.temps.push_back({"Package id 0", 60.0});
+  untimed.battery = BatteryReading{"BAT0", 64, "Discharging", std::nullopt};
+  Snapshot plain = fake_snapshot();
+  plain.sensors = Metric<SensorSet>::ok(std::move(untimed), SourceId{"/sys/class/hwmon"});
+  const auto no_time = render(build_dashboard(190, 47, plain, DashboardState{}, plain_caps()));
+  VT_CHECK(no_time.find("64% Discharging") != std::string::npos);
+  VT_CHECK(no_time.find("2h 05m") == std::string::npos);
+
+  // ASCII: the separator changes, the duration does not.
+  const auto ascii = render(build_dashboard(80, 40, snapshot, DashboardState{}, plain_caps(false)));
+  VT_CHECK(ascii.find("batt 64% Discharging 2h 05m") != std::string::npos);
+}
+
+VT_TEST(sensors_badge_states_the_tier_age) {
+  Snapshot stale = fake_snapshot();
+  SensorSet sensors;
+  sensors.temps.push_back({"Package id 0", 87.0});
+  stale.sensors = Metric<SensorSet>::ok(std::move(sensors), SourceId{"/sys/class/hwmon"});
+  stale.sensors_age = std::chrono::milliseconds{8000};
+
+  const auto plan = plan_layout(190, 47, stale);
+  const auto frame = build_dashboard(190, 47, stale, DashboardState{}, plain_caps(), plan);
+  bool badge_seen = false;
+  for (const auto& region : plan.regions) {
+    if (region.panel != PanelId::Sensors) continue;
+    const std::string title = row_text(frame, region.box.y);
+    VT_CHECK(title.find("SENSORS") != std::string::npos);
+    VT_CHECK(title.find("8s") != std::string::npos);
+    badge_seen = true;
+  }
+  VT_CHECK(badge_seen);
+
+  // Fresh readings say nothing about age.
+  Snapshot fresh = stale;
+  fresh.sensors_age = std::chrono::milliseconds{0};
+  const auto fresh_plan = plan_layout(190, 47, fresh);
+  const auto fresh_frame = build_dashboard(190, 47, fresh, DashboardState{}, plain_caps(), fresh_plan);
+  for (const auto& region : fresh_plan.regions) {
+    if (region.panel != PanelId::Sensors) continue;
+    const std::string title = row_text(fresh_frame, region.box.y);
+    VT_CHECK(title.find("SENSORS") != std::string::npos);
+    VT_CHECK(title.find("s") == std::string::npos);  // no age digits on a fresh tier
+  }
+}
+
+VT_TEST(process_badge_names_dropped_processes_only_when_there_are_any) {
+  Snapshot complete = fake_snapshot();
+  const auto complete_text =
+      render(build_dashboard(80, 24, complete, DashboardState{}, plain_caps()));
+  VT_CHECK(complete_text.find("100 procs") != std::string::npos);
+  VT_CHECK(complete_text.find("dropped") == std::string::npos);
+
+  Snapshot overflow = fake_snapshot();
+  ProcessSummary summary = *overflow.processes;
+  summary.dropped = 12;
+  overflow.processes = Metric<ProcessSummary>::ok(std::move(summary), SourceId{"test"});
+  const auto overflow_text =
+      render(build_dashboard(80, 24, overflow, DashboardState{}, plain_caps()));
+  VT_CHECK(overflow_text.find("100 procs (+12 dropped)") != std::string::npos);
+
+  // Dropped and age compose in that order.
+  overflow.processes_age = std::chrono::milliseconds{5000};
+  const auto aged = render(build_dashboard(80, 24, overflow, DashboardState{}, plain_caps()));
+  VT_CHECK(aged.find("100 procs (+12 dropped)  5s") != std::string::npos);
 }

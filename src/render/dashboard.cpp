@@ -520,6 +520,15 @@ void disk_panel(Frame& frame, const Box& box, const Snapshot& snapshot, bool asc
     const std::string mount = clean(d.mount_point);
     const auto tail = std::format("{} / {}", format_bytes(d.used), format_bytes(d.total));
     const int tail_width = display_width(tail);
+    // Throughput rides the same row when there is room. Rates appear only when
+    // the window exists (the first tick has none, and a zero would be invented)
+    // and are dropped by width before the bar or the tail ever shrink.
+    const bool both_rates = d.read_bps.has_value() && d.write_bps.has_value();
+    const std::string rates =
+        both_rates ? std::format("r {} w {}", format_rate(BytesPerSec{*d.read_bps}),
+                                 format_rate(BytesPerSec{*d.write_bps}))
+                   : std::string{};
+    int rates_width = both_rates ? display_width(rates) : 0;
     int mount_width = 18;
     std::string percent = std::format("{:>6.1f}%", d.use_percent);
     auto head = std::format("{:<{}} {}", fit(mount, mount_width, ascii), mount_width, percent);
@@ -530,7 +539,16 @@ void disk_panel(Frame& frame, const Box& box, const Snapshot& snapshot, bool asc
     }
     const int head_width = display_width(head);
     const int bar_x = box.x + 2 + head_width + 1;
-    const int bar_width = std::min(24, box.x + box.w - 2 - tail_width - 1 - bar_x);
+    // Two cells past the tail for the rates; below that tier the row keeps its
+    // original shape instead of squeezing the gauge.
+    int reserve = 0;
+    if (rates_width > 0) {
+      const int bar_with_rates =
+          std::min(24, box.x + box.w - 2 - rates_width - 2 - tail_width - 1 - bar_x);
+      if (bar_with_rates >= 6) reserve = rates_width + 2;
+    }
+    const int tail_x = box.x + box.w - 2 - reserve - tail_width;
+    const int bar_width = std::min(24, tail_x - 1 - bar_x);
     if (bar_width >= 6) {
       frame.put_text(box.x + 2, row, head, Style{ColorRole::Default});
       // The fill colour escalates as the disk fills; the percentage stays, so
@@ -538,7 +556,10 @@ void disk_panel(Frame& frame, const Box& box, const Snapshot& snapshot, bool asc
       frame.bar(bar_x, row, bar_width, d.use_percent / 100.0,
                 Style{severity(d.use_percent, ColorRole::Bar)}, Style{ColorRole::BarEmpty},
                 ascii);
-      frame.put_text(box.x + box.w - 2 - tail_width, row, tail, Style{ColorRole::Default});
+      frame.put_text(tail_x, row, tail, Style{ColorRole::Default});
+      if (reserve > 0) {
+        frame.put_text(tail_x + tail_width + 2, row, rates, Style{ColorRole::Dim});
+      }
     } else {
       frame.put_text(box.x + 2, row,
                      fit(std::format("{:<{}} {}", fit(mount, mount_width, ascii), mount_width,
@@ -601,6 +622,9 @@ void network_panel(Frame& frame, const Box& box, const Snapshot& snapshot,
   });
 
   const int rows_available = box.h - 2;
+  // A second address column only earns its width on genuinely wide terminals;
+  // below the tier IPv6 is dropped entirely, never clipped mid-address.
+  const bool with_v6 = box.w - 4 >= 96;
   const bool overflow = static_cast<int>(order.size()) > rows_available;
   const std::size_t shown = overflow ? static_cast<std::size_t>(std::max(0, rows_available - 1))
                                      : order.size();
@@ -619,14 +643,33 @@ void network_panel(Frame& frame, const Box& box, const Snapshot& snapshot,
     // gauge column drops the IPv4 field rather than clip the rates off.
     const std::string name = clean(n.name);
     const std::string state_text = clean(n.state.empty() ? "?" : n.state);
-    const std::string line =
-        box.w >= 68
-            ? std::format("{:<10} {:<8} {:<15} {}", name, state_text, clean(n.ipv4), rates)
-            : std::format("{:<10} {:<6} {}", name, state_text, rates);
+    // Error counters are rare but actionable, so they speak in text between the
+    // state and the addresses — never as a colour-only cue, and never when zero.
+    const std::uint64_t errs = n.rx_errs + n.tx_errs;
+    const std::string err_text = errs > 0 ? std::format("err {}", errs) : std::string{};
+    const int state_width = box.w >= 68 ? 8 : 6;
+    const std::string prefix = std::format("{:<10} {:<{}} ", name, state_text, state_width);
+    std::string line = prefix;
+    if (!err_text.empty()) line += std::format("{:<7} ", err_text);
+    if (box.w >= 68) {
+      line += std::format("{:<15} ", clean(n.ipv4));
+      // The column exists by width; an interface without an address shows
+      // nothing in its place.
+      if (with_v6) line += std::format("{:<26} ", fit(clean(n.ipv6), 26, ascii));
+    }
+    line += rates;
     // An interface with no traffic recedes; a busy one stands out. State text
     // stays on every row, so colour is never the only signal.
     frame.put_text(box.x + 2, row, fit(line, box.w - 4, ascii),
                    Style{active ? ColorRole::Default : ColorRole::Dim});
+    // The error segment keeps its own emphasis even inside a dim idle row; it
+    // is over-painted only when the composed line actually rendered it there.
+    if (!err_text.empty()) {
+      const int err_offset = display_width(prefix);
+      if (err_offset + display_width(err_text) <= box.w - 4) {
+        frame.put_text(box.x + 2 + err_offset, row, err_text, Style{ColorRole::Warn});
+      }
+    }
     if (const NetSeries* series = net_series_for(state.net_history, n.name);
         series && !series->rx.empty() && active) {
       // The receive-rate sparkline rides at the end of the row, past the text,
@@ -677,6 +720,12 @@ std::string sensors_summary(const Snapshot& snapshot, bool ascii) {
     out += sensors.battery->percent.has_value()
                ? std::format("batt {}% {}", *sensors.battery->percent, sensors.battery->state)
                : std::format("batt -- % {}", sensors.battery->state);
+    // Time-to-empty/full only when the source reports an estimate; a missing
+    // reading is never rendered as zero minutes.
+    if (sensors.battery->seconds_left.has_value()) {
+      out += std::format(" {}", format_duration(std::chrono::seconds{
+                                    static_cast<std::int64_t>(*sensors.battery->seconds_left)}));
+    }
   }
   return out;
 }
@@ -692,7 +741,9 @@ void sensors_panel(Frame& frame, const Box& box, const Snapshot& snapshot, bool 
     frame.put_text(box.x + 1, box.y, fit(text, box.w - 2, ascii), Style{ColorRole::Dim});
     return;
   }
-  panel_title(frame, box, "SENSORS", {}, ascii, focused);
+  // The tier age is printed exactly like the process badge: fresh reads as
+  // this tick's value, an older reading says how old it is.
+  panel_title(frame, box, "SENSORS", age_text(snapshot.sensors_age), ascii, focused);
   if (!snapshot.sensors.available()) {
     frame.put_text(box.x + 2, box.y + 1,
                    fit(unavailable_text(snapshot, kSectionSensors, ascii), box.w - 4, ascii),
@@ -754,11 +805,100 @@ void sensors_panel(Frame& frame, const Box& box, const Snapshot& snapshot, bool 
     const std::string charge = battery.percent.has_value()
                                    ? std::format("{:>3}%", *battery.percent)
                                    : std::string{"  --"};
+    const std::string time = battery.seconds_left.has_value()
+                                 ? format_duration(std::chrono::seconds{
+                                       static_cast<std::int64_t>(*battery.seconds_left)})
+                                 : std::string{};
     frame.put_text(box.x + 2, row,
-                   fit(std::format("{:<14} {} {}", "battery", charge, clean(battery.state)),
+                   fit(std::format("{:<14} {} {}{}", "battery", charge, clean(battery.state),
+                                   time.empty() ? std::string{} : " " + time),
                        box.w - 4, ascii),
                    Style{low ? ColorRole::Warn : ColorRole::Dim});
   }
+}
+
+// One line per adapter: vendor + model when the PCI database knows it, vendor
+// + device id when it does not, driver in parens. Text only — the sampler
+// cannot read utilisation read-only, so none is claimed.
+std::string gpu_adapter_line(const GpuInfo& g) {
+  const std::string driver = g.driver.empty() ? std::string{"?"} : clean(g.driver);
+  return g.model_known && !g.model.empty()
+             ? std::format("{} {} ({})", clean(g.vendor), clean(g.model), driver)
+             : std::format("{} {} ({})", clean(g.vendor), clean(g.device_id), driver);
+}
+
+void gpu_panel(Frame& frame, const Box& box, const Snapshot& snapshot, bool ascii, bool focused) {
+  if (box.h < 1 || !snapshot.gpus.available() || snapshot.gpus->empty()) return;
+  const auto& gpus = *snapshot.gpus;
+  if (box.h == 1) {
+    // The one-row form carries as many adapters as fit the shared strip shape.
+    std::string body;
+    for (std::size_t i = 0; i < gpus.size() && i < 4; ++i) {
+      if (!body.empty()) body += ascii ? " | " : " \u00b7 ";
+      body += gpu_adapter_line(gpus[i]);
+    }
+    if (gpus.size() > 4) body += std::format(" +{} more", gpus.size() - 4);
+    compact_panel(frame, box, "GPU", body, ascii, focused);
+    return;
+  }
+  const std::string badge =
+      gpus.size() == 1 ? std::string{"1 adapter"} : std::format("{} adapters", gpus.size());
+  panel_title(frame, box, "GPU", badge, ascii, focused);
+  const int rows_available = box.h - 2;
+  // One adapter per row; when the rows run out the remainder is counted, never
+  // silently clipped — and the message costs a row only when it has something
+  // to say.
+  const bool overflow = static_cast<int>(gpus.size()) > rows_available;
+  const std::size_t shown =
+      overflow ? static_cast<std::size_t>(std::max(0, rows_available - 1)) : gpus.size();
+  int row = box.y + 1;
+  for (std::size_t i = 0; i < shown && row < box.y + box.h - 1; ++i, ++row) {
+    frame.put_text(box.x + 2, row, fit(gpu_adapter_line(gpus[i]), box.w - 4, ascii),
+                   Style{ColorRole::Default});
+  }
+  if (overflow && row < box.y + box.h - 1) {
+    frame.put_text(box.x + 2, row, std::format("+{} more adapters", gpus.size() - shown),
+                   Style{ColorRole::Dim});
+  }
+}
+
+// The environment strip speaks only when there is something to say: a marker
+// (container, VM, WSL) or a cgroup limit. Bare metal renders nothing at all —
+// the planner never allocates the row, so there is no "environment: none".
+std::string environment_text(const EnvironmentInfo& e, bool ascii) {
+  const std::string sep = ascii ? " | " : " \u00b7 ";
+  std::string out;
+  const auto add = [&out, &sep](const std::string& part) {
+    if (part.empty()) return;
+    if (!out.empty()) out += sep;
+    out += part;
+  };
+  if (e.container) add("container");
+  if (e.virtual_machine) add("vm");
+  if (e.wsl) add("wsl");
+  // The detail string names the concrete marker ("docker", "KVM", ...). "wsl"
+  // would duplicate its own marker; everything else adds information.
+  if (!e.detail.empty() && (!e.wsl || e.detail != "wsl")) add(clean(e.detail));
+  if (e.cgroup_memory_limit.has_value()) {
+    add(std::format("mem limit {}", format_bytes(Bytes{*e.cgroup_memory_limit})));
+  }
+  if (e.cgroup_cpu_limit.has_value()) {
+    add(std::format("cpu limit {:.2f}", *e.cgroup_cpu_limit));
+  }
+  return out;
+}
+
+void environment_panel(Frame& frame, const Box& box, const Snapshot& snapshot, bool ascii,
+                       bool focused) {
+  if (box.h < 1 || !snapshot.environment.available()) return;
+  const std::string text = environment_text(*snapshot.environment, ascii);
+  if (text.empty()) return;
+  if (box.h == 1) {
+    compact_panel(frame, box, "ENV", text, ascii, focused);
+    return;
+  }
+  panel_title(frame, box, "ENVIRONMENT", {}, ascii, focused);
+  frame.put_text(box.x + 2, box.y + 1, fit(text, box.w - 4, ascii), Style{ColorRole::Default});
 }
 
 bool matches_filter(const ProcessSample& sample, const std::string& filter) {
@@ -790,8 +930,13 @@ void process_panel(Frame& frame, const Box& box, const Snapshot& snapshot,
   if (snapshot.processes.available()) {
     const auto& summary = *snapshot.processes;
     const std::string age = age_text(snapshot.processes_age);
-    badge = age.empty() ? std::format("{} procs", summary.total)
-                        : std::format("{} procs  {}", summary.total, age);
+    // A scan that hit the cap names what it dropped; a complete scan stays
+    // quiet about it.
+    const std::string dropped = summary.dropped > 0
+                                    ? std::format(" (+{} dropped)", summary.dropped)
+                                    : std::string{};
+    badge = age.empty() ? std::format("{} procs{}", summary.total, dropped)
+                        : std::format("{} procs{}  {}", summary.total, dropped, age);
   }
   panel_title(frame, box, "PROCESSES", badge, ascii, state.focus == 4);
   if (box.h < 3) return;
@@ -1319,6 +1464,17 @@ CpuLayout choose_cpu_layout(int inner_width, int max_rows, const CpuSample& cpu)
   return layout;
 }
 
+bool gpu_speaks(const Snapshot& snapshot) {
+  return snapshot.gpus.available() && !snapshot.gpus->empty();
+}
+
+bool environment_speaks(const Snapshot& snapshot) {
+  if (!snapshot.environment.available()) return false;
+  const auto& e = *snapshot.environment;
+  return e.container || e.wsl || e.virtual_machine || e.cgroup_memory_limit.has_value() ||
+         e.cgroup_cpu_limit.has_value();
+}
+
 LayoutPlan plan_layout(int width, int height, const Snapshot& snapshot) {
   LayoutPlan plan;
   if (width < kMinDashboardWidth || height < kMinDashboardHeight) return plan;
@@ -1370,6 +1526,14 @@ LayoutPlan plan_layout(int width, int height, const Snapshot& snapshot) {
             : 0;
     const int sensors_max = sensors_available ? 2 + std::min(12, sensor_rows) : 0;
     int sensors_height = sensors_available ? 2 + std::min(4, sensor_rows) : 0;
+    // Context cards: reserved only when their source has something to say, and
+    // the first things given up when the column runs out of height.
+    bool show_gpu = gpu_speaks(snapshot);
+    bool show_environment = environment_speaks(snapshot);
+    const int adapters = show_gpu ? static_cast<int>(snapshot.gpus->size()) : 0;
+    int gpu_height = show_gpu ? 2 + std::min(4, adapters) : 0;
+    const int gpu_max = show_gpu ? 2 + std::min(8, adapters) : 0;
+    const int environment_height = show_environment ? 3 : 0;  // title + one line, boxed
     enum class PanelMode { Full, Compact, Hidden };
     PanelMode disk_mode = PanelMode::Full;
     PanelMode net_mode = PanelMode::Full;
@@ -1380,7 +1544,8 @@ LayoutPlan plan_layout(int width, int height, const Snapshot& snapshot) {
     };
     const auto left_total = [&]() {
       return cpu_height + mem_height + height_of(disk_mode, disk_full) +
-             height_of(net_mode, net_full) + (show_sensors ? sensors_height : 0);
+             height_of(net_mode, net_full) + (show_sensors ? sensors_height : 0) +
+             (show_gpu ? gpu_height : 0) + (show_environment ? environment_height : 0);
     };
     {
       int slack = left.h - left_total();
@@ -1394,6 +1559,11 @@ LayoutPlan plan_layout(int width, int height, const Snapshot& snapshot) {
         const int mem_grow = std::min(slack, std::max(0, kMemMax - mem_height));
         mem_height += mem_grow;
         slack -= mem_grow;
+        // The GPU card is the next filler: one more adapter per row, capped at
+        // eight so a GPU farm cannot balloon it.
+        const int gpu_grow = std::min(slack, std::max(0, gpu_max - gpu_height));
+        gpu_height += gpu_grow;
+        slack -= gpu_grow;
         // The sensor card is the natural filler: it turns every remaining row
         // into another reading instead of blank canvas.
         const int sensors_grow = std::min(slack, std::max(0, sensors_max - sensors_height));
@@ -1402,8 +1572,17 @@ LayoutPlan plan_layout(int width, int height, const Snapshot& snapshot) {
     }
 
     // The process column always keeps the rest of the screen, so the left
-    // column gives things up on its own: sensors, spare CPU rows, the swap
-    // row, then disk and network collapse to summaries and disappear.
+    // column gives things up on its own: the context cards first, then
+    // sensors, spare CPU rows, the swap row, then disk and network collapse
+    // to summaries and disappear.
+    if (left_total() > left.h && show_environment) {
+      show_environment = false;
+      plan.hidden.push_back("environment");
+    }
+    if (left_total() > left.h && show_gpu) {
+      show_gpu = false;
+      plan.hidden.push_back("gpu");
+    }
     if (left_total() > left.h && show_sensors) {
       show_sensors = false;
       plan.hidden.push_back("sensors");
@@ -1444,6 +1623,20 @@ LayoutPlan plan_layout(int width, int height, const Snapshot& snapshot) {
     if (const int leftover = left.h - left_total(); leftover > 0) {
       if (show_sensors) {
         sensors_height += leftover;
+      } else if (show_gpu) {
+        // The GPU card absorbs what it can; the rest flows on so the column
+        // still tiles exactly.
+        const int grow = std::min(leftover, std::max(0, gpu_max - gpu_height));
+        gpu_height += grow;
+        if (const int rest = leftover - grow; rest > 0) {
+          if (net_mode == PanelMode::Full) {
+            net_full += rest;
+          } else if (disk_mode == PanelMode::Full) {
+            disk_full += rest;
+          } else {
+            mem_height += rest;
+          }
+        }
       } else if (net_mode == PanelMode::Full) {
         net_full += leftover;
       } else if (disk_mode == PanelMode::Full) {
@@ -1458,6 +1651,8 @@ LayoutPlan plan_layout(int width, int height, const Snapshot& snapshot) {
     if (disk_mode != PanelMode::Hidden) specs.push_back({height_of(disk_mode, disk_full), 0});
     if (net_mode != PanelMode::Hidden) specs.push_back({height_of(net_mode, net_full), 0});
     if (show_sensors) specs.push_back({sensors_height, 0});
+    if (show_gpu) specs.push_back({gpu_height, 0});
+    if (show_environment) specs.push_back({environment_height, 0});
     specs.push_back({-1, 0});  // anything the sacrifice rounds down to zero
     const auto left_boxes = split_rows(left, specs);
     std::size_t i = 0;
@@ -1467,6 +1662,8 @@ LayoutPlan plan_layout(int width, int height, const Snapshot& snapshot) {
     if (disk_mode != PanelMode::Hidden) plan.regions.push_back({PanelId::Disk, 2, left_boxes[i++]});
     if (net_mode != PanelMode::Hidden) plan.regions.push_back({PanelId::Network, 3, left_boxes[i++]});
     if (show_sensors) plan.regions.push_back({PanelId::Sensors, -1, left_boxes[i++]});
+    if (show_gpu) plan.regions.push_back({PanelId::Gpu, -1, left_boxes[i++]});
+    if (show_environment) plan.regions.push_back({PanelId::Environment, -1, left_boxes[i++]});
     plan.regions.push_back({PanelId::Processes, 4, right});
     plan.regions.push_back({PanelId::Footer, -1, Box{0, height - 1, width, 1}});
     return plan;
@@ -1491,6 +1688,8 @@ LayoutPlan plan_layout(int width, int height, const Snapshot& snapshot) {
   PanelMode disk_mode = PanelMode::Full;
   PanelMode net_mode = PanelMode::Full;
   bool show_sensors = sensors_available;
+  bool show_gpu = gpu_speaks(snapshot);
+  bool show_environment = environment_speaks(snapshot);
   bool show_processes = true;
 
   constexpr int kProcessMin = 3;     // title + heading + one row
@@ -1499,13 +1698,23 @@ LayoutPlan plan_layout(int width, int height, const Snapshot& snapshot) {
     return mode == PanelMode::Full ? full : (mode == PanelMode::Compact ? 1 : 0);
   };
   const auto total = [&](int cpu_h, int mem_h) {
-    return 1 + cpu_h + mem_h + (show_sensors ? 1 : 0) + height_of(disk_mode, disk_full) +
+    return 1 + cpu_h + mem_h + (show_sensors ? 1 : 0) + (show_gpu ? 1 : 0) +
+           (show_environment ? 1 : 0) + height_of(disk_mode, disk_full) +
            height_of(net_mode, net_full) + 1;
   };
 
-  // Sacrifice in order: the sensor strip, spare CPU rows, the swap row, then
-  // the disk and network panels shrink to a single summary line each, then the
-  // process table gives way. CPU and memory usage are the last things to go.
+  // Sacrifice in order: the context strips, the sensor strip, spare CPU rows,
+  // the swap row, then the disk and network panels shrink to a single summary
+  // line each, then the process table gives way. CPU and memory usage are the
+  // last things to go.
+  if (total(cpu_height, mem_height) + kProcessTarget > height && show_environment) {
+    show_environment = false;
+    plan.hidden.push_back("environment");
+  }
+  if (total(cpu_height, mem_height) + kProcessTarget > height && show_gpu) {
+    show_gpu = false;
+    plan.hidden.push_back("gpu");
+  }
   if (total(cpu_height, mem_height) + kProcessTarget > height && show_sensors) {
     show_sensors = false;
     plan.hidden.push_back("sensors");
@@ -1551,6 +1760,8 @@ LayoutPlan plan_layout(int width, int height, const Snapshot& snapshot) {
 
   std::vector<SplitSpec> specs = {{1, 0}, {cpu_height, 0}, {mem_height, 0}};
   if (show_sensors) specs.push_back({1, 0});
+  if (show_gpu) specs.push_back({1, 0});
+  if (show_environment) specs.push_back({1, 0});
   if (disk_mode != PanelMode::Hidden) specs.push_back({height_of(disk_mode, disk_full), 0});
   if (net_mode != PanelMode::Hidden) specs.push_back({height_of(net_mode, net_full), 0});
   if (show_processes) specs.push_back({process_height, 0});
@@ -1564,6 +1775,8 @@ LayoutPlan plan_layout(int width, int height, const Snapshot& snapshot) {
   plan.regions.push_back({PanelId::Cpu, 0, boxes[index++]});
   plan.regions.push_back({PanelId::Memory, 1, boxes[index++]});
   if (show_sensors) plan.regions.push_back({PanelId::Sensors, -1, boxes[index++]});
+  if (show_gpu) plan.regions.push_back({PanelId::Gpu, -1, boxes[index++]});
+  if (show_environment) plan.regions.push_back({PanelId::Environment, -1, boxes[index++]});
   if (disk_mode != PanelMode::Hidden) plan.regions.push_back({PanelId::Disk, 2, boxes[index++]});
   if (net_mode != PanelMode::Hidden) plan.regions.push_back({PanelId::Network, 3, boxes[index++]});
   if (show_processes) plan.regions.push_back({PanelId::Processes, 4, boxes[index++]});
@@ -1637,6 +1850,10 @@ Frame build_dashboard(int width, int height, const Snapshot& snapshot,
         break;
       case PanelId::Processes: process_panel(frame, region.box, snapshot, state, ascii); break;
       case PanelId::Sensors: sensors_panel(frame, region.box, snapshot, ascii, false); break;
+      case PanelId::Gpu: gpu_panel(frame, region.box, snapshot, ascii, false); break;
+      case PanelId::Environment:
+        environment_panel(frame, region.box, snapshot, ascii, false);
+        break;
       case PanelId::Footer: footer(frame, region.box, state, snapshot, plan, ascii); break;
       default: break;
     }

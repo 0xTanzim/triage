@@ -28,7 +28,7 @@ there. macOS support is explicitly absent rather than unverified code.
 ```sh
 cmake --preset dev        # Debug + tests
 cmake --build --preset dev
-./build/dev/vitals_tests  # 272 tests
+./build/dev/vitals_tests  # 288 tests
 ./build/dev/vitals info
 ```
 
@@ -76,9 +76,20 @@ all. A closed output pipe is treated as success and produces no diagnostic.
 
 The header shows host, OS, load, uptime and the active interval. The process
 panel names the age of its value (`447 procs 5s`) because the full `/proc`
-scan runs on a slower tier than the redraw. Panels that do not fit are
-summarised to one line, then dropped with `[+2 hidden: disk network]` in the
-footer — never silently.
+scan runs on a slower tier than the redraw — and the SENSORS card states its
+own tier age the same way. A scan that hit the process cap says so
+(`447 procs (+12 dropped)`). Panels that do not fit are summarised to one
+line, then dropped with `[+2 hidden: disk network]` in the footer — never
+silently.
+
+Data the sampler already measures gets a surface: a GPU card lists each
+adapter (model when the PCI database knows it, device id otherwise), an
+environment strip names containers, VMs, WSL and cgroup memory/CPU limits —
+bare metal with no limits renders nothing at all. Disk rows carry read/write
+throughput when the rate window exists, network rows surface non-zero error
+counters as text and IPv6 at wide widths, and the battery row shows the time
+remaining when the source reports one. Absent values render nothing, never
+zero.
 
 The CPU panel adapts to the machine instead of assuming eight cores: numeric
 cells carry the real `cpuN` label while every core fits, a one-glyph-per-core
@@ -147,7 +158,7 @@ terminal backend and renderer are in-house).
 
 ## Tests
 
-272 tests, including:
+288 tests, including:
 
 - pure-parser fixtures (real captures plus hostile synthetic cases), including
   `/proc/cpuinfo` two-socket, sparse-core and missing-topology captures
@@ -156,6 +167,11 @@ terminal backend and renderer are in-house).
 - a synthetic many-core matrix (8, 16, 64, 128 and 256 cores at 80×24, 120×40,
   240×60 and 318×80) plus CPU mode, coverage, heat-glyph, cpuset and detail-view
   assertions; no test reads `/proc` to build a scale fixture
+- data-surface tests for the cards the sampler already feeds: GPU adapters
+  (model, device-id fallback, overflow count, hostile strings), environment
+  markers and limits (with byte-identical CPU output when a cgroup limit
+  exists), disk throughput width degradation, network error counters and IPv6,
+  battery time, sensor-tier age and dropped-process badges
 - process-level exit-code and closed-pipe tests against the real binary
 - a strict JSON contract test that parses the whole document (all sections,
   absent sections, hostile strings)

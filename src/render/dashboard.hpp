@@ -88,6 +88,8 @@ enum class PanelId : std::uint8_t {
   Processes,
   Footer,
   Sensors,
+  Gpu,
+  Environment,
 };
 
 // One table for panel identity, focus index and footer name. Adding a panel
@@ -103,6 +105,8 @@ inline constexpr PanelSpec kPanelSpecs[] = {
     {PanelId::Cpu, "cpu", 0},        {PanelId::Memory, "memory", 1},
     {PanelId::Disk, "disk", 2},      {PanelId::Network, "network", 3},
     {PanelId::Processes, "processes", 4},
+    // Presentational cards: no focus slot, no number key, no click behaviour.
+    {PanelId::Gpu, "gpu", -1},       {PanelId::Environment, "environment", -1},
 };
 
 [[nodiscard]] const PanelSpec* panel_for_focus(int focus);
@@ -150,8 +154,15 @@ struct LayoutPlan {
 };
 
 // Panels are dropped in a fixed priority order when the terminal is short:
-// CPU, memory and processes are kept; disk and network go first.
+// environment and gpu give way first, then sensors; CPU, memory and processes
+// are kept; disk and network go next.
 LayoutPlan plan_layout(int width, int height, const Snapshot& snapshot);
+
+// Whether a context card has anything to say. The planner owns presence: a
+// region exists only when its source reports something, so no card is ever
+// drawn from an absent metric. Pure, exported for the layout tests.
+bool gpu_speaks(const Snapshot& snapshot);
+bool environment_speaks(const Snapshot& snapshot);
 
 Frame build_dashboard(int width, int height, const Snapshot& snapshot,
                       const DashboardState& state, GlyphMode glyphs);
