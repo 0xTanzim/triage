@@ -46,21 +46,21 @@ CI-verified-locally (script on this host + containers), not CI-verified-remotely
 | `cmake --preset dev && cmake --build` | clean |
 | `cmake --preset strict` (full warning matrix, `-Werror`) | clean |
 | `cmake --preset fallbacks` (`std::expected` fallback path) | clean |
-| `vitals_tests` (dev / strict / fallbacks) | **305 passed, 0 failed** in each |
+| `vitals_tests` (dev / strict / fallbacks) | **342 passed, 0 failed** in each |
 | `ctest --test-dir build/strict` | 1/1 suite passed |
-| ASan (`detect_leaks=1`) | 305 passed, 0 findings |
-| UBSan (`halt_on_error=1`) | 305 passed, 0 findings |
-| TSan (`halt_on_error=1`) | 305 passed, 0 findings |
-| C++26 opt-in (`-DVITALS_CXX_STANDARD=26`) | build clean, 305 passed |
+| ASan (`detect_leaks=1`) | 342 passed, 0 findings |
+| UBSan (`halt_on_error=1`) | 342 passed, 0 findings |
+| TSan (`halt_on_error=1`) | 342 passed, 0 findings |
+| C++26 opt-in (`-DVITALS_CXX_STANDARD=26`) | build clean, 342 passed |
 | Fuzz parsers + pty input parser, `VT_FUZZ_ITERS=100000` | passed |
 | Guardrails fail on planted violations | `fopen(`, `kill(` and `htons(` each detected, then removed |
-| pty dashboard smoke, 69 checks | all passed on the dev and ASan binaries |
+| pty dashboard smoke, 97 checks | all passed on the dev and ASan binaries |
 | Desktop smoke (real ptyxis window, AT-SPI) | all 3 checks passed |
 | `vitals info`, `--plain`, `--json`, `--only`, `--explain` | run against this host |
 | Exit codes 0 / 1 / 2 / 3 and closed-pipe quiet exit | process-level tests |
 | Release build | 815 KiB, stripped 728 KiB (target < 3 MiB) |
-| Ubuntu 24.04 x86_64 container: strict build + tests | **305 passed** |
-| Alpine 3.22 x86_64 (musl) static: build + tests | **305 passed**, `file` statically linked, `ldd` not a dynamic executable, `info --json` valid on the host |
+| Ubuntu 24.04 x86_64 container: strict build + tests | **342 passed** |
+| Alpine 3.22 x86_64 (musl) static: build + tests | **342 passed**, `file` statically linked, `ldd` not a dynamic executable, `info --json` valid on the host |
 | Idle cost, 90 s run, pty 120×40 | **0.49 %** of one core, 6.0 MiB peak RSS |
 | Idle cost, 90 s in a real ptyxis window | 0.63 % of one core, 6.7 MiB RSS |
 
@@ -104,6 +104,11 @@ This is a local verification method, not a supported installation.
    memory. `help_text()` now builds its immutable text once in a function-local
    static and returns a view, and a `static_assert` in
    `tests/test_dashboard.cpp` keeps the owning return type from coming back.
+4. **ASan: stack-use-after-scope in the `--only` CLI test** (ui-shell-and-config
+   first run). The test bound a `const std::string&` to the `message` member of
+   the temporary `Parsed` that `parse_args` returns, so the next line read
+   freed stack. The product code was clean; the test now binds the `Parsed` to
+   a named local first — the same discipline the harness comment requires.
 
 ## Many-core CPU view — measured matrix
 

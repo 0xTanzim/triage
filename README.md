@@ -32,7 +32,7 @@ python3 tests/monitor_smoke.py build/dev/vitals   # pty: real escape stream
 # or any piece directly:
 cmake --preset dev        # Debug + tests
 cmake --build --preset dev
-./build/dev/vitals_tests  # 305 tests
+./build/dev/vitals_tests  # 342 tests
 ./build/dev/vitals info
 ```
 
@@ -64,6 +64,10 @@ vitals info --explain              # why a value is unavailable, and which sourc
 vitals monitor                     # live dashboard
 vitals monitor --interval 500ms    # 250 ms .. 10 s
 vitals monitor --theme high-contrast
+vitals monitor --only cpu,network  # show only these panels (info identifiers)
+vitals monitor --preset net        # a [preset net] block from the config file
+vitals monitor --batch --count 60  # no terminal: one plain sample per interval
+vitals monitor --batch --json      # one JSON document per line, for pipelines
 ```
 
 Exit codes: `0` success, `1` internal failure, `2` usage error, `3` no data at
@@ -78,6 +82,7 @@ all. A closed output pipe is treated as success and produces no diagnostic.
 | `/` | filter processes by name, user or PID |
 | `s` | next sort column (CPU %, memory, PID, user, command, state, threads) |
 | `r` | reverse the sort direction |
+| `z` | zoom the focused panel across the interior (`z` or Esc restores; `1`–`5` move the zoom) |
 | `j` / `k`, `d` / `u`, `g` / `G` | scroll one row, one page, or to the ends of the active list |
 | `Enter` | inspect every core when the CPU panel is focused; closes the core detail |
 | `1`–`5` | focus a panel |
@@ -95,10 +100,39 @@ silently.
 On terminals wider than 110 columns the gauge column grows with the window
 (up to 100 cells) instead of staying at its minimum, every card keeps only
 the rows its data needs, and surplus height is left blank rather than drawn
-as a stretched empty box. Filter mode shows a prompt in the footer
+as a stretched empty box. `z` zooms the focused panel across the whole
+interior — filter, sort, scrolling and pause keep working on it, the footer
+names the restore key, and nothing is reported as "hidden" while zoomed
+because nothing was dropped for height. `--only` (or the config `only` key)
+limits the dashboard to named panels using the same identifiers as
+`info --only`, minus `system`, which is the always-present header. Filter
+mode shows a prompt in the footer
 (`filter: text_ · Enter apply · Esc cancel`) so the mode and its exit are
 always visible, and an accepted filter is named on the process panel until
 it is cleared.
+
+### Configuration file
+
+`monitor` reads `~/.config/vitals/config` (`$XDG_CONFIG_HOME` first, or a
+path given with `--config`) with four keys — `theme`, `interval`, `mouse`
+(`on`/`off`) and `only` — plus named preset blocks:
+
+```ini
+theme = light
+interval = 500ms
+only = cpu, network
+
+[preset net]
+only = network, processes
+theme = default
+```
+
+Precedence is fixed: built-in defaults, then the config file's base keys,
+then the selected preset (`vitals monitor --preset net`), then command-line
+flags — each later source overrides only the options it sets. An invalid
+file is a usage error naming the file and line; a missing default file is
+silently defaults. `info` never reads a config file, and vitals never writes
+one — persistence is a text editor.
 
 Data the sampler already measures gets a surface: a GPU card lists each
 adapter (model when the PCI database knows it, device id otherwise), an
@@ -176,7 +210,7 @@ terminal backend and renderer are in-house).
 
 ## Tests
 
-305 tests, including:
+342 tests, including:
 
 - pure-parser fixtures (real captures plus hostile synthetic cases), including
   `/proc/cpuinfo` two-socket, sparse-core and missing-topology captures
@@ -190,6 +224,10 @@ terminal backend and renderer are in-house).
   markers and limits (with byte-identical CPU output when a cgroup limit
   exists), disk throughput width degradation, network error counters and IPv6,
   battery time, sensor-tier age and dropped-process badges
+- shell tests: the config grammar and resolver (line-numbered errors, preset
+  lookup, the full precedence chain against temp files), batch output proven
+  byte-identical to `info --plain`, and plan tiling under zoom and panel
+  selection
 - process-level exit-code and closed-pipe tests against the real binary
 - a strict JSON contract test that parses the whole document (all sections,
   absent sections, hostile strings)

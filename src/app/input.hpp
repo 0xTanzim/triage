@@ -23,6 +23,9 @@ struct UiState {
   int detail_scroll{0};  // core detail overlay, independent of the process list
   bool mouse{false};
   int theme_index{0};  // cycles through theme_at_index(); `t` advances it
+  bool zoomed{false};  // the focused panel spans the interior; deliberately
+                       // not a Mode: filter, sort, scrolling and pause keep
+                       // working on the zoomed panel
   std::vector<PanelRegion> regions;
 };
 

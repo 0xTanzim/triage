@@ -322,3 +322,71 @@ VT_TEST(help_lists_the_detail_bindings) {
   VT_CHECK(text.find("close the core detail") != std::string::npos);
   VT_CHECK(text.find("scroll the core list down") != std::string::npos);
 }
+
+// --- panel zoom (ui-shell-and-config) ---------------------------------------
+
+VT_TEST(z_toggles_zoom_on_the_focused_panel) {
+  UiState ui;
+  std::string buffer = "z";
+  (void)process_input(ui, buffer);
+  VT_CHECK(ui.zoomed);
+  buffer = "z";
+  (void)process_input(ui, buffer);
+  VT_CHECK(!ui.zoomed);
+}
+
+VT_TEST(escape_unzooms_in_normal_mode) {
+  UiState ui;
+  ui.zoomed = true;
+  std::string buffer = "\x1b";
+  const auto result = process_pending_escape(ui, buffer);
+  VT_CHECK(result.redraw);
+  VT_CHECK(!ui.zoomed);
+}
+
+VT_TEST(escape_closes_an_overlay_before_unzooming) {
+  // Zoom persists beneath an overlay: Esc closes the help first, a second Esc
+  // restores the panels.
+  UiState ui;
+  ui.zoomed = true;
+  ui.mode = Mode::Help;
+  std::string buffer = "\x1b";
+  (void)process_pending_escape(ui, buffer);
+  VT_CHECK(ui.mode == Mode::Normal);
+  VT_CHECK(ui.zoomed);
+  buffer = "\x1b";
+  (void)process_pending_escape(ui, buffer);
+  VT_CHECK(!ui.zoomed);
+}
+
+VT_TEST(number_keys_move_the_zoom_while_zoomed) {
+  UiState ui;
+  ui.zoomed = true;
+  ui.focus = 3;  // network
+  std::string buffer = "1";
+  (void)process_input(ui, buffer);
+  VT_CHECK(ui.zoomed);  // the zoom follows the focus instead of ending
+  VT_CHECK_EQ(ui.focus, 0);
+}
+
+VT_TEST(filter_and_sort_keep_working_while_zoomed) {
+  UiState ui;
+  ui.zoomed = true;
+  std::string buffer = "/proc";
+  (void)process_input(ui, buffer);
+  VT_CHECK(ui.zoomed);
+  VT_CHECK(ui.mode == Mode::Filter);
+  VT_CHECK_EQ(ui.filter, std::string{"proc"});
+  buffer = "\r";  // accept the filter
+  (void)process_input(ui, buffer);
+  VT_CHECK(ui.zoomed);
+  VT_CHECK(ui.mode == Mode::Normal);
+  buffer = "s";  // sort by the next column
+  (void)process_input(ui, buffer);
+  VT_CHECK(ui.zoomed);
+  VT_CHECK(ui.sort_column != SortColumn::Cpu);
+}
+
+VT_TEST(help_lists_the_zoom_key) {
+  VT_CHECK(help_text().find("zoom") != std::string_view::npos);
+}

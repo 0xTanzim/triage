@@ -75,6 +75,7 @@ DashboardState to_dashboard_state(const UiState& ui, const std::string& stale,
   state.paused = ui.paused;
   state.paused_at = paused_at;
   state.theme_name = theme_at_index(ui.theme_index).name;
+  state.zoomed = ui.zoomed;
   state.stale = stale;
   state.interval = interval;
   state.cpu_history = history;
@@ -109,7 +110,7 @@ int run_monitor(const MonitorOptions& options) {
   // silently unavailable. The guard is created without mouse reporting; the
   // call below enables it only if the terminal actually answers.
   TerminalGuard guard(STDIN_FILENO, STDOUT_FILENO, caps, false);
-  const bool mouse = !options.no_mouse && guard.active() &&
+  const bool mouse = options.mouse && guard.active() &&
                      probe_mouse(STDIN_FILENO, STDOUT_FILENO);
   if (mouse) guard.enable_mouse();
   caps.mouse = mouse;
@@ -122,25 +123,20 @@ int run_monitor(const MonitorOptions& options) {
   }
 #endif
 
-  const auto interval = std::chrono::milliseconds{options.interval_ms};
-  SamplerOptions sampler_options;
-  sampler_options.interval = interval;
-  sampler_options.deadline =
-      std::chrono::milliseconds{std::min<std::int64_t>(options.interval_ms * 3, 2000)};
-  // The expensive sources (a /proc scan, the hwmon walk) are refreshed on their
-  // own cadence; the panels say how old their value is instead of pretending.
-  sampler_options.collect.process_period =
-      std::clamp(interval * 5, std::chrono::milliseconds{2000}, std::chrono::milliseconds{15000});
-  sampler_options.collect.sensor_period =
-      std::clamp(interval * 10, std::chrono::milliseconds{10000}, std::chrono::milliseconds{60000});
-  // Sensors feed the dashboard's one-row strip; the walk runs on its own
-  // period, so the cost stays off the fast tick.
-  sampler_options.collect.include_sensors = true;
-  Sampler sampler(sampler_options);
+  Sampler sampler{make_sampler_options(options.interval_ms)};
   sampler.start();
 
   const std::string interval_text = format_interval(options.interval_ms);
   const std::string_view help_lines = help_text();
+  // The panel selection is stable for the whole run; the zoom target changes
+  // with the focus and is layered on per redraw.
+  PanelSelection selection;
+  if (!options.only.empty()) {
+    selection.limited = true;
+    for (const auto& name : options.only) {
+      if (const auto id = panel_for_section(name)) selection.panels.push_back(*id);
+    }
+  }
   const GlyphMode glyphs = caps.ascii() ? GlyphMode::Ascii : GlyphMode::Unicode;
   UiState ui;
   ui.mouse = mouse;
@@ -281,7 +277,11 @@ int run_monitor(const MonitorOptions& options) {
       // allocated a full blank frame first and immediately overwrote it.
       Frame frame = [&]() -> Frame {
         if (shown) {
-          LayoutPlan plan = plan_layout(caps.width, caps.height, *shown);
+          PanelSelection zoomed = selection;
+          if (ui.zoomed) {
+            if (const PanelSpec* spec = panel_for_focus(ui.focus)) zoomed.zoom = spec->id;
+          }
+          LayoutPlan plan = plan_layout(caps.width, caps.height, *shown, zoomed);
           Frame built = build_dashboard(
               caps.width, caps.height, *shown,
               to_dashboard_state(ui, stale_age, paused_at, interval_text, help_lines,

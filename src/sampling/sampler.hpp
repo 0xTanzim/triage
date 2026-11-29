@@ -21,6 +21,13 @@ struct SamplerOptions {
   CollectOptions collect{};
 };
 
+// The monitor's sampler cadence for a given interval in milliseconds: the
+// expensive sources (the /proc scan, the hwmon walk) refresh on their own
+// longer period, so the panels say how old their value is instead of
+// pretending. Shared by the dashboard loop and batch mode so both faces of
+// the live monitor sample alike.
+SamplerOptions make_sampler_options(std::int64_t interval_ms);
+
 class Sampler {
  public:
   explicit Sampler(SamplerOptions options, CollectFn fn = {});

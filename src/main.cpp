@@ -2,6 +2,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <csignal>
 #include <cstdio>
 #include <format>
 #include <string>
@@ -9,6 +10,8 @@
 #include <vector>
 
 #include "app/monitor.hpp"
+#include "cli/batch.hpp"
+#include "cli/config.hpp"
 #include "cli/info.hpp"
 #include "cli/json.hpp"
 #include "cli/options.hpp"
@@ -62,6 +65,11 @@ int dispatch(int argc, char** argv, bool tty);
 }  // namespace
 
 int main(int argc, char** argv) {
+  // A closed downstream pipe is normal termination, not a crash: every
+  // writer checks write_all and stops quietly (the closed-output-stream
+  // contract). Without this the default SIGPIPE action would kill the
+  // process mid-write instead.
+  ::signal(SIGPIPE, SIG_IGN);
   const bool tty = ::isatty(STDOUT_FILENO) != 0;
   try {
     return dispatch(argc, argv, tty);
@@ -89,12 +97,13 @@ int dispatch(int argc, char** argv, bool tty) {
     return 0;
   }
   if (const auto* monitor = std::get_if<vt::MonitorCmd>(&parsed.command)) {
-    vt::MonitorOptions options;
-    options.interval_ms = monitor->interval_ms;
-    options.theme = monitor->theme;
-    options.no_mouse = monitor->no_mouse;
-    options.no_color = monitor->no_color;
-    return vt::run_monitor(options);
+    const vt::ResolvedMonitor resolved = vt::resolve_monitor(*monitor);
+    if (!resolved.error.empty()) {
+      std::fprintf(stderr, "vitals: %s\n\n%s", resolved.error.c_str(), vt::usage_text().c_str());
+      return 2;
+    }
+    if (resolved.options.batch) return vt::run_batch(resolved.options);
+    return vt::run_monitor(resolved.options);
   }
 
   const auto* info = std::get_if<vt::InfoCmd>(&parsed.command);

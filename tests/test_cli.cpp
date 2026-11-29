@@ -66,15 +66,60 @@ VT_TEST(interval_bounds) {
   VT_CHECK(std::holds_alternative<ParseError>(parse({"vitals", "monitor", "--interval", "20s"}).command));
   VT_CHECK(std::holds_alternative<ParseError>(parse({"vitals", "monitor", "--interval", "abc"}).command));
   const auto ok = parse({"vitals", "monitor", "--interval", "500ms"});
-  VT_CHECK_EQ(std::get<MonitorCmd>(ok.command).interval_ms, std::int64_t{500});
+  VT_CHECK_EQ(std::get<MonitorCmd>(ok.command).interval_ms.value(), std::int64_t{500});
   const auto seconds = parse({"vitals", "monitor", "--interval", "2s"});
-  VT_CHECK_EQ(std::get<MonitorCmd>(seconds.command).interval_ms, std::int64_t{2000});
+  VT_CHECK_EQ(std::get<MonitorCmd>(seconds.command).interval_ms.value(), std::int64_t{2000});
 }
 
 VT_TEST(theme_validation) {
   VT_CHECK(std::holds_alternative<ParseError>(parse({"vitals", "monitor", "--theme", "neon"}).command));
   const auto ok = parse({"vitals", "monitor", "--theme", "high-contrast"});
-  VT_CHECK_EQ(std::get<MonitorCmd>(ok.command).theme, std::string{"high-contrast"});
+  VT_CHECK_EQ(std::get<MonitorCmd>(ok.command).theme.value(), std::string{"high-contrast"});
+}
+
+// --- the new monitor flags -------------------------------------------------
+
+VT_TEST(monitor_only_rejects_system_and_unknown_names) {
+  // Named locals: binding a reference to a member of the temporary Parsed
+  // would read freed stack (ASan caught exactly that here).
+  const auto system = parse({"vitals", "monitor", "--only", "system"});
+  VT_CHECK(std::holds_alternative<ParseError>(system.command));
+  const auto& system_error = std::get<ParseError>(system.command).message;
+  VT_CHECK(system_error.find("header is always shown") != std::string::npos);
+  const auto unknown = parse({"vitals", "monitor", "--only", "nope"});
+  const auto& unknown_error = std::get<ParseError>(unknown.command).message;
+  VT_CHECK(unknown_error.find("valid panels") != std::string::npos);
+  VT_CHECK(unknown_error.find("cpu") != std::string::npos);
+  const auto ok = parse({"vitals", "monitor", "--only", "cpu,network,cpu"});
+  const auto& cmd = std::get<MonitorCmd>(ok.command);
+  VT_CHECK_EQ(cmd.only->size(), std::size_t{2});
+  VT_CHECK_EQ((*cmd.only)[0], std::string{"cpu"});
+  VT_CHECK_EQ((*cmd.only)[1], std::string{"network"});
+}
+
+VT_TEST(count_and_json_require_batch) {
+  VT_CHECK(std::holds_alternative<ParseError>(parse({"vitals", "monitor", "--count", "3"}).command));
+  VT_CHECK(std::holds_alternative<ParseError>(parse({"vitals", "monitor", "--json"}).command));
+  const auto ok = parse({"vitals", "monitor", "--batch", "--json", "--count", "5"});
+  const auto& cmd = std::get<MonitorCmd>(ok.command);
+  VT_CHECK(cmd.batch);
+  VT_CHECK(cmd.json);
+  VT_CHECK_EQ(cmd.count.value(), std::int64_t{5});
+}
+
+VT_TEST(count_rejects_non_positive_values) {
+  VT_CHECK(std::holds_alternative<ParseError>(parse({"vitals", "monitor", "--batch", "--count", "0"}).command));
+  VT_CHECK(std::holds_alternative<ParseError>(parse({"vitals", "monitor", "--batch", "--count", "-4"}).command));
+  VT_CHECK(std::holds_alternative<ParseError>(parse({"vitals", "monitor", "--batch", "--count", "x"}).command));
+}
+
+VT_TEST(preset_and_config_take_values) {
+  VT_CHECK(std::holds_alternative<ParseError>(parse({"vitals", "monitor", "--preset"}).command));
+  VT_CHECK(std::holds_alternative<ParseError>(parse({"vitals", "monitor", "--config"}).command));
+  const auto ok = parse({"vitals", "monitor", "--preset", "net", "--config", "/tmp/vitals.conf"});
+  const auto& cmd = std::get<MonitorCmd>(ok.command);
+  VT_CHECK_EQ(cmd.preset.value(), std::string{"net"});
+  VT_CHECK_EQ(cmd.config.value(), std::string{"/tmp/vitals.conf"});
 }
 
 VT_TEST(help_and_version_shortcut) {

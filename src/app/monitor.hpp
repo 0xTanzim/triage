@@ -1,16 +1,11 @@
 #pragma once
-#include <cstdint>
-#include <string>
+#include "domain/monitor_options.hpp"
 
 namespace vt {
 
-struct MonitorOptions {
-  std::int64_t interval_ms{1000};
-  std::string theme{"default"};
-  bool no_mouse{false};
-  bool no_color{false};
-};
-
+// Runs the live dashboard. The options are fully resolved — config file,
+// preset and command-line flags merged by cli/config.hpp — so this function
+// never reads a file or the environment.
 int run_monitor(const MonitorOptions& options);
 
 }  // namespace vt

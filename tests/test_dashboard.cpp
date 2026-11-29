@@ -1971,3 +1971,152 @@ VT_TEST(frame_invariants_hold_at_wide_and_ultrawide_sizes) {
     check_frame_invariants(frame, plan, size.first, size.second);
   }
 }
+
+// --- panel selection and zoom (ui-shell-and-config) -------------------------
+
+namespace {
+
+int covered_area(const LayoutPlan& plan) {
+  int area = 0;
+  for (const auto& region : plan.regions) area += region.box.w * region.box.h;
+  return area;
+}
+
+bool has_panel(const LayoutPlan& plan, PanelId id) {
+  for (const auto& region : plan.regions) {
+    if (region.panel == id) return true;
+  }
+  return false;
+}
+
+const Box& box_of(const LayoutPlan& plan, PanelId id) {
+  for (const auto& region : plan.regions) {
+    if (region.panel == id) return region.box;
+  }
+  throw vt::test::Failure(std::format("no region for panel {}", static_cast<int>(id)));
+}
+
+}  // namespace
+
+VT_TEST(panel_for_section_maps_the_info_vocabulary) {
+  const auto cpu = panel_for_section("cpu");
+  VT_CHECK(cpu.has_value());
+  VT_CHECK(*cpu == PanelId::Cpu);
+  const auto environment = panel_for_section("environment");
+  VT_CHECK(environment.has_value());
+  VT_CHECK(*environment == PanelId::Environment);
+  VT_CHECK(!panel_for_section("system").has_value());  // the header is not a panel
+  VT_CHECK(!panel_for_section("nope").has_value());
+}
+
+VT_TEST(validate_panel_selection_names_system_and_unknown) {
+  const auto system_error = validate_panel_selection({"cpu", "system"});
+  VT_CHECK(system_error.has_value());
+  VT_CHECK(system_error->find("header is always shown") != std::string::npos);
+  const auto unknown = validate_panel_selection({"nope"});
+  VT_CHECK(unknown.has_value());
+  VT_CHECK(unknown->find("valid panels") != std::string::npos);
+  VT_CHECK(unknown->find("memory") != std::string::npos);
+  VT_CHECK(!validate_panel_selection({"cpu", "network"}).has_value());
+}
+
+VT_TEST(panel_selection_limits_the_plan_and_still_tiles) {
+  const Snapshot snapshot = fake_snapshot();
+  PanelSelection selection;
+  selection.limited = true;
+  selection.panels = {PanelId::Cpu, PanelId::Network};
+  const auto plan = plan_layout(120, 40, snapshot, selection);
+  VT_CHECK_EQ(covered_area(plan), 120 * 40);
+  VT_CHECK(has_panel(plan, PanelId::Cpu));
+  VT_CHECK(has_panel(plan, PanelId::Network));
+  VT_CHECK(!has_panel(plan, PanelId::Memory));
+  VT_CHECK(!has_panel(plan, PanelId::Disk));
+  VT_CHECK(!has_panel(plan, PanelId::Processes));
+  // Excluded panels were chosen away, not dropped for height: no hidden note.
+  VT_CHECK(plan.hidden.empty());
+}
+
+VT_TEST(panel_selection_absent_card_vanishes_leaving_canvas) {
+  // fake_snapshot exposes no sensors: selecting sensors alone shows no card,
+  // no placeholder, and the interior is deliberate canvas.
+  const Snapshot snapshot = fake_snapshot();
+  PanelSelection selection;
+  selection.limited = true;
+  selection.panels = {PanelId::Sensors};
+  const auto plan = plan_layout(80, 24, snapshot, selection);
+  VT_CHECK_EQ(covered_area(plan), 80 * 24);
+  VT_CHECK(!has_panel(plan, PanelId::Sensors));
+  VT_CHECK(!has_panel(plan, PanelId::Cpu));
+  VT_CHECK(has_panel(plan, PanelId::Canvas));
+  VT_CHECK(plan.hidden.empty());
+  const auto text = render(
+      build_dashboard(80, 24, snapshot, DashboardState{}, plain_caps(), plan));
+  VT_CHECK(text.find("SENSORS") == std::string::npos);
+  VT_CHECK(text.find("Package") == std::string::npos);
+}
+
+VT_TEST(panel_selection_sacrifice_names_only_selected_panels) {
+  // At the minimum size the unzoomed default plan drops processes; with a
+  // selection of the same three panels the drop is named exactly the same,
+  // while disk and network (excluded, not dropped) are never named.
+  const Snapshot snapshot = fake_snapshot();
+  PanelSelection selection;
+  selection.limited = true;
+  selection.panels = {PanelId::Cpu, PanelId::Memory, PanelId::Processes};
+  const auto plan = plan_layout(60, 10, snapshot, selection);
+  VT_CHECK_EQ(covered_area(plan), 60 * 10);
+  VT_CHECK(!plan.hidden.empty());
+  bool named_processes = false;
+  for (const auto& name : plan.hidden) {
+    named_processes = named_processes || name == "processes";
+    VT_CHECK(name != "disk");
+    VT_CHECK(name != "network");
+  }
+  VT_CHECK(named_processes);
+}
+
+VT_TEST(zoom_plan_spans_the_interior_and_tiles) {
+  const Snapshot snapshot = fake_snapshot();
+  PanelSelection selection;
+  selection.zoom = PanelId::Processes;
+  const auto plan = plan_layout(120, 40, snapshot, selection);
+  VT_CHECK_EQ(plan.regions.size(), std::size_t{3});
+  VT_CHECK_EQ(covered_area(plan), 120 * 40);
+  const Box& box = box_of(plan, PanelId::Processes);
+  VT_CHECK_EQ(box.x, 0);
+  VT_CHECK_EQ(box.y, 1);
+  VT_CHECK_EQ(box.w, 120);
+  VT_CHECK_EQ(box.h, 38);
+  VT_CHECK(plan.hidden.empty());
+  // Header and footer keep their bands.
+  VT_CHECK_EQ(box_of(plan, PanelId::Header).h, 1);
+  VT_CHECK_EQ(box_of(plan, PanelId::Footer).h, 1);
+}
+
+VT_TEST(zoom_recomputes_the_cpu_layout_for_the_tall_interior) {
+  const Snapshot snapshot = fake_machine(FakeMachine{.cores = 8});
+  PanelSelection selection;
+  selection.zoom = PanelId::Cpu;
+  const auto plan = plan_layout(80, 40, snapshot, selection);
+  VT_CHECK(plan.cpu.valid);
+  VT_CHECK_EQ(plan.cpu.hidden, 0);  // every core individually visible
+}
+
+VT_TEST(zoom_footer_names_the_restore_key_and_never_hidden_panels) {
+  const Snapshot snapshot = fake_snapshot();
+  DashboardState state;
+  state.zoomed = true;
+  PanelSelection selection;
+  selection.zoom = PanelId::Memory;
+  const auto plan = plan_layout(60, 10, snapshot, selection);
+  const auto text =
+      render(build_dashboard(60, 10, snapshot, state, plain_caps(), plan));
+  VT_CHECK(text.find("z restore all panels") != std::string::npos);
+  VT_CHECK(text.find("hidden") == std::string::npos);
+
+  // The same size unzoomed does name what it dropped: the suppression is the
+  // zoom's, not the size's.
+  const auto unzoomed_text =
+      render(build_dashboard(60, 10, snapshot, DashboardState{}, plain_caps()));
+  VT_CHECK(unzoomed_text.find("hidden") != std::string::npos);
+}

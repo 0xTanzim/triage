@@ -7,6 +7,7 @@ fragments. Run: python3 tests/monitor_smoke.py <path-to-vitals>
 Exit status 0 means every assertion held.
 """
 import fcntl
+import json
 import os
 import pty
 import re
@@ -16,6 +17,7 @@ import struct
 import subprocess
 import sys
 import termios
+import tempfile
 import time
 import unicodedata
 
@@ -425,6 +427,34 @@ def main():
     session.send("t")
     session.read_for(0.3)
 
+    # Panel zoom: z spans the focused panel across the interior, the footer
+    # names the restore gesture, the number keys move the zoom, and Esc
+    # restores every panel. Zoom is not a mode, so theme/sort keys still work.
+    session.send("z")
+    session.read_for(0.6)
+    text = session.text()
+    check("zoom spans the focused panel alone",
+          "CPU" in text and "MEMORY" not in text and "PROCESSES" not in text)
+    check("zoomed footer names the restore key", "z restore all panels" in text)
+    check("zoomed footer names no hidden panels", "hidden" not in text)
+    session.send("2")
+    session.read_for(0.6)
+    text = session.text()
+    check("number key moves the zoom", "MEMORY" in text and "CPU" not in text)
+    check("zoom survives a focus move", "z restore all panels" in text)
+    session.send("t")
+    session.read_for(0.5)
+    check("theme still works while zoomed", "[light]" in session.text())
+    session.send("t")
+    session.read_for(0.5)
+    session.send("\x1b")
+    session.read_for(0.6)
+    text = session.text()
+    check("esc restores every panel",
+          "MEMORY" in text and "PROCESSES" in text and "z restore" not in text)
+    session.send("t")  # the theme cycled into high contrast while zoomed
+    session.read_for(0.3)
+
     session.send("5")
     session.read_for(0.5)
     check("number key focuses the process panel", "focus:processes" in session.text())
@@ -526,6 +556,87 @@ def main():
         check(f"{name} exits", status is not None, f"got {status}")
         check(f"{name} restores the cursor", b"\x1b[?25h" in tail)
         check(f"{name} leaves the alternate screen", b"\x1b[?1049l" in tail)
+
+    # Panel selection: --only narrows the dashboard to the named panels using
+    # the info vocabulary; the header and footer stay.
+    narrowed = Session(["monitor", "--only", "cpu,network", "--interval", "250ms",
+                        "--no-mouse"])
+    narrowed.read_for(1.5)
+    text = narrowed.text()
+    check("--only keeps the selected panels", "CPU" in text and "NETWORK" in text)
+    check("--only drops the unselected panels",
+          "MEMORY" not in text and " DISK " not in text and "PROCESSES" not in text)
+    check("--only keeps the header and footer", "load " in text and "focus:" in text)
+    check("--only names no hidden panels", "hidden" not in text)
+    narrowed.send("q")
+    check("--only session exits cleanly", narrowed.wait() == 0)
+
+    # A config file drives theme and interval; a flag would win over it, but
+    # this run passes none, so what the file says is what the header shows.
+    with tempfile.NamedTemporaryFile("w", suffix=".conf", delete=False) as conf:
+        conf.write("theme = light\ninterval = 1s\n")
+        conf_path = conf.name
+    try:
+        configured = Session(["monitor", "--config", conf_path, "--no-mouse"])
+        configured.read_for(1.5)
+        text = configured.text()
+        check("config theme applies", "[light]" in text)
+        check("config interval applies", "1s" in text)
+        check("config run paints no canvas", not configured.screen.invisible_cells())
+        configured.send("q")
+        check("config session exits cleanly", configured.wait() == 0)
+    finally:
+        os.unlink(conf_path)
+
+    # A broken config must be a loud usage error naming the file and line,
+    # never a silently-defaulted run.
+    with tempfile.NamedTemporaryFile("w", suffix=".conf", delete=False) as bad_conf:
+        bad_conf.write("theme = light\ninterval = 5x\n")
+        bad_path = bad_conf.name
+    try:
+        broken = subprocess.run([BINARY, "monitor", "--config", bad_path],
+                                capture_output=True, text=True, timeout=30, check=False)
+        check("invalid config is a usage error", broken.returncode == 2,
+              f"got {broken.returncode}")
+        check("invalid config names the file, line and problem",
+              bad_path in broken.stderr and "2: " in broken.stderr and
+              "invalid interval" in broken.stderr)
+    finally:
+        os.unlink(bad_path)
+    check("count without batch is a usage error",
+          subprocess.run([BINARY, "monitor", "--count", "1"], capture_output=True,
+                         check=False).returncode == 2)
+    system_only = subprocess.run([BINARY, "monitor", "--only", "system"], capture_output=True,
+                                 text=True, timeout=30, check=False)
+    check("--only system explains the header",
+          system_only.returncode == 2 and "header is always shown" in system_only.stderr)
+
+    # Batch mode: the monitor's no-terminal face. One divider per sample, the
+    # info line shapes under it, no escapes, quiet stderr, and a bounded run.
+    batch = subprocess.run([BINARY, "monitor", "--batch", "--count", "2",
+                            "--interval", "250ms"],
+                           capture_output=True, text=True, timeout=30, check=False)
+    check("batch exits 0 without a terminal", batch.returncode == 0,
+          f"got {batch.returncode}")
+    check("batch writes one divider per sample", batch.stdout.count("--- ") == 2)
+    check("batch prints no escape sequences", "\x1b" not in batch.stdout)
+    check("batch keeps stderr quiet on success", batch.stderr == "")
+    body = batch.stdout.split(" ---\n", 1)[1] if " ---\n" in batch.stdout else ""
+    check("batch sample carries the info line shapes",
+          body.startswith("host ") and "cpu" in body and "mem" in body)
+    batch_json = subprocess.run([BINARY, "monitor", "--batch", "--json", "--count", "3",
+                                 "--interval", "250ms"],
+                                capture_output=True, text=True, timeout=30, check=False)
+    json_lines = [line for line in batch_json.stdout.splitlines() if line.strip()]
+    check("batch json writes one document per sample", len(json_lines) == 3,
+          f"got {len(json_lines)} lines")
+    try:
+        documents = [json.loads(line) for line in json_lines]
+        check("batch json documents parse and carry sampled_at",
+              all("sampled_at" in document for document in documents))
+        check("batch json writes no escapes", "\x1b" not in batch_json.stdout)
+    except json.JSONDecodeError:
+        check("batch json documents parse", False)
 
     # Fault injection is compiled into debug builds only. On a release binary
     # the variable is ignored, so the probe stays alive and the three checks are

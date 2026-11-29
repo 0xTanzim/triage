@@ -4,6 +4,7 @@
 #include <unistd.h>
 
 #include <cerrno>
+#include <algorithm>
 #include <condition_variable>
 #include <cstdint>
 #include <utility>
@@ -27,6 +28,23 @@ struct Sampler::Shared {
   std::uint64_t completed{0};
   std::uint64_t skipped{0};
 };
+
+SamplerOptions make_sampler_options(std::int64_t interval_ms) {
+  const auto interval = std::chrono::milliseconds{interval_ms};
+  SamplerOptions options;
+  options.interval = interval;
+  options.deadline = std::chrono::milliseconds{std::min<std::int64_t>(interval_ms * 3, 2000)};
+  // The expensive sources (a /proc scan, the hwmon walk) are refreshed on their
+  // own cadence; the panels say how old their value is instead of pretending.
+  options.collect.process_period =
+      std::clamp(interval * 5, std::chrono::milliseconds{2000}, std::chrono::milliseconds{15000});
+  options.collect.sensor_period =
+      std::clamp(interval * 10, std::chrono::milliseconds{10000}, std::chrono::milliseconds{60000});
+  // Sensors feed the dashboard's one-row strip; the walk runs on its own
+  // period, so the cost stays off the fast tick.
+  options.collect.include_sensors = true;
+  return options;
+}
 
 Sampler::Sampler(SamplerOptions options, CollectFn fn)
     : options_(options),

@@ -174,6 +174,11 @@ void apply(UiState& ui, Action action, char key, InputResult& result) {
     case Action::ThemeToggle:
       ui.theme_index = (ui.theme_index + 1) % kThemeCount;
       break;
+    case Action::ZoomToggle:
+      // Only a focusable panel can zoom: the context cards have no focus slot
+      // and can never hold the focus, so the toggle is a no-op there.
+      if (panel_for_focus(ui.focus) != nullptr) ui.zoomed = !ui.zoomed;
+      break;
     case Action::HelpOpen: ui.mode = Mode::Help; break;
     case Action::HelpClose: ui.mode = Mode::Normal; break;
     case Action::OpenDetail:
@@ -200,6 +205,8 @@ void apply(UiState& ui, Action action, char key, InputResult& result) {
     case Action::DetailScrollTop: ui.detail_scroll = 0; break;
     case Action::DetailScrollBottom: ui.detail_scroll = 1 << 20; break;
     case Action::Focus:
+      // The zoom follows the focus on purpose: while zoomed, the number keys
+      // move the zoomed panel, and unzoomed they just move the focus.
       if (key >= '1' && key <= '5') ui.focus = key - '1';
       break;
   }
@@ -213,6 +220,10 @@ void apply_escape(UiState& ui, InputResult& result) {
     ui.mode = Mode::Normal;
   } else if (ui.mode == Mode::Help) {
     ui.mode = Mode::Normal;
+  } else if (ui.zoomed) {
+    // Modal overlays close first; in normal mode Esc restores every panel.
+    // Unzooming is deliberately one gesture, the same key that opened it.
+    ui.zoomed = false;
   }
   result.redraw = true;
 }

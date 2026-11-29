@@ -58,6 +58,32 @@ stage_smoke() {
     note "monitor accepted a non-terminal stdin"
     return 1
   fi
+  # Batch mode is the monitor's no-terminal face: bounded runs verify the
+  # divider-per-sample contract, the JSON-lines contract and the usage errors
+  # without needing a pty.
+  batch=$(mktemp)
+  ./build/release/vitals monitor --batch --count 2 --interval 250ms > "$batch" || {
+    rm -f "$batch"; return 1; }
+  [ "$(grep -c '^--- ' "$batch")" = 2 ] || { rm -f "$batch"; return 1; }
+  if grep -q "$(printf '\033')" "$batch"; then
+    note "batch output contains an escape sequence"
+    rm -f "$batch"; return 1
+  fi
+  ./build/release/vitals monitor --batch --json --count 3 --interval 250ms > "$batch" || {
+    rm -f "$batch"; return 1; }
+  [ "$(wc -l < "$batch")" = 3 ] || { rm -f "$batch"; return 1; }
+  python3 -c '
+import json, sys
+lines = [l for l in open(sys.argv[1]).read().splitlines() if l.strip()]
+docs = [json.loads(l) for l in lines]
+assert len(docs) == 3, f"{len(docs)} documents"
+assert all("sampled_at" in d for d in docs)
+' "$batch" || { rm -f "$batch"; return 1; }
+  rm -f "$batch"
+  if ./build/release/vitals monitor --count 2 </dev/null >/dev/null 2>&1; then
+    note "monitor accepted --count without --batch"
+    return 1
+  fi
   python3 tests/monitor_smoke.py build/strict/vitals || return 1
   python3 tests/monitor_smoke.py build/release/vitals || return 1
 }

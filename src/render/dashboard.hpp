@@ -1,6 +1,7 @@
 #pragma once
 // Pure dashboard construction: snapshot + UI state -> frame. No terminal, no
 // clock, no I/O, so every layout decision is testable as text.
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -67,6 +68,7 @@ struct DashboardState {
   std::string stale;      // whole-snapshot age, when the sampler is late
   std::string interval;   // active sampling interval, e.g. "1s"
   std::string_view theme_name{"default"};  // active theme, for the footer badge
+  bool zoomed{false};                      // one panel spans the interior
   std::span<const double> cpu_history{};
   std::span<const NetSeries> net_history{};
 };
@@ -112,6 +114,26 @@ inline constexpr PanelSpec kPanelSpecs[] = {
 
 [[nodiscard]] const PanelSpec* panel_for_focus(int focus);
 
+// The `info` section identifier for a dashboard panel, used by `monitor
+// --only` and the config `only` key. `system` maps to nothing: the header is
+// the frame and always renders, so it is not a panel.
+[[nodiscard]] std::optional<PanelId> panel_for_section(std::string_view section);
+
+// Validates a monitor panel selection (the `--only` flag or the config `only`
+// key): nullopt when every name maps to a panel, otherwise the message for a
+// usage error. The identifiers are the `info` section names except `system`.
+[[nodiscard]] std::optional<std::string> validate_panel_selection(
+    const std::vector<std::string>& names);
+
+// Which panels the planner may render: everything (limited = false), exactly
+// the named panels, or one zoomed panel spanning the interior. Header and
+// Footer are never selectable — they are the frame, not panels.
+struct PanelSelection {
+  bool limited{false};
+  std::vector<PanelId> panels{};
+  PanelId zoom{PanelId::Header};  // Header doubles as the "no zoom" sentinel
+};
+
 struct PanelRegion {
   PanelId panel{PanelId::Header};
   int focus{-1};  // -1 for the header and footer bands
@@ -156,7 +178,12 @@ struct LayoutPlan {
 
 // Panels are dropped in a fixed priority order when the terminal is short:
 // environment and gpu give way first, then sensors; CPU, memory and processes
-// are kept; disk and network go next.
+// are kept; disk and network go next. A selection narrows the candidate set
+// before presence gating, and the sacrifice order applies within it; a zoom
+// renders exactly one panel across the interior. Excluded panels are never
+// named in `hidden` — the footer names only panels dropped for height.
+LayoutPlan plan_layout(int width, int height, const Snapshot& snapshot,
+                       const PanelSelection& selection);
 LayoutPlan plan_layout(int width, int height, const Snapshot& snapshot);
 
 // Whether a context card has anything to say. The planner owns presence: a

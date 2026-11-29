@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstddef>
 #include <format>
+#include <optional>
 #include <set>
 #include <string>
 #include <utility>
@@ -1224,7 +1225,9 @@ void footer(Frame& frame, const Box& box, const DashboardState& state, const Sna
   if (!state.stale.empty()) status += std::format("[STALE {}] ", state.stale);
   if (state.theme_name == "light") status += "[light] ";
   if (state.theme_name == "high-contrast") status += "[HC] ";
-  if (!plan.hidden.empty()) {
+  // While zoomed nothing was dropped for height — the other panels are the
+  // user's explicit zoom choice — so the dropped-panel note must not appear.
+  if (!state.zoomed && !plan.hidden.empty()) {
     status += std::format("[+{} hidden: ", plan.hidden.size());
     for (std::size_t i = 0; i < plan.hidden.size(); ++i) {
       if (i > 0) status += ' ';
@@ -1250,6 +1253,11 @@ void footer(Frame& frame, const Box& box, const DashboardState& state, const Sna
   } else {
     hint = joined("q quit", separator) + joined("/ filter", separator) +
            joined("t theme", separator) + "? help";
+  }
+  if (state.zoomed && state.mode != "filter") {
+    // The restore gesture comes first so it survives narrowing: mid-zoom it
+    // is the one key that matters.
+    hint = joined("z restore all panels", separator) + hint;
   }
 
   int clock_width = 0;
@@ -1486,9 +1494,77 @@ bool environment_speaks(const Snapshot& snapshot) {
          e.cgroup_cpu_limit.has_value();
 }
 
-LayoutPlan plan_layout(int width, int height, const Snapshot& snapshot) {
+std::optional<PanelId> panel_for_section(std::string_view section) {
+  if (section == kSectionCpu) return PanelId::Cpu;
+  if (section == kSectionMemory) return PanelId::Memory;
+  if (section == kSectionDisks) return PanelId::Disk;
+  if (section == kSectionNetwork) return PanelId::Network;
+  if (section == kSectionProcesses) return PanelId::Processes;
+  if (section == kSectionSensors) return PanelId::Sensors;
+  if (section == kSectionGpu) return PanelId::Gpu;
+  if (section == kSectionEnvironment) return PanelId::Environment;
+  return std::nullopt;  // "system" and everything unknown: not a panel
+}
+
+std::optional<std::string> validate_panel_selection(const std::vector<std::string>& names) {
+  for (const auto& name : names) {
+    if (name == kSectionSystem) {
+      return std::string("'system' has no dashboard panel; the header is always shown");
+    }
+    if (!panel_for_section(name)) {
+      // The panel list in known-section order: every section identifier except
+      // `system`.
+      std::string valid;
+      for (const auto s : {kSectionCpu, kSectionMemory, kSectionDisks, kSectionNetwork,
+                           kSectionProcesses, kSectionGpu, kSectionSensors,
+                           kSectionEnvironment}) {
+        if (!valid.empty()) valid.append(", ");
+        valid.append(s);
+      }
+      return std::format("unknown panel '{}'; valid panels: {}", name, valid);
+    }
+  }
+  return std::nullopt;
+}
+
+namespace {
+
+// Whether the selection allows the panel to be a candidate at all. Excluded
+// panels are a user choice, never a height sacrifice, so they must not reach
+// plan.hidden.
+bool wanted(const PanelSelection& selection, PanelId id) {
+  if (!selection.limited) return true;
+  return std::find(selection.panels.begin(), selection.panels.end(), id) != selection.panels.end();
+}
+
+int focus_of(PanelId id) {
+  for (const auto& spec : kPanelSpecs) {
+    if (spec.id == id) return spec.focus;
+  }
+  return -1;
+}
+
+}  // namespace
+
+LayoutPlan plan_layout(int width, int height, const Snapshot& snapshot,
+                       const PanelSelection& selection) {
   LayoutPlan plan;
   if (width < kMinDashboardWidth || height < kMinDashboardHeight) return plan;
+
+  // Zoom renders exactly one panel across the interior: the user's latest and
+  // most specific intent, so it overrides a selection. Nothing is sacrificed
+  // here — no hidden note, no negotiation with height.
+  if (selection.zoom != PanelId::Header) {
+    const Box interior{0, 1, width, height - 2};
+    plan.regions.push_back({PanelId::Header, -1, Box{0, 0, width, 1}});
+    plan.regions.push_back({selection.zoom, focus_of(selection.zoom), interior});
+    plan.regions.push_back({PanelId::Footer, -1, Box{0, height - 1, width, 1}});
+    if (selection.zoom == PanelId::Cpu && snapshot.cpu.available()) {
+      plan.cpu = choose_cpu_layout(interior.w - 4, std::max(1, interior.h - 3), *snapshot.cpu);
+    }
+    return plan;
+  }
+
 
   const bool sensors_available = snapshot.sensors.available();
 
@@ -1515,12 +1591,16 @@ LayoutPlan plan_layout(int width, int height, const Snapshot& snapshot) {
     // can no longer evict the other panels.
     const int cpu_max_rows = std::clamp(left.h / 3, 3, 16);
     CpuLayout cpu_layout;
-    int cpu_height = 3;
-    if (snapshot.cpu.available()) {
+    const bool show_cpu = wanted(selection, PanelId::Cpu);
+    const bool show_mem = wanted(selection, PanelId::Memory);
+    int cpu_height = show_cpu ? 3 : 0;
+    if (show_cpu && snapshot.cpu.available()) {
       cpu_layout = choose_cpu_layout(left.w - 4, cpu_max_rows, *snapshot.cpu);
       cpu_height = 3 + cpu_layout.rows;
     }
-    int mem_height = (snapshot.mem.available() && snapshot.mem->swap_total.v > 0) ? 4 : 3;
+    int mem_height = show_mem ? ((snapshot.mem.available() && snapshot.mem->swap_total.v > 0) ? 4
+                                                                                              : 3)
+                              : 0;
     int disk_full =
         2 + std::min<int>(4, snapshot.disks.available() ? static_cast<int>(snapshot.disks->size())
                                                         : 0);
@@ -1545,16 +1625,16 @@ LayoutPlan plan_layout(int width, int height, const Snapshot& snapshot) {
     int sensors_height = sensors_available ? 2 + std::min(4, sensor_rows) : 0;
     // Context cards: reserved only when their source has something to say, and
     // the first things given up when the column runs out of height.
-    bool show_gpu = gpu_speaks(snapshot);
-    bool show_environment = environment_speaks(snapshot);
+    bool show_gpu = gpu_speaks(snapshot) && wanted(selection, PanelId::Gpu);
+    bool show_environment = environment_speaks(snapshot) && wanted(selection, PanelId::Environment);
     const int adapters = show_gpu ? static_cast<int>(snapshot.gpus->size()) : 0;
     int gpu_height = show_gpu ? 2 + std::min(4, adapters) : 0;
     const int gpu_max = show_gpu ? 2 + std::min(8, adapters) : 0;
     const int environment_height = show_environment ? 3 : 0;  // title + one line, boxed
     enum class PanelMode { Full, Compact, Hidden };
-    PanelMode disk_mode = PanelMode::Full;
-    PanelMode net_mode = PanelMode::Full;
-    bool show_sensors = sensors_available;
+    PanelMode disk_mode = wanted(selection, PanelId::Disk) ? PanelMode::Full : PanelMode::Hidden;
+    PanelMode net_mode = wanted(selection, PanelId::Network) ? PanelMode::Full : PanelMode::Hidden;
+    bool show_sensors = sensors_available && wanted(selection, PanelId::Sensors);
 
     const auto height_of = [](PanelMode mode, int full) {
       return mode == PanelMode::Full ? full : (mode == PanelMode::Compact ? 1 : 0);
@@ -1567,24 +1647,23 @@ LayoutPlan plan_layout(int width, int height, const Snapshot& snapshot) {
     {
       int slack = left.h - left_total();
       if (slack > 0) {
-        const int disk_grow = std::min(slack, std::max(0, disk_max - disk_full));
-        disk_full += disk_grow;
-        slack -= disk_grow;
-        const int net_grow = std::min(slack, std::max(0, net_max - net_full));
-        net_full += net_grow;
-        slack -= net_grow;
-        const int mem_grow = std::min(slack, std::max(0, kMemMax - mem_height));
-        mem_height += mem_grow;
-        slack -= mem_grow;
+        // Growth is per visible panel: a selection-excluded panel must not
+        // consume slack that belongs to the canvas, or the plan stops tiling.
+        const auto grow = [&slack](int& card, int max) {
+          const int g = std::min(slack, std::max(0, max - card));
+          card += g;
+          slack -= g;
+        };
+        if (disk_mode == PanelMode::Full) grow(disk_full, disk_max);
+        if (net_mode == PanelMode::Full) grow(net_full, net_max);
+        if (show_mem) grow(mem_height, kMemMax);
         // The GPU card is the next filler: one more adapter per row, capped at
         // eight so a GPU farm cannot balloon it.
-        const int gpu_grow = std::min(slack, std::max(0, gpu_max - gpu_height));
-        gpu_height += gpu_grow;
-        slack -= gpu_grow;
+        if (show_gpu) grow(gpu_height, gpu_max);
         // The sensor card is the natural filler: it turns every remaining row
-        // into another reading instead of blank canvas.
-        const int sensors_grow = std::min(slack, std::max(0, sensors_max - sensors_height));
-        sensors_height += sensors_grow;
+        // into another reading instead of blank canvas. Its maximum is zero
+        // when no sensor speaks, so this is a no-op there.
+        if (show_sensors) grow(sensors_height, sensors_max);
       }
     }
 
@@ -1607,14 +1686,14 @@ LayoutPlan plan_layout(int width, int height, const Snapshot& snapshot) {
     // The CPU panel downgrades Cells -> Heat -> Summary instead of dropping the
     // tail: shrinking its rows without re-choosing the mode would hide cores.
     for (int budget = cpu_max_rows;
-         snapshot.cpu.available() && left_total() > left.h && budget > 0;) {
+         show_cpu && snapshot.cpu.available() && left_total() > left.h && budget > 0;) {
       --budget;
       cpu_layout = choose_cpu_layout(left.w - 4, budget, *snapshot.cpu);
       cpu_height = 3 + cpu_layout.rows;
     }
     while (left_total() > left.h && mem_height > 3) --mem_height;
-    if (left_total() > left.h) disk_mode = PanelMode::Compact;
-    if (left_total() > left.h) net_mode = PanelMode::Compact;
+    if (left_total() > left.h && disk_mode == PanelMode::Full) disk_mode = PanelMode::Compact;
+    if (left_total() > left.h && net_mode == PanelMode::Full) net_mode = PanelMode::Compact;
     if (left_total() > left.h && disk_mode != PanelMode::Hidden) {
       disk_mode = PanelMode::Hidden;
       plan.hidden.push_back("disk");
@@ -1629,7 +1708,11 @@ LayoutPlan plan_layout(int width, int height, const Snapshot& snapshot) {
       plan.hidden.push_back("gauges");
       plan.cpu = cpu_layout;
       plan.regions.push_back({PanelId::Header, -1, Box{0, 0, width, 1}});
-      plan.regions.push_back({PanelId::Processes, 4, right});
+      if (wanted(selection, PanelId::Processes)) {
+        plan.regions.push_back({PanelId::Processes, 4, right});
+      } else {
+        plan.regions.push_back({PanelId::Canvas, -1, right});
+      }
       plan.regions.push_back({PanelId::Footer, -1, Box{0, height - 1, width, 1}});
       return plan;
     }
@@ -1653,12 +1736,14 @@ LayoutPlan plan_layout(int width, int height, const Snapshot& snapshot) {
       if (pending > 0 && show_gpu) absorb(gpu_height, gpu_max);
       if (pending > 0 && net_mode == PanelMode::Full) absorb(net_full, net_max);
       if (pending > 0 && disk_mode == PanelMode::Full) absorb(disk_full, disk_max);
-      if (pending > 0) absorb(mem_height, kMemMax);
+      if (pending > 0 && show_mem) absorb(mem_height, kMemMax);
       canvas_height = pending;
     }
 
     plan.regions.push_back({PanelId::Header, -1, Box{0, 0, width, 1}});
-    std::vector<SplitSpec> specs = {{cpu_height, 0}, {mem_height, 0}};
+    std::vector<SplitSpec> specs;
+    if (show_cpu) specs.push_back({cpu_height, 0});
+    if (show_mem) specs.push_back({mem_height, 0});
     if (disk_mode != PanelMode::Hidden) specs.push_back({height_of(disk_mode, disk_full), 0});
     if (net_mode != PanelMode::Hidden) specs.push_back({height_of(net_mode, net_full), 0});
     if (show_sensors) specs.push_back({sensors_height, 0});
@@ -1669,41 +1754,47 @@ LayoutPlan plan_layout(int width, int height, const Snapshot& snapshot) {
     const auto left_boxes = split_rows(left, specs);
     std::size_t i = 0;
     plan.cpu = cpu_layout;
-    plan.regions.push_back({PanelId::Cpu, 0, left_boxes[i++]});
-    plan.regions.push_back({PanelId::Memory, 1, left_boxes[i++]});
+    if (show_cpu) plan.regions.push_back({PanelId::Cpu, 0, left_boxes[i++]});
+    if (show_mem) plan.regions.push_back({PanelId::Memory, 1, left_boxes[i++]});
     if (disk_mode != PanelMode::Hidden) plan.regions.push_back({PanelId::Disk, 2, left_boxes[i++]});
     if (net_mode != PanelMode::Hidden) plan.regions.push_back({PanelId::Network, 3, left_boxes[i++]});
     if (show_sensors) plan.regions.push_back({PanelId::Sensors, -1, left_boxes[i++]});
     if (show_gpu) plan.regions.push_back({PanelId::Gpu, -1, left_boxes[i++]});
     if (show_environment) plan.regions.push_back({PanelId::Environment, -1, left_boxes[i++]});
     if (canvas_height > 0) plan.regions.push_back({PanelId::Canvas, -1, left_boxes[i++]});
-    plan.regions.push_back({PanelId::Processes, 4, right});
+    if (wanted(selection, PanelId::Processes)) {
+      plan.regions.push_back({PanelId::Processes, 4, right});
+    } else {
+      plan.regions.push_back({PanelId::Canvas, -1, right});
+    }
     plan.regions.push_back({PanelId::Footer, -1, Box{0, height - 1, width, 1}});
     return plan;
   }
 
   const int cpu_max_rows = std::clamp((height - 2) / 3, 3, 16);
   CpuLayout cpu_layout;
-  int cpu_height = 3;
-  if (snapshot.cpu.available()) {
+  const bool show_cpu = wanted(selection, PanelId::Cpu);
+  const bool show_mem = wanted(selection, PanelId::Memory);
+  int cpu_height = show_cpu ? 3 : 0;
+  if (show_cpu && snapshot.cpu.available()) {
     cpu_layout = choose_cpu_layout(width - 4, cpu_max_rows, *snapshot.cpu);
     cpu_height = 3 + cpu_layout.rows;
   }
   // Usage plus a swap row need four rows (two borders, two interior); without
   // swap the panel closes up.
   int mem_height =
-      (snapshot.mem.available() && snapshot.mem->swap_total.v > 0) ? 4 : 3;
+      show_mem ? ((snapshot.mem.available() && snapshot.mem->swap_total.v > 0) ? 4 : 3) : 0;
   const int disk_full =
       2 + std::min<int>(4, snapshot.disks.available() ? static_cast<int>(snapshot.disks->size()) : 0);
   const int net_full =
       2 + std::min<int>(3, snapshot.net.available() ? static_cast<int>(snapshot.net->size()) : 0);
   enum class PanelMode { Full, Compact, Hidden };
-  PanelMode disk_mode = PanelMode::Full;
-  PanelMode net_mode = PanelMode::Full;
-  bool show_sensors = sensors_available;
-  bool show_gpu = gpu_speaks(snapshot);
-  bool show_environment = environment_speaks(snapshot);
-  bool show_processes = true;
+  PanelMode disk_mode = wanted(selection, PanelId::Disk) ? PanelMode::Full : PanelMode::Hidden;
+  PanelMode net_mode = wanted(selection, PanelId::Network) ? PanelMode::Full : PanelMode::Hidden;
+  bool show_sensors = sensors_available && wanted(selection, PanelId::Sensors);
+  bool show_gpu = gpu_speaks(snapshot) && wanted(selection, PanelId::Gpu);
+  bool show_environment = environment_speaks(snapshot) && wanted(selection, PanelId::Environment);
+  bool show_processes = wanted(selection, PanelId::Processes);
 
   constexpr int kProcessMin = 3;     // title + heading + one row
   constexpr int kProcessTarget = 8;  // what a usable table wants when it fits
@@ -1735,8 +1826,8 @@ LayoutPlan plan_layout(int width, int height, const Snapshot& snapshot) {
   // Re-choose rather than only shrinking: a smaller budget downgrades the mode
   // (Cells -> Heat -> Summary) and keeps every core represented or counted.
   for (int budget = cpu_max_rows;
-       snapshot.cpu.available() && total(cpu_height, mem_height) + kProcessTarget > height &&
-       budget > 0;) {
+       show_cpu && snapshot.cpu.available() &&
+       total(cpu_height, mem_height) + kProcessTarget > height && budget > 0;) {
     --budget;
     cpu_layout = choose_cpu_layout(width - 4, budget, *snapshot.cpu);
     cpu_height = 3 + cpu_layout.rows;
@@ -1744,12 +1835,16 @@ LayoutPlan plan_layout(int width, int height, const Snapshot& snapshot) {
   while (total(cpu_height, mem_height) + kProcessTarget > height && mem_height > 3) {
     --mem_height;
   }
-  if (total(cpu_height, mem_height) + kProcessTarget > height) disk_mode = PanelMode::Compact;
-  if (total(cpu_height, mem_height) + kProcessTarget > height) net_mode = PanelMode::Compact;
+  if (total(cpu_height, mem_height) + kProcessTarget > height && disk_mode == PanelMode::Full) {
+    disk_mode = PanelMode::Compact;
+  }
+  if (total(cpu_height, mem_height) + kProcessTarget > height && net_mode == PanelMode::Full) {
+    net_mode = PanelMode::Compact;
+  }
   const auto required = [&](int cpu_h, int mem_h) {
     return total(cpu_h, mem_h) + (show_processes ? kProcessMin : 0);
   };
-  if (required(cpu_height, mem_height) > height) {
+  if (required(cpu_height, mem_height) > height && show_processes) {
     show_processes = false;
     plan.hidden.push_back("processes");
   }
@@ -1764,37 +1859,54 @@ LayoutPlan plan_layout(int width, int height, const Snapshot& snapshot) {
 
   int fixed = total(cpu_height, mem_height);
   int process_height = show_processes ? std::max(kProcessMin, height - fixed) : 0;
+  int canvas_height = 0;
   if (!show_processes) {
     // Nothing else may grow by a fractional row, so the memory panel absorbs
-    // the slack and the layout still exactly fills the screen.
-    mem_height += std::max(0, height - fixed);
+    // the slack and the layout still exactly fills the screen. A selection
+    // that excluded memory leaves the slack as deliberate canvas instead of
+    // rendering a panel the user did not ask for.
+    const int slack = std::max(0, height - fixed);
+    if (show_mem) {
+      mem_height += slack;
+    } else {
+      canvas_height = slack;
+    }
     fixed = total(cpu_height, mem_height);
   }
 
-  std::vector<SplitSpec> specs = {{1, 0}, {cpu_height, 0}, {mem_height, 0}};
+  std::vector<SplitSpec> specs;
+  specs.push_back({1, 0});  // header
+  if (show_cpu) specs.push_back({cpu_height, 0});
+  if (show_mem) specs.push_back({mem_height, 0});
   if (show_sensors) specs.push_back({1, 0});
   if (show_gpu) specs.push_back({1, 0});
   if (show_environment) specs.push_back({1, 0});
   if (disk_mode != PanelMode::Hidden) specs.push_back({height_of(disk_mode, disk_full), 0});
   if (net_mode != PanelMode::Hidden) specs.push_back({height_of(net_mode, net_full), 0});
   if (show_processes) specs.push_back({process_height, 0});
-  specs.push_back({1, 0});
+  if (canvas_height > 0) specs.push_back({canvas_height, 0});
+  specs.push_back({1, 0});  // footer
 
   const Box area{0, 0, width, height};
   const auto boxes = split_rows(area, specs);
   std::size_t index = 0;
   plan.cpu = cpu_layout;
   plan.regions.push_back({PanelId::Header, -1, boxes[index++]});
-  plan.regions.push_back({PanelId::Cpu, 0, boxes[index++]});
-  plan.regions.push_back({PanelId::Memory, 1, boxes[index++]});
+  if (show_cpu) plan.regions.push_back({PanelId::Cpu, 0, boxes[index++]});
+  if (show_mem) plan.regions.push_back({PanelId::Memory, 1, boxes[index++]});
   if (show_sensors) plan.regions.push_back({PanelId::Sensors, -1, boxes[index++]});
   if (show_gpu) plan.regions.push_back({PanelId::Gpu, -1, boxes[index++]});
   if (show_environment) plan.regions.push_back({PanelId::Environment, -1, boxes[index++]});
   if (disk_mode != PanelMode::Hidden) plan.regions.push_back({PanelId::Disk, 2, boxes[index++]});
   if (net_mode != PanelMode::Hidden) plan.regions.push_back({PanelId::Network, 3, boxes[index++]});
   if (show_processes) plan.regions.push_back({PanelId::Processes, 4, boxes[index++]});
+  if (canvas_height > 0) plan.regions.push_back({PanelId::Canvas, -1, boxes[index++]});
   plan.regions.push_back({PanelId::Footer, -1, boxes[index++]});
   return plan;
+}
+
+LayoutPlan plan_layout(int width, int height, const Snapshot& snapshot) {
+  return plan_layout(width, height, snapshot, PanelSelection{});
 }
 
 std::vector<PanelRegion> dashboard_regions(int width, int height, const Snapshot& snapshot) {
