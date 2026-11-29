@@ -2120,3 +2120,50 @@ VT_TEST(zoom_footer_names_the_restore_key_and_never_hidden_panels) {
       render(build_dashboard(60, 10, snapshot, DashboardState{}, plain_caps()));
   VT_CHECK(unzoomed_text.find("hidden") != std::string::npos);
 }
+
+// --- explain overlay rendering (explain-overlay) -----------------------------
+
+VT_TEST(explain_overlay_replaces_panels_and_keeps_the_frame) {
+  const Snapshot snapshot = fake_snapshot();
+  DashboardState state;
+  state.mode = "explain";
+  const std::string explain = explain_text(snapshot, false);
+  state.explain = explain;
+  const auto text = render(build_dashboard(120, 40, snapshot, state, plain_caps()));
+  VT_CHECK(text.find("EXPLAIN") != std::string::npos);
+  VT_CHECK(text.find("sampling window") != std::string::npos);
+  VT_CHECK(text.find("cpu \u2014 current") != std::string::npos);
+  VT_CHECK(text.find("sensors \u2014 absent") != std::string::npos);
+  // The data panels are replaced; the header and footer are not.
+  VT_CHECK(text.find("MEMORY") == std::string::npos);
+  VT_CHECK(text.find("PROCESSES") == std::string::npos);
+  VT_CHECK(text.find("load ") != std::string::npos);
+  VT_CHECK(text.find("focus:") != std::string::npos);
+}
+
+VT_TEST(explain_overlay_hints_at_overflow) {
+  // More lines than rows: the scroll hint row names the range, like help.
+  Snapshot snapshot = fake_machine(FakeMachine{.cores = 64});
+  DashboardState state;
+  state.mode = "explain";
+  const std::string explain = explain_text(snapshot, false);
+  state.explain = explain;
+  const auto text = render(build_dashboard(80, 14, snapshot, state, plain_caps()));
+  VT_CHECK(text.find(" EXPLAIN ") != std::string::npos);
+  VT_CHECK(text.find(" of ") != std::string::npos);  // the 1-N of M scroll hint
+  // The clipped content is reachable by scrolling, not lost.
+  state.scroll = 100;
+  const auto scrolled = render(build_dashboard(80, 14, snapshot, state, plain_caps()));
+  VT_CHECK(scrolled.find("environment \u2014 current") != std::string::npos);
+}
+
+VT_TEST(explain_overlay_survives_ascii_mode) {
+  const Snapshot snapshot = fake_snapshot();
+  DashboardState state;
+  state.mode = "explain";
+  const std::string explain = explain_text(snapshot, true);
+  state.explain = explain;
+  const auto text = render(build_dashboard(80, 24, snapshot, state, plain_caps(false)));
+  VT_CHECK(text.find("EXPLAIN") != std::string::npos);
+  VT_CHECK(text.find("cpu - current") != std::string::npos);
+}

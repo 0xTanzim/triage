@@ -390,3 +390,68 @@ VT_TEST(filter_and_sort_keep_working_while_zoomed) {
 VT_TEST(help_lists_the_zoom_key) {
   VT_CHECK(help_text().find("zoom") != std::string_view::npos);
 }
+
+// --- explain overlay (explain-overlay) --------------------------------------
+
+VT_TEST(e_opens_the_explain_overlay_from_a_fresh_scroll) {
+  UiState ui;
+  ui.scroll = 40;
+  std::string buffer = "e";
+  (void)process_input(ui, buffer);
+  VT_CHECK(ui.mode == Mode::Explain);
+  VT_CHECK_EQ(ui.scroll, 0);  // fresh content every open
+}
+
+VT_TEST(q_closes_the_explain_overlay_without_quitting) {
+  UiState ui;
+  ui.mode = Mode::Explain;
+  std::string buffer = "q";
+  const auto result = process_input(ui, buffer);
+  VT_CHECK(!result.quit);
+  VT_CHECK(ui.mode == Mode::Normal);
+}
+
+VT_TEST(escape_closes_the_explain_overlay) {
+  UiState ui;
+  ui.mode = Mode::Explain;
+  std::string buffer = "\x1b";
+  (void)process_pending_escape(ui, buffer);
+  VT_CHECK(ui.mode == Mode::Normal);
+}
+
+VT_TEST(scroll_keys_reach_the_explain_overlay) {
+  UiState ui;
+  ui.mode = Mode::Explain;
+  std::string buffer = "jddG";
+  (void)process_input(ui, buffer);
+  VT_CHECK(ui.scroll > 0);
+  buffer = "g";
+  (void)process_input(ui, buffer);
+  VT_CHECK_EQ(ui.scroll, 0);
+  // Other keys stay inert inside the modal.
+  buffer = "srt";
+  (void)process_input(ui, buffer);
+  VT_CHECK(ui.mode == Mode::Explain);
+  VT_CHECK(ui.sort_column == SortColumn::Cpu);
+  VT_CHECK_EQ(ui.theme_index, 0);
+}
+
+VT_TEST(zoom_persists_beneath_the_explain_overlay) {
+  UiState ui;
+  ui.zoomed = true;
+  std::string buffer = "e";
+  (void)process_input(ui, buffer);
+  VT_CHECK(ui.mode == Mode::Explain);
+  VT_CHECK(ui.zoomed);
+  buffer = "\x1b";
+  (void)process_pending_escape(ui, buffer);
+  VT_CHECK(ui.mode == Mode::Normal);  // the overlay closed first
+  VT_CHECK(ui.zoomed);
+  buffer = "\x1b";
+  (void)process_pending_escape(ui, buffer);
+  VT_CHECK(!ui.zoomed);  // the second Esc restores the panels
+}
+
+VT_TEST(help_lists_the_explain_key) {
+  VT_CHECK(help_text().find("explain this snapshot") != std::string_view::npos);
+}

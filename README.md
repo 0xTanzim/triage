@@ -32,7 +32,7 @@ python3 tests/monitor_smoke.py build/dev/vitals   # pty: real escape stream
 # or any piece directly:
 cmake --preset dev        # Debug + tests
 cmake --build --preset dev
-./build/dev/vitals_tests  # 342 tests
+./build/dev/vitals_tests  # 361 tests
 ./build/dev/vitals info
 ```
 
@@ -83,6 +83,7 @@ all. A closed output pipe is treated as success and produces no diagnostic.
 | `s` | next sort column (CPU %, memory, PID, user, command, state, threads) |
 | `r` | reverse the sort direction |
 | `z` | zoom the focused panel across the interior (`z` or Esc restores; `1`–`5` move the zoom) |
+| `e` | explain this snapshot's availability: current/absent/down per section with the reason and source, tier ages, and the partial gaps |
 | `j` / `k`, `d` / `u`, `g` / `G` | scroll one row, one page, or to the ends of the active list |
 | `Enter` | inspect every core when the CPU panel is focused; closes the core detail |
 | `1`–`5` | focus a panel |
@@ -105,7 +106,13 @@ interior — filter, sort, scrolling and pause keep working on it, the footer
 names the restore key, and nothing is reported as "hidden" while zoomed
 because nothing was dropped for height. `--only` (or the config `only` key)
 limits the dashboard to named panels using the same identifiers as
-`info --only`, minus `system`, which is the always-present header. Filter
+`info --only`, minus `system`, which is the always-present header. `e` opens
+an explain overlay — the dashboard face of `info --explain`: every section
+stated as current, absent (with the same reason vocabulary and the source
+attempted) or down since a timestamp, the slow tier ages, the sampling
+window, and the partial gaps (mounts and interfaces without a rate window,
+unreadable or out-of-cpuset cores, the frequency source, dropped scans).
+While paused it explains the frozen snapshot. Filter
 mode shows a prompt in the footer
 (`filter: text_ · Enter apply · Esc cancel`) so the mode and its exit are
 always visible, and an accepted filter is named on the process panel until
@@ -210,7 +217,7 @@ terminal backend and renderer are in-house).
 
 ## Tests
 
-342 tests, including:
+361 tests, including:
 
 - pure-parser fixtures (real captures plus hostile synthetic cases), including
   `/proc/cpuinfo` two-socket, sparse-core and missing-topology captures

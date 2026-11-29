@@ -1079,9 +1079,10 @@ std::vector<std::string_view> split_newlines(std::string_view view) {
 
 // The help view must list every binding even when the terminal is short, so it
 // scrolls rather than truncating.
-void help_panel(Frame& frame, const Box& box, bool ascii, std::string_view text, int offset) {
+void help_panel(Frame& frame, const Box& box, bool ascii, std::string_view title,
+                std::string_view text, int offset) {
   frame.box(box.x, box.y, box.w, box.h, Style{ColorRole::Border}, ascii);
-  frame.put_text(box.x + 2, box.y, " KEYS ",
+  frame.put_text(box.x + 2, box.y, std::string(title),
                  Style{ColorRole::Header, ColorRole::Default, true});
   const auto lines = split_newlines(text);
   const int usable_rows = box.h - 2;
@@ -1248,11 +1249,11 @@ void footer(Frame& frame, const Box& box, const DashboardState& state, const Sna
            joined("Enter apply", separator) + "Esc cancel";
   } else if (box.w >= 110) {
     hint = joined("q quit", separator) + joined("p pause", separator) +
-           joined("/ filter", separator) + joined("s sort", separator) +
-           joined("r reverse", separator) + joined("t theme", separator) + "? help";
+           joined("e explain", separator) + joined("/ filter", separator) +
+           joined("s sort", separator) + joined("t theme", separator) + "? help";
   } else {
-    hint = joined("q quit", separator) + joined("/ filter", separator) +
-           joined("t theme", separator) + "? help";
+    hint = joined("q quit", separator) + joined("e explain", separator) +
+           joined("/ filter", separator) + joined("t theme", separator) + "? help";
   }
   if (state.zoomed && state.mode != "filter") {
     // The restore gesture comes first so it survives narrowing: mid-zoom it
@@ -1525,6 +1526,126 @@ std::optional<std::string> validate_panel_selection(const std::vector<std::strin
     }
   }
   return std::nullopt;
+}
+
+namespace {
+
+// Slow tiers state their age only once it is visibly more than one fast tick —
+// the same threshold the panel badges use, so the overlay and the panel never
+// disagree about whether a value is "this tick's".
+constexpr std::chrono::milliseconds kTierAgeVisible{1500};
+
+}  // namespace
+
+std::string explain_text(const Snapshot& snapshot, bool ascii) {
+  const std::string sep = ascii ? " - " : " \u2014 ";
+  std::string out;
+  const auto line = [&out](std::string text) {
+    out += std::move(text);
+    out.push_back('\n');
+  };
+
+  const auto window_text = [](std::chrono::milliseconds window) {
+    if (window.count() >= 1000 && window.count() % 1000 == 0) {
+      return std::format("{}s", window.count() / 1000);
+    }
+    return std::format("{}ms", window.count());
+  };
+  line(std::format("sampling window {}", window_text(snapshot.window)));
+
+  // Every section gets a status line and, when the model carries one, the
+  // source attempted — the same reason vocabulary `info --explain` prints.
+  const auto section = [&](std::string_view name, const auto& metric) {
+    if (const auto* failed = failing_section(snapshot, name)) {
+      line(std::format("{}{}down since {} ({})", name, sep, format_clock(failed->since),
+                       to_string(failed->why)));
+    } else if (!metric.available()) {
+      line(std::format("{}{}absent ({})", name, sep, to_string(metric.why())));
+    } else {
+      line(std::format("{}{}current", name, sep));
+    }
+    if (!metric.source().path.empty()) {
+      line(std::format("  source {}", metric.source().path));
+    }
+  };
+
+  section(kSectionSystem, snapshot.system);
+
+  section(kSectionCpu, snapshot.cpu);
+  if (snapshot.cpu.available()) {
+    const auto& cpu = *snapshot.cpu;
+    if (cpu.frequency_source != FrequencySource::None) {
+      line(std::format("  frequency from {}",
+                       cpu.frequency_source == FrequencySource::Sysfs ? "sysfs" : "cpuinfo"));
+    } else if (cpu.frequency_why.has_value()) {
+      line(std::format("  frequency absent ({})", to_string(*cpu.frequency_why)));
+    }
+    if (cpu.cpuset_known) {
+      int outside = 0;
+      int unreadable = 0;
+      for (const auto& core : cpu.cores) {
+        if (!core.in_cpuset) {
+          ++outside;
+          continue;  // out-of-cpuset is its own gap, not an unreadable rate
+        }
+        if (!core.percent.has_value()) ++unreadable;
+      }
+      if (outside > 0) {
+        line(std::format("  {} of {} cores outside the cpuset", outside, cpu.cores.size()));
+      }
+      if (unreadable > 0) line(std::format("  {} core rates unreadable", unreadable));
+    } else {
+      int unreadable = 0;
+      for (const auto& core : cpu.cores) {
+        if (!core.percent.has_value()) ++unreadable;
+      }
+      if (unreadable > 0) line(std::format("  {} core rates unreadable", unreadable));
+    }
+  }
+
+  section(kSectionMemory, snapshot.mem);
+
+  section(kSectionDisks, snapshot.disks);
+  if (snapshot.disks.available()) {
+    for (const auto& disk : *snapshot.disks) {
+      if (!disk.read_bps.has_value() && !disk.write_bps.has_value()) {
+        line(std::format("  {}: no rate window yet", clean(disk.mount_point)));
+      }
+    }
+  }
+
+  section(kSectionNetwork, snapshot.net);
+  if (snapshot.net.available()) {
+    for (const auto& iface : *snapshot.net) {
+      if (!iface.rx_bps.has_value() && !iface.tx_bps.has_value()) {
+        line(std::format("  {}: no rate window yet", clean(iface.name)));
+      }
+    }
+  }
+
+  section(kSectionProcesses, snapshot.processes);
+  if (snapshot.processes.available()) {
+    if (snapshot.processes_age >= kTierAgeVisible) {
+      line(std::format(
+          "  age {}",
+          format_duration(std::chrono::duration_cast<std::chrono::seconds>(snapshot.processes_age))));
+    }
+    if (snapshot.processes->dropped > 0) {
+      line(std::format("  {} processes dropped by the scan cap", snapshot.processes->dropped));
+    }
+  }
+
+  section(kSectionGpu, snapshot.gpus);
+
+  section(kSectionSensors, snapshot.sensors);
+  if (snapshot.sensors.available() && snapshot.sensors_age >= kTierAgeVisible) {
+    line(std::format(
+        "  age {}",
+        format_duration(std::chrono::duration_cast<std::chrono::seconds>(snapshot.sensors_age))));
+  }
+
+  section(kSectionEnvironment, snapshot.environment);
+  return out;
 }
 
 namespace {
@@ -1999,7 +2120,16 @@ Frame build_dashboard(int width, int height, const Snapshot& snapshot,
     // The help view replaces the data panels so every binding fits; the header
     // and footer stay so the context is not lost.
     const Box area{0, 1, width, height - 2};
-    help_panel(frame, area, ascii, state.help, state.scroll);
+    help_panel(frame, area, ascii, " KEYS ", state.help, state.scroll);
+    const auto& header_region = plan.regions.front();
+    header(frame, header_region.box, snapshot, state, ascii);
+    const auto& footer_region = plan.regions.back();
+    footer(frame, footer_region.box, state, snapshot, plan, ascii);
+  } else if (state.mode == "explain") {
+    // The explain overlay is the help machinery over different content: the
+    // shown snapshot's availability story, built by the monitor per redraw.
+    const Box area{0, 1, width, height - 2};
+    help_panel(frame, area, ascii, " EXPLAIN ", state.explain, state.scroll);
     const auto& header_region = plan.regions.front();
     header(frame, header_region.box, snapshot, state, ascii);
     const auto& footer_region = plan.regions.back();

@@ -69,6 +69,22 @@ def host_environment_speaks():
     return None
 
 
+def host_absent_sections():
+    """Reasons `vitals info --plain --explain` reports for absent sections.
+
+    The overlay must name exactly those reasons for this host, so the pty
+    assertion derives them from the product's own one-shot report instead of
+    duplicating a /sys walk in Python.
+    """
+    try:
+        out = subprocess.run([BINARY, "info", "--plain", "--explain"], capture_output=True,
+                             text=True, timeout=30, check=False).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    return [m.group(1).strip() for line in out.splitlines()
+            if (m := re.match(r"^\w+\s+-\s+\[([^:]+): (.+)\]", line.strip()))]
+
+
 def hidden_names(text):
     """The panel names the footer reports as hidden, or an empty set."""
     match = re.search(r"\[\+\d+ hidden: ([a-z ]+)\]", text)
@@ -453,6 +469,46 @@ def main():
     check("esc restores every panel",
           "MEMORY" in text and "PROCESSES" in text and "z restore" not in text)
     session.send("t")  # the theme cycled into high contrast while zoomed
+    session.read_for(0.3)
+
+    # Explain overlay: e states what the sampler actually managed to read for
+    # the snapshot on screen — current/absent per section with the reason and
+    # source, tier ages, the sampling window.
+    session.send("e")
+    session.read_for(0.6)
+    text = session.text()
+    check("explain overlay replaces the panels",
+          "EXPLAIN" in text and "MEMORY" not in text and "PROCESSES" not in text)
+    check("explain overlay keeps the header and footer",
+          "load " in text and "focus:" in text)
+    check("explain names the sampling window", "sampling window" in text)
+    check("explain names a current section", "current" in text)
+    absent_reasons = host_absent_sections()
+    if absent_reasons:
+        check("explain names this host's absent sections with their reasons",
+              all(reason in text for reason in absent_reasons) and "absent" in text,
+              "missing " + ", ".join(r for r in absent_reasons if r not in text))
+    else:
+        check("explain lists the non-focusable sections too",
+              "gpu" in text and "environment" in text)
+    session.send("\x1b")
+    session.read_for(0.5)
+    text = session.text()
+    check("esc closes the explain overlay",
+          "EXPLAIN" not in text and "MEMORY" in text)
+
+    # Paused, the overlay explains the frozen snapshot; the footer keeps the
+    # paused-at timestamp visible while it is open.
+    session.send("p")
+    session.read_for(0.4)
+    session.send("e")
+    session.read_for(0.6)
+    text = session.text()
+    check("paused explain keeps the frozen timestamp visible", "[PAUSED @" in text)
+    check("paused explain names the frozen sections", "current" in text)
+    session.send("\x1b")
+    session.read_for(0.4)
+    session.send("p")
     session.read_for(0.3)
 
     session.send("5")

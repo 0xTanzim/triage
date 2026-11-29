@@ -9,7 +9,7 @@
 
 namespace vt {
 
-enum class Mode : std::uint8_t { Normal, Filter, Help, Detail };
+enum class Mode : std::uint8_t { Normal, Filter, Help, Detail, Explain };
 
 enum class Action : std::uint8_t {
   Quit,
@@ -24,6 +24,8 @@ enum class Action : std::uint8_t {
   ZoomToggle,
   HelpOpen,
   HelpClose,
+  ExplainOpen,
+  ExplainClose,
   OpenDetail,
   CloseDetail,
   ScrollUp,
@@ -58,6 +60,7 @@ inline std::span<const Binding> bindings() {
       {Mode::Normal, 't', Action::ThemeToggle, "cycle theme (default, light, high contrast)"},
       {Mode::Normal, 'z', Action::ZoomToggle, "zoom the focused panel (z or Esc restores)"},
       {Mode::Normal, '?', Action::HelpOpen, "show this help"},
+      {Mode::Normal, 'e', Action::ExplainOpen, "explain this snapshot's availability"},
       {Mode::Normal, '\r', Action::OpenDetail, "inspect every core (CPU focus)"},
       {Mode::Normal, '\n', Action::OpenDetail, "inspect every core (CPU focus)"},
       {Mode::Normal, 'j', Action::ScrollDown, "scroll down"},
@@ -81,6 +84,13 @@ inline std::span<const Binding> bindings() {
       {Mode::Help, 'k', Action::ScrollUp, "scroll the help up"},
       {Mode::Help, 'd', Action::PageDown, "page the help down"},
       {Mode::Help, 'u', Action::PageUp, "page the help up"},
+      {Mode::Explain, 'q', Action::ExplainClose, "close the explain overlay"},
+      {Mode::Explain, 'j', Action::ScrollDown, "scroll the explain overlay down"},
+      {Mode::Explain, 'k', Action::ScrollUp, "scroll the explain overlay up"},
+      {Mode::Explain, 'd', Action::PageDown, "page the explain overlay down"},
+      {Mode::Explain, 'u', Action::PageUp, "page the explain overlay up"},
+      {Mode::Explain, 'g', Action::ScrollTop, "jump to the first line"},
+      {Mode::Explain, 'G', Action::ScrollBottom, "jump to the last line"},
       {Mode::Detail, '\r', Action::CloseDetail, "close the core detail"},
       {Mode::Detail, '\n', Action::CloseDetail, "close the core detail"},
       {Mode::Detail, 'q', Action::CloseDetail, "close the core detail"},

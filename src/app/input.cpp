@@ -73,7 +73,7 @@ void detail_scroll_by(UiState& ui, int delta) {
 void scroll_active(UiState& ui, int delta) {
   if (ui.mode == Mode::Detail) {
     detail_scroll_by(ui, delta);
-  } else if (ui.mode == Mode::Normal || ui.mode == Mode::Help) {
+  } else if (ui.mode == Mode::Normal || ui.mode == Mode::Help || ui.mode == Mode::Explain) {
     scroll_by(ui, delta);
   }
 }
@@ -181,6 +181,15 @@ void apply(UiState& ui, Action action, char key, InputResult& result) {
       break;
     case Action::HelpOpen: ui.mode = Mode::Help; break;
     case Action::HelpClose: ui.mode = Mode::Normal; break;
+    case Action::ExplainOpen:
+      // Fresh content every open: the overlay always explains the snapshot
+      // that is on screen right now.
+      ui.scroll = 0;
+      ui.mode = Mode::Explain;
+      break;
+    case Action::ExplainClose:
+      if (ui.mode == Mode::Explain) ui.mode = Mode::Normal;
+      break;
     case Action::OpenDetail:
       // Enter is documented as "inspect every core" but only means that when
       // the CPU panel is focused; elsewhere it is harmless.
@@ -219,6 +228,8 @@ void apply_escape(UiState& ui, InputResult& result) {
     ui.filter = ui.filter_backup;
     ui.mode = Mode::Normal;
   } else if (ui.mode == Mode::Help) {
+    ui.mode = Mode::Normal;
+  } else if (ui.mode == Mode::Explain) {
     ui.mode = Mode::Normal;
   } else if (ui.zoomed) {
     // Modal overlays close first; in normal mode Esc restores every panel.

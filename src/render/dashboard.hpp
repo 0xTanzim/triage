@@ -55,8 +55,9 @@ struct NetSeries {
 enum class GlyphMode : std::uint8_t { Unicode, Ascii };
 
 struct DashboardState {
-  std::string mode{"normal"};  // normal | filter | help | detail
+  std::string mode{"normal"};  // normal | filter | help | detail | explain
   std::string_view help{};     // prebuilt key listing for the help overlay
+  std::string_view explain{};  // prebuilt explain lines for the shown snapshot
   std::string filter;
   SortColumn sort_column{SortColumn::Cpu};
   bool descending{true};
@@ -194,6 +195,14 @@ bool environment_speaks(const Snapshot& snapshot);
 
 Frame build_dashboard(int width, int height, const Snapshot& snapshot,
                       const DashboardState& state, GlyphMode glyphs);
+
+// The explain overlay's lines: one block per section stating what the sampler
+// actually managed to read — current/absent/down per section with the shared
+// reason vocabulary and the source attempted, slow tier ages, the sampling
+// window, and the partial gaps (missing rate windows, unreadable or
+// out-of-cpuset cores, the frequency source, dropped scans). Pure: built only
+// from the snapshot, so the overlay is correct under pause and sampler lag.
+[[nodiscard]] std::string explain_text(const Snapshot& snapshot, bool ascii);
 
 // The layout is computed once by the caller (the monitor needs the same plan
 // for hit-testing, so planning twice per redraw was wasted work).

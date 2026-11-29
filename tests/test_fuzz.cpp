@@ -144,6 +144,7 @@ VT_TEST(input_parser_survives_random_streams) {
       case Mode::Filter:
       case Mode::Help:
       case Mode::Detail:
+      case Mode::Explain:
         break;
     }
     for (const char c : ui.filter) {

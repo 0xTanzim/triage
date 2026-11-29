@@ -56,14 +56,17 @@ std::string format_interval(std::int64_t milliseconds) {
 
 DashboardState to_dashboard_state(const UiState& ui, const std::string& stale,
                                   const std::string& paused_at, const std::string& interval,
-                                  std::string_view help, std::span<const double> history,
+                                  std::string_view help, std::string_view explain,
+                                  std::span<const double> history,
                                   std::span<const NetSeries> net_history) {
   DashboardState state;
   state.help = help;
+  state.explain = explain;
   switch (ui.mode) {
     case Mode::Filter: state.mode = "filter"; break;
     case Mode::Help: state.mode = "help"; break;
     case Mode::Detail: state.mode = "detail"; break;
+    case Mode::Explain: state.mode = "explain"; break;
     default: state.mode = "normal"; break;
   }
   state.filter = ui.filter;
@@ -282,9 +285,13 @@ int run_monitor(const MonitorOptions& options) {
             if (const PanelSpec* spec = panel_for_focus(ui.focus)) zoomed.zoom = spec->id;
           }
           LayoutPlan plan = plan_layout(caps.width, caps.height, *shown, zoomed);
+          // The overlay explains the snapshot actually on screen, so it is
+          // rebuilt with every redraw; the string outlives the frame build.
+          const std::string explain =
+              ui.mode == Mode::Explain ? explain_text(*shown, caps.ascii()) : std::string{};
           Frame built = build_dashboard(
               caps.width, caps.height, *shown,
-              to_dashboard_state(ui, stale_age, paused_at, interval_text, help_lines,
+              to_dashboard_state(ui, stale_age, paused_at, interval_text, help_lines, explain,
                                  cpu_history.values(), net_series),
               glyphs, plan);
           ui.regions = std::move(plan.regions);
