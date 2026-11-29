@@ -6,6 +6,39 @@ No macOS host, no aarch64 sysroot with C++ headers, no musl-built libstdc++.
 Every row below was produced by a command in this repository on this host. Where
 something could not be verified, it says so instead of implying success.
 
+## How to re-run the matrix
+
+One command runs everything CI runs, in order:
+
+```sh
+./tests/ci_matrix.sh all          # every stage, then a summary table
+./tests/ci_matrix.sh sanitizers   # or any single stage
+```
+
+Stages: `strict` (warnings-as-errors build + full suite + fuzz), `fallbacks`
+(optional features disabled), `smoke` (release CLI contract + pty dashboard
+smokes), `sanitizers` (ASan/UBSan/TSan builds + suites), `containers` (musl
+static inside Alpine). Every stage records PASS, SKIP(reason) or FAIL; `all`
+exits non-zero only on FAIL. A stage whose toolchain piece is missing — the
+sanitizer runtime libraries on this host (see the recipe below) or Docker —
+skips loudly with the reason printed; a skip is never reported as a pass.
+`.github/workflows/ci.yml` runs these same stages through the same script, so
+the workflow cannot drift from what this document claims. On its first full
+local run the matrix caught a real defect (an unused test helper that only the
+warnings-as-errors build flags) and now reports:
+
+```
+strict           PASS
+fallbacks        PASS
+smoke            PASS
+sanitizers       PASS   (with the runtime libraries below; SKIP without)
+containers       PASS
+``` The desktop smoke
+stays outside the matrix: it needs a real desktop session (AT-SPI), not just a
+terminal. **CI status: the workflow is ready but this repository has no remote
+yet, so no remote CI run has ever happened — the classification below is
+CI-verified-locally (script on this host + containers), not CI-verified-remotely.**
+
 ## Built and executed here — verified
 
 | Check | Result |
@@ -13,21 +46,21 @@ something could not be verified, it says so instead of implying success.
 | `cmake --preset dev && cmake --build` | clean |
 | `cmake --preset strict` (full warning matrix, `-Werror`) | clean |
 | `cmake --preset fallbacks` (`std::expected` fallback path) | clean |
-| `vitals_tests` (dev / strict / fallbacks) | **295 passed, 0 failed** in each |
+| `vitals_tests` (dev / strict / fallbacks) | **305 passed, 0 failed** in each |
 | `ctest --test-dir build/strict` | 1/1 suite passed |
-| ASan (`detect_leaks=1`) | 295 passed, 0 findings |
-| UBSan (`halt_on_error=1`) | 295 passed, 0 findings |
-| TSan (`halt_on_error=1`) | 295 passed, 0 findings |
-| C++26 opt-in (`-DVITALS_CXX_STANDARD=26`) | build clean, 295 passed |
-| Fuzz, `VT_FUZZ_ITERS=100000` | passed (10.6 s) |
+| ASan (`detect_leaks=1`) | 305 passed, 0 findings |
+| UBSan (`halt_on_error=1`) | 305 passed, 0 findings |
+| TSan (`halt_on_error=1`) | 305 passed, 0 findings |
+| C++26 opt-in (`-DVITALS_CXX_STANDARD=26`) | build clean, 305 passed |
+| Fuzz parsers + pty input parser, `VT_FUZZ_ITERS=100000` | passed |
 | Guardrails fail on planted violations | `fopen(`, `kill(` and `htons(` each detected, then removed |
 | pty dashboard smoke, 69 checks | all passed on the dev and ASan binaries |
 | Desktop smoke (real ptyxis window, AT-SPI) | all 3 checks passed |
 | `vitals info`, `--plain`, `--json`, `--only`, `--explain` | run against this host |
 | Exit codes 0 / 1 / 2 / 3 and closed-pipe quiet exit | process-level tests |
 | Release build | 815 KiB, stripped 728 KiB (target < 3 MiB) |
-| Ubuntu 24.04 x86_64 container: strict build + tests | **295 passed** |
-| Alpine 3.22 x86_64 (musl) static: build + tests | **295 passed**, `file` statically linked, `ldd` not a dynamic executable, `info --json` valid on the host |
+| Ubuntu 24.04 x86_64 container: strict build + tests | **305 passed** |
+| Alpine 3.22 x86_64 (musl) static: build + tests | **305 passed**, `file` statically linked, `ldd` not a dynamic executable, `info --json` valid on the host |
 | Idle cost, 90 s run, pty 120×40 | **0.49 %** of one core, 6.0 MiB peak RSS |
 | Idle cost, 90 s in a real ptyxis window | 0.63 % of one core, 6.7 MiB RSS |
 

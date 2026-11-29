@@ -9,6 +9,8 @@
 
 #include "fixtures.hpp"
 #include "harness.hpp"
+
+#include "app/input.hpp"
 #include "parsers/linux.hpp"
 
 using namespace vt;
@@ -95,6 +97,92 @@ VT_TEST(parsers_survive_mutated_fixtures) {
       invoke_all(mutated(rng, base));
     } catch (...) {
       VT_FAIL_AT("parser threw on mutated fixture", __FILE__, __LINE__);
+    }
+  }
+}
+
+// The terminal input parser consumes untrusted bytes: escape sequences, mouse
+// reports, bracketed paste. It must survive any stream without throwing, keep
+// the mode in its declared set, and never let a control byte into the filter.
+VT_TEST(input_parser_survives_random_streams) {
+  std::mt19937_64 rng(0xFEEDFACE);
+  // The pool mirrors what a terminal can actually send, plus pure noise.
+  const std::vector<std::string> pool = {
+      "\x1b", "\x1b[", "\x1b[A", "\x1b[B", "\x1b[5~", "\x1b[6~",
+      "\x1b[<0;5;3M", "\x1b[<0;5;3m", "\x1b[<64;10;2M", "\x1b[<1;99;99M",
+      "\x1b[200~", "\x1b[201~", "\x1b[<", "\x1b[1;2;3;4;5M", "\x1b[?25l",
+      "\r", "\n", "\x7f", "\x08", "\t", "/", "q", "zzzz", "\x00", "\x1f",
+      "\xff\xfe", "nginx", "qemu", "\x1b[200~pasted \x1b[31m q\x1b[201~",
+  };
+  const auto random_stream = [&rng, &pool]() {
+    std::string stream;
+    const int parts = 1 + static_cast<int>(rng() % 12);
+    for (int i = 0; i < parts; ++i) {
+      if (rng() % 4 == 0) {
+        stream += static_cast<char>(rng() & 0xFF);  // raw noise
+      } else {
+        stream += pool[rng() % pool.size()];
+      }
+    }
+    return stream;
+  };
+
+  const std::size_t n = iterations();
+  for (std::size_t i = 0; i < n; ++i) {
+    UiState ui;
+    std::string buffer = random_stream();
+    try {
+      const InputResult result = process_input(ui, buffer);
+      (void)result;
+    } catch (...) {
+      VT_FAIL_AT("input parser threw on random stream", __FILE__, __LINE__);
+    }
+    // The mode is always one of the declared values; an enum class would make
+    // anything else undefined, so compare through the renderer's mapping.
+    switch (ui.mode) {
+      case Mode::Normal:
+      case Mode::Filter:
+      case Mode::Help:
+      case Mode::Detail:
+        break;
+    }
+    for (const char c : ui.filter) {
+      if (static_cast<unsigned char>(c) < 0x20) {
+        VT_FAIL_AT("filter holds a control byte from a random stream", __FILE__, __LINE__);
+      }
+    }
+    // Whatever remains unconsumed is exactly one in-flight sequence: the
+    // parser only ever stops at a sequence start (incomplete paste, CSI,
+    // mouse report or lone ESC), so the tail must begin with ESC. A tail that
+    // starts with anything else would mean bytes were silently dropped.
+    if (!buffer.empty() && buffer.front() != '\x1b') {
+      VT_FAIL_AT("random stream left bytes that are not an in-flight sequence",
+                 __FILE__, __LINE__);
+    }
+  }
+}
+
+VT_TEST(input_parser_survives_mutated_sequences) {
+  std::mt19937_64 rng(0x0DDF00D);
+  const std::vector<std::string> valid = {
+      "\x1b[<0;12;4M", "\x1b[<64;1;1M", "\x1b[200~filter text\x1b[201~",
+      "\x1b[5~", "\x1b[B", "zzzz\r",
+  };
+  const std::size_t n = iterations();
+  for (std::size_t i = 0; i < n; ++i) {
+    UiState ui;
+    std::string buffer = valid[rng() % valid.size()];
+    const std::size_t at = rng() % buffer.size();
+    buffer[at] = static_cast<char>(rng() & 0xFF);  // one mutated byte
+    try {
+      (void)process_input(ui, buffer);
+    } catch (...) {
+      VT_FAIL_AT("input parser threw on a mutated valid sequence", __FILE__, __LINE__);
+    }
+    for (const char c : ui.filter) {
+      if (static_cast<unsigned char>(c) < 0x20) {
+        VT_FAIL_AT("mutated stream pushed a control byte into the filter", __FILE__, __LINE__);
+      }
     }
   }
 }

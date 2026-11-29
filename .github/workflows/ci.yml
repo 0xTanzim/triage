@@ -1,5 +1,9 @@
 name: ci
 
+# Every job runs a stage of tests/ci_matrix.sh — the same stages
+# `tests/ci_matrix.sh all` runs locally. The script owns what verification
+# means; this file only schedules it. To add a check, add it to the script.
+
 on:
   push:
   pull_request:
@@ -9,52 +13,28 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-
-      - name: Configure (strict)
-        run: cmake --preset strict
-
-      - name: Build (warnings are errors)
-        run: cmake --build --preset strict
-
-      - name: Unit and contract tests
-        run: ctest --test-dir build/strict --output-on-failure
-
-      - name: Fuzz smoke
-        run: VT_FUZZ_ITERS=10000 ./build/strict/vitals_tests
-
-      - name: Configure (release)
-        run: cmake --preset release
-
-      - name: Build release
-        run: cmake --build --preset release
-
-      - name: CLI smoke
-        run: |
-          ./build/release/vitals --version
-          ./build/release/vitals info --json > /tmp/info.json
-          python3 -c "import json; json.load(open('/tmp/info.json'))"
-          ! ./build/release/vitals monitor < /dev/null
-
-      - name: Dashboard pty smoke (debug build with fault injection)
-        run: python3 tests/monitor_smoke.py build/strict/vitals
-
-      - name: Dashboard pty smoke (release build)
-        run: python3 tests/monitor_smoke.py build/release/vitals
+      - name: strict build, warnings as errors, full suite + fuzz
+        run: tests/ci_matrix.sh strict
+      - name: release CLI contract + pty dashboard smokes
+        run: tests/ci_matrix.sh smoke
 
   fallbacks:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - name: Configure with every optional feature disabled
-        run: cmake --preset fallbacks
-      - name: Build
-        run: cmake --build --preset fallbacks
-      - name: Tests
-        run: ctest --test-dir build/fallbacks --output-on-failure
+      - name: build with every optional feature disabled + suite
+        run: tests/ci_matrix.sh fallbacks
+
+  sanitizers:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: ASan, UBSan and TSan builds + suites
+        run: tests/ci_matrix.sh sanitizers
 
   musl-static:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - name: Build and verify the musl static artifact in Alpine
-        run: ./tests/musl_static_smoke.sh
+      - name: musl static build + tests inside Alpine
+        run: tests/ci_matrix.sh containers

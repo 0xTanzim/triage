@@ -17,7 +17,7 @@ vitals monitor   # live read-only dashboard
 | Linux musl static | **verified**: Alpine 3.22 container, statically linked, tests pass (`tests/musl_static_smoke.sh`) |
 | Linux aarch64 | **blocked**: no arm64 binfmt handler and no root to add one; exact evidence in `docs/verification.md` |
 | macOS (arm64/x86_64) | **not implemented** — adapters are a planned next step; no host or runner to verify |
-| Continuous integration | workflow present (`.github/workflows/ci.yml`), validated locally; no remote run |
+| Continuous integration | workflow runs the verification matrix stages through `tests/ci_matrix.sh`; no remote exists yet, so no remote run — the matrix is verified locally |
 | Sanitizers (ASan/UBSan/TSan) | **run and clean** (local runtime libraries, see `docs/verification.md`) |
 
 Nothing in this repository claims a platform works unless it was built and run
@@ -26,18 +26,28 @@ there. macOS support is explicitly absent rather than unverified code.
 ## Build
 
 ```sh
+./tests/ci_matrix.sh all  # the whole verification matrix in one command
+python3 tests/monitor_smoke.py build/dev/vitals   # pty: real escape stream
+
+# or any piece directly:
 cmake --preset dev        # Debug + tests
 cmake --build --preset dev
-./build/dev/vitals_tests  # 295 tests
+./build/dev/vitals_tests  # 305 tests
 ./build/dev/vitals info
 ```
+
+The matrix stages — strict, fallbacks, smoke, sanitizers, containers — are the
+same stages CI runs (`.github/workflows/ci.yml` calls the same script); a stage
+whose toolchain piece is missing skips with a printed reason, never silently.
+The desktop smoke needs a real desktop session, so it stays outside the matrix:
+`./tests/desktop_smoke.sh build/release/vitals`.
 
 Release:
 
 ```sh
 cmake --preset release
 cmake --build --preset release
-strip build/release/vitals   # ~716 KiB stripped
+strip build/release/vitals   # ~728 KiB stripped
 ```
 
 Requirements: a C++23 compiler (GCC 16.2 verified), CMake ≥ 3.28, Ninja.
@@ -166,7 +176,7 @@ terminal backend and renderer are in-house).
 
 ## Tests
 
-295 tests, including:
+305 tests, including:
 
 - pure-parser fixtures (real captures plus hostile synthetic cases), including
   `/proc/cpuinfo` two-socket, sparse-core and missing-topology captures
