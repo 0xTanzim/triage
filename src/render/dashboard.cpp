@@ -937,6 +937,12 @@ void process_panel(Frame& frame, const Box& box, const Snapshot& snapshot,
                                     : std::string{};
     badge = age.empty() ? std::format("{} procs{}", summary.total, dropped)
                         : std::format("{} procs{}  {}", summary.total, dropped, age);
+    // An accepted filter narrows the list silently unless the panel names it;
+    // while the field is open the footer prompt already shows the text.
+    if (!state.filter.empty() && state.mode != "filter") {
+      badge += ascii ? std::format(" | filter: {}", state.filter)
+                     : std::format(" \u00b7 filter: {}", state.filter);
+    }
   }
   panel_title(frame, box, "PROCESSES", badge, ascii, state.focus == 4);
   if (box.h < 3) return;
@@ -1232,7 +1238,12 @@ void footer(Frame& frame, const Box& box, const DashboardState& state, const Sna
 
   const std::string separator = ascii ? " | " : " \u00b7 ";
   std::string hint;
-  if (box.w >= 110) {
+  if (state.mode == "filter") {
+    // The prompt replaces the hint: mid-typing, the keys that matter are the
+    // ones that leave the field, and the text must be visible as it grows.
+    hint = joined(std::format("filter: {}_", state.filter), separator) +
+           joined("Enter apply", separator) + "Esc cancel";
+  } else if (box.w >= 110) {
     hint = joined("q quit", separator) + joined("p pause", separator) +
            joined("/ filter", separator) + joined("s sort", separator) +
            joined("r reverse", separator) + joined("t theme", separator) + "? help";
@@ -1485,8 +1496,14 @@ LayoutPlan plan_layout(int width, int height, const Snapshot& snapshot) {
   // stack the gauges on the left, so a long process list and every gauge are
   // visible at once. Narrow or short terminals keep the original single stack.
   if (width >= kWideLayoutWidth && height >= kWideLayoutHeight) {
-    constexpr int kLeftMin = 50;   // keeps a full down-reason line readable
-    const int left_w = std::clamp(width / 4, kLeftMin, 64);
+    // The gauge column keeps a workable minimum but grows with the terminal:
+    // a 240-column display gives the panels 80 cells, enough for the disk
+    // rates and second addresses narrow widths drop. 100 is the ceiling where
+    // the interior (96) reaches the IPv6 tier; beyond it the process table,
+    // which stretches only its command field, takes the rest.
+    constexpr int kGaugeMin = 50;
+    constexpr int kGaugeMax = 100;
+    const int left_w = std::clamp(width / 3, kGaugeMin, kGaugeMax);
     const Box interior{0, 1, width, height - 2};
     const auto column_boxes =
         split_cols(interior, std::vector<SplitSpec>{{left_w, 0}, {-1, 1}});
@@ -1620,30 +1637,24 @@ LayoutPlan plan_layout(int width, int height, const Snapshot& snapshot) {
     // visible card instead of leaving unpainted canvas inside the column: the
     // panels must tile the interior, and a bordered card that is taller than
     // its readings is honest about having room.
+    // Surplus height goes to the visible cards, each capped at the rows its
+    // data can honestly fill. Whatever no card wants becomes plain canvas at
+    // the bottom of the column: it reads as "the gauges end here", never as a
+    // bordered box of blank rows pretending to be a panel.
+    int canvas_height = 0;
     if (const int leftover = left.h - left_total(); leftover > 0) {
-      if (show_sensors) {
-        sensors_height += leftover;
-      } else if (show_gpu) {
-        // The GPU card absorbs what it can; the rest flows on so the column
-        // still tiles exactly.
-        const int grow = std::min(leftover, std::max(0, gpu_max - gpu_height));
-        gpu_height += grow;
-        if (const int rest = leftover - grow; rest > 0) {
-          if (net_mode == PanelMode::Full) {
-            net_full += rest;
-          } else if (disk_mode == PanelMode::Full) {
-            disk_full += rest;
-          } else {
-            mem_height += rest;
-          }
-        }
-      } else if (net_mode == PanelMode::Full) {
-        net_full += leftover;
-      } else if (disk_mode == PanelMode::Full) {
-        disk_full += leftover;
-      } else {
-        mem_height += leftover;
-      }
+      int pending = leftover;
+      const auto absorb = [&pending](int& card, int max) {
+        const int grow = std::min(pending, std::max(0, max - card));
+        card += grow;
+        pending -= grow;
+      };
+      if (show_sensors) absorb(sensors_height, sensors_max);
+      if (pending > 0 && show_gpu) absorb(gpu_height, gpu_max);
+      if (pending > 0 && net_mode == PanelMode::Full) absorb(net_full, net_max);
+      if (pending > 0 && disk_mode == PanelMode::Full) absorb(disk_full, disk_max);
+      if (pending > 0) absorb(mem_height, kMemMax);
+      canvas_height = pending;
     }
 
     plan.regions.push_back({PanelId::Header, -1, Box{0, 0, width, 1}});
@@ -1653,6 +1664,7 @@ LayoutPlan plan_layout(int width, int height, const Snapshot& snapshot) {
     if (show_sensors) specs.push_back({sensors_height, 0});
     if (show_gpu) specs.push_back({gpu_height, 0});
     if (show_environment) specs.push_back({environment_height, 0});
+    if (canvas_height > 0) specs.push_back({canvas_height, 0});
     specs.push_back({-1, 0});  // anything the sacrifice rounds down to zero
     const auto left_boxes = split_rows(left, specs);
     std::size_t i = 0;
@@ -1664,6 +1676,7 @@ LayoutPlan plan_layout(int width, int height, const Snapshot& snapshot) {
     if (show_sensors) plan.regions.push_back({PanelId::Sensors, -1, left_boxes[i++]});
     if (show_gpu) plan.regions.push_back({PanelId::Gpu, -1, left_boxes[i++]});
     if (show_environment) plan.regions.push_back({PanelId::Environment, -1, left_boxes[i++]});
+    if (canvas_height > 0) plan.regions.push_back({PanelId::Canvas, -1, left_boxes[i++]});
     plan.regions.push_back({PanelId::Processes, 4, right});
     plan.regions.push_back({PanelId::Footer, -1, Box{0, height - 1, width, 1}});
     return plan;
@@ -1854,6 +1867,8 @@ Frame build_dashboard(int width, int height, const Snapshot& snapshot,
       case PanelId::Environment:
         environment_panel(frame, region.box, snapshot, ascii, false);
         break;
+      case PanelId::Canvas:
+        break;  // deliberate emptiness: the background fill shows through
       case PanelId::Footer: footer(frame, region.box, state, snapshot, plan, ascii); break;
       default: break;
     }

@@ -28,7 +28,7 @@ there. macOS support is explicitly absent rather than unverified code.
 ```sh
 cmake --preset dev        # Debug + tests
 cmake --build --preset dev
-./build/dev/vitals_tests  # 288 tests
+./build/dev/vitals_tests  # 295 tests
 ./build/dev/vitals info
 ```
 
@@ -81,6 +81,14 @@ own tier age the same way. A scan that hit the process cap says so
 (`447 procs (+12 dropped)`). Panels that do not fit are summarised to one
 line, then dropped with `[+2 hidden: disk network]` in the footer — never
 silently.
+
+On terminals wider than 110 columns the gauge column grows with the window
+(up to 100 cells) instead of staying at its minimum, every card keeps only
+the rows its data needs, and surplus height is left blank rather than drawn
+as a stretched empty box. Filter mode shows a prompt in the footer
+(`filter: text_ · Enter apply · Esc cancel`) so the mode and its exit are
+always visible, and an accepted filter is named on the process panel until
+it is cleared.
 
 Data the sampler already measures gets a surface: a GPU card lists each
 adapter (model when the PCI database knows it, device id otherwise), an
@@ -158,7 +166,7 @@ terminal backend and renderer are in-house).
 
 ## Tests
 
-288 tests, including:
+295 tests, including:
 
 - pure-parser fixtures (real captures plus hostile synthetic cases), including
   `/proc/cpuinfo` two-socket, sparse-core and missing-topology captures

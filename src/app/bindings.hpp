@@ -51,7 +51,7 @@ inline std::span<const Binding> bindings() {
   static constexpr Binding kTable[] = {
       {Mode::Normal, 'q', Action::Quit, "quit"},
       {Mode::Normal, 'p', Action::Pause, "pause / resume"},
-      {Mode::Normal, '/', Action::FilterStart, "filter processes"},
+      {Mode::Normal, '/', Action::FilterStart, "filter processes (Enter apply, Esc cancel)"},
       {Mode::Normal, 's', Action::SortNext, "sort by the next column"},
       {Mode::Normal, 'r', Action::SortReverse, "reverse the sort order"},
       {Mode::Normal, 't', Action::ThemeToggle, "cycle theme (default, light, high contrast)"},

@@ -1815,3 +1815,159 @@ VT_TEST(process_badge_names_dropped_processes_only_when_there_are_any) {
   const auto aged = render(build_dashboard(80, 24, overflow, DashboardState{}, plain_caps()));
   VT_CHECK(aged.find("100 procs (+12 dropped)  5s") != std::string::npos);
 }
+
+// --- wide-layout balance and filter-mode visibility.
+
+int left_column_width(const LayoutPlan& plan) {
+  for (const auto& region : plan.regions) {
+    if (region.panel == PanelId::Cpu) return region.box.w;
+  }
+  return 0;
+}
+
+VT_TEST(gauge_column_grows_with_width_and_caps) {
+  const std::pair<int, int> expected[] = {{110, 50}, {120, 50}, {180, 60},
+                                          {220, 73}, {240, 80}, {300, 100}, {318, 100}};
+  for (const auto& [width, want] : expected) {
+    const auto plan = plan_layout(width, 40, fake_snapshot());
+    VT_CHECK_EQ(left_column_width(plan), want);
+  }
+}
+
+VT_TEST(surplus_height_becomes_canvas_not_a_stretched_box) {
+  // One interface, one mount, no sensors, no GPU: nothing can honestly use
+  // 31 spare rows, so the cards stay at their maxima and the rest is canvas.
+  const auto plan = plan_layout(180, 50, fake_snapshot());
+  int net_height = 0;
+  int canvas_height = 0;
+  for (const auto& region : plan.regions) {
+    if (region.panel == PanelId::Network) net_height = region.box.h;
+    if (region.panel == PanelId::Canvas) canvas_height = region.box.h;
+  }
+  VT_CHECK_EQ(net_height, 3);  // title + one interface row + border, not 34
+  VT_CHECK_EQ(canvas_height, 31);
+  check_frame_invariants(build_dashboard(180, 50, fake_snapshot(), DashboardState{}, plain_caps(),
+                                         plan),
+                         plan, 180, 50);
+  // Canvas is never named: not in the hidden list, not focusable.
+  VT_CHECK(plan.hidden.empty());
+  VT_CHECK(panel_for_focus(-1) == nullptr || panel_for_focus(-1)->id != PanelId::Canvas);
+  const auto text = render(build_dashboard(180, 50, fake_snapshot(), DashboardState{}, plain_caps(), plan));
+  VT_CHECK(text.find("hidden: canvas") == std::string::npos);
+}
+
+VT_TEST(canvas_region_renders_nothing_but_background) {
+  const auto plan = plan_layout(180, 50, fake_snapshot());
+  const auto frame = build_dashboard(180, 50, fake_snapshot(), DashboardState{}, plain_caps(), plan);
+  for (const auto& region : plan.regions) {
+    if (region.panel != PanelId::Canvas) continue;
+    for (int y = region.box.y; y < region.box.y + region.box.h; ++y) {
+      const std::string row = row_text(frame, y);
+      const std::string trimmed = row.substr(static_cast<std::size_t>(region.box.x),
+                                             static_cast<std::size_t>(region.box.w));
+      VT_CHECK(trimmed.find_first_not_of(' ') == std::string::npos);
+    }
+  }
+}
+
+VT_TEST(filler_caps_apply_when_cards_speak) {
+  Snapshot snapshot = fake_snapshot();
+  SensorSet sensors;
+  sensors.temps.push_back({"Package id 0", 87.0});
+  snapshot.sensors = Metric<SensorSet>::ok(std::move(sensors), SourceId{"/sys/class/hwmon"});
+  snapshot.gpus = Metric<std::vector<GpuInfo>>::ok(
+      std::vector<GpuInfo>{GpuInfo{"NVIDIA", "0x2684", "nvidia", "GeForce", true}},
+      SourceId{"/sys/class/drm"});
+  EnvironmentInfo env;
+  env.container = true;
+  snapshot.environment = Metric<EnvironmentInfo>::ok(env, SourceId{"test"});
+
+  const auto plan = plan_layout(180, 50, snapshot);
+  int sensors_height = 0;
+  int gpu_height = 0;
+  int canvas_height = 0;
+  for (const auto& region : plan.regions) {
+    if (region.panel == PanelId::Sensors) sensors_height = region.box.h;
+    if (region.panel == PanelId::Gpu) gpu_height = region.box.h;
+    if (region.panel == PanelId::Canvas) canvas_height = region.box.h;
+  }
+  // Two temps + no battery/fans: sensors_max = 2 + 2. One adapter: gpu 3.
+  VT_CHECK(sensors_height <= 4);
+  VT_CHECK(gpu_height <= 3);
+  VT_CHECK(canvas_height >= 0);
+  check_frame_invariants(build_dashboard(180, 50, snapshot, DashboardState{}, plain_caps(), plan),
+                         plan, 180, 50);
+}
+
+VT_TEST(filter_prompt_shows_while_the_field_is_open) {
+  DashboardState filtering;
+  filtering.mode = "filter";
+  filtering.filter = "zzz";
+  const auto plan = plan_layout(120, 40, fake_snapshot());
+  const auto frame = build_dashboard(120, 40, fake_snapshot(), filtering, plain_caps(), plan);
+  const auto footer = region_text(frame, plan, PanelId::Footer);
+  VT_CHECK(footer.find("filter: zzz_") != std::string::npos);
+  VT_CHECK(footer.find("Enter apply") != std::string::npos);
+  VT_CHECK(footer.find("Esc cancel") != std::string::npos);
+  VT_CHECK(footer.find("q quit") == std::string::npos);  // the hint made way
+
+  // An empty field still names the mode.
+  DashboardState empty_field;
+  empty_field.mode = "filter";
+  const auto empty_frame =
+      build_dashboard(120, 40, fake_snapshot(), empty_field, plain_caps(), plan);
+  VT_CHECK(region_text(empty_frame, plan, PanelId::Footer).find("filter: _") != std::string::npos);
+
+  // Normal mode keeps the hints and shows no prompt.
+  const auto normal = region_text(
+      build_dashboard(120, 40, fake_snapshot(), DashboardState{}, plain_caps(), plan),
+      plan, PanelId::Footer);
+  VT_CHECK(normal.find("filter: ") == std::string::npos);
+  VT_CHECK(normal.find("q quit") != std::string::npos);
+
+  // ASCII: same shapes, no Unicode.
+  const auto ascii_footer = region_text(
+      build_dashboard(120, 40, fake_snapshot(), filtering, plain_caps(false), plan),
+      plan, PanelId::Footer);
+  VT_CHECK(ascii_footer.find("filter: zzz_") != std::string::npos);
+  VT_CHECK(ascii_footer.find("Enter apply") != std::string::npos);
+  for (const char c : ascii_footer) {
+    VT_CHECK(static_cast<unsigned char>(c) < 0x80);
+  }
+}
+
+VT_TEST(active_filter_is_named_on_the_process_badge) {
+  DashboardState filtered;
+  filtered.filter = "nginx";
+  const auto plan = plan_layout(120, 40, fake_snapshot());
+  const auto frame = build_dashboard(120, 40, fake_snapshot(), filtered, plain_caps(), plan);
+  const auto processes = region_text(frame, plan, PanelId::Processes);
+  VT_CHECK(processes.find("filter: nginx") != std::string::npos);
+  VT_CHECK(processes.find("100 procs") != std::string::npos);
+
+  // While the field is open the footer prompt carries the text instead.
+  DashboardState editing = filtered;
+  editing.mode = "filter";
+  const auto editing_frame =
+      build_dashboard(120, 40, fake_snapshot(), editing, plain_caps(), plan);
+  VT_CHECK(region_text(editing_frame, plan, PanelId::Processes).find("filter: nginx") ==
+           std::string::npos);
+  VT_CHECK(region_text(editing_frame, plan, PanelId::Footer).find("filter: nginx_") !=
+           std::string::npos);
+
+  // An empty filter adds nothing.
+  const auto plain_text = region_text(
+      build_dashboard(120, 40, fake_snapshot(), DashboardState{}, plain_caps(), plan),
+      plan, PanelId::Processes);
+  VT_CHECK(plain_text.find("filter:") == std::string::npos);
+}
+
+VT_TEST(frame_invariants_hold_at_wide_and_ultrawide_sizes) {
+  for (const auto& size : {std::pair{180, 50}, std::pair{318, 80}}) {
+    const auto snapshot = fake_machine(FakeMachine{.cores = 8, .sockets = 2});
+    const auto plan = plan_layout(size.first, size.second, snapshot);
+    const auto frame =
+        build_dashboard(size.first, size.second, snapshot, DashboardState{}, plain_caps(), plan);
+    check_frame_invariants(frame, plan, size.first, size.second);
+  }
+}

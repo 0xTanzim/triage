@@ -13,21 +13,21 @@ something could not be verified, it says so instead of implying success.
 | `cmake --preset dev && cmake --build` | clean |
 | `cmake --preset strict` (full warning matrix, `-Werror`) | clean |
 | `cmake --preset fallbacks` (`std::expected` fallback path) | clean |
-| `vitals_tests` (dev / strict / fallbacks) | **288 passed, 0 failed** in each |
+| `vitals_tests` (dev / strict / fallbacks) | **295 passed, 0 failed** in each |
 | `ctest --test-dir build/strict` | 1/1 suite passed |
-| ASan (`detect_leaks=1`) | 288 passed, 0 findings |
-| UBSan (`halt_on_error=1`) | 288 passed, 0 findings |
-| TSan (`halt_on_error=1`) | 288 passed, 0 findings |
-| C++26 opt-in (`-DVITALS_CXX_STANDARD=26`) | build clean, 288 passed |
+| ASan (`detect_leaks=1`) | 295 passed, 0 findings |
+| UBSan (`halt_on_error=1`) | 295 passed, 0 findings |
+| TSan (`halt_on_error=1`) | 295 passed, 0 findings |
+| C++26 opt-in (`-DVITALS_CXX_STANDARD=26`) | build clean, 295 passed |
 | Fuzz, `VT_FUZZ_ITERS=100000` | passed (10.6 s) |
 | Guardrails fail on planted violations | `fopen(`, `kill(` and `htons(` each detected, then removed |
-| pty dashboard smoke, 63 checks | all passed on the dev and ASan binaries |
+| pty dashboard smoke, 69 checks | all passed on the dev and ASan binaries |
 | Desktop smoke (real ptyxis window, AT-SPI) | all 3 checks passed |
 | `vitals info`, `--plain`, `--json`, `--only`, `--explain` | run against this host |
 | Exit codes 0 / 1 / 2 / 3 and closed-pipe quiet exit | process-level tests |
 | Release build | 815 KiB, stripped 728 KiB (target < 3 MiB) |
-| Ubuntu 24.04 x86_64 container: strict build + tests | **288 passed** |
-| Alpine 3.22 x86_64 (musl) static: build + tests | **288 passed**, `file` statically linked, `ldd` not a dynamic executable, `info --json` valid on the host |
+| Ubuntu 24.04 x86_64 container: strict build + tests | **295 passed** |
+| Alpine 3.22 x86_64 (musl) static: build + tests | **295 passed**, `file` statically linked, `ldd` not a dynamic executable, `info --json` valid on the host |
 | Idle cost, 90 s run, pty 120×40 | **0.49 %** of one core, 6.0 MiB peak RSS |
 | Idle cost, 90 s in a real ptyxis window | 0.63 % of one core, 6.7 MiB RSS |
 
@@ -104,13 +104,28 @@ these measurements requires a many-core host.
 `build/bench_cores` (disposable): 2,100 iterations of `plan_layout` +
 `build_dashboard` + a full `render_frame` encode. The fixture speaks through
 both context cards (four GPU adapters, container with cgroup limits), so the
-measured frame includes them.
+measured frame includes them. The 2026-11-29 wide-layout rework (gauge column
+`clamp(width/3, 50, 100)`, capped card filler, canvas remainder) is included.
 
 | Measure | Result | Budget |
 |---|---|---|
-| layout + frame + encode | **0.29 ms/frame** | ≤ 1 ms |
-| peak `VmRSS` of the benchmark process | **4.6 MiB** | ≤ 8 MiB |
+| layout + frame + encode | **0.33–0.43 ms/frame** (desktop load average ~3.4 during the run; 0.29 ms was measured idle earlier the same day) | ≤ 1 ms |
+| peak `VmRSS` of the benchmark process | **4.7 MiB** | ≤ 8 MiB |
 | stripped release binary | **728 KiB** | ≤ 800 KiB |
+
+## Wide-layout balance and filter visibility — measured
+
+Reproduced before fixing, verified after (all frames rendered by
+`plan_layout` + `build_dashboard`, no /proc):
+
+| Property | Before | After | Verified by |
+|---|---|---|---|
+| Gauge column at 180×50 | 50 of 180 columns (28 %) | 60 (33 %) | plan test (50→60→73→80→100 across 110/180/220/240/300) |
+| Gauge column at 240×60 | 60 (25 %) | 80 (33 %) | plan test; disk rates fit the wider column |
+| NETWORK box, 1 interface, 180×50 | 34 bordered rows, 95 % blank | 3 rows (its data) + 31 rows of plain canvas | unit + canvas-renders-nothing test |
+| Card growth | leftover to one card, unbounded | every card capped at its data max | filler-caps test with sensors/GPU speaking |
+| Filter mode visibility | none (mode invisible on screen) | footer `filter: text_ · Enter apply · Esc cancel` while typing | unit + pty (prompt shows, q types as text, Esc restores) |
+| Accepted filter | invisible once accepted | process badge names it (`100 procs · filter: nginx`) until cleared | unit + pty |
 
 ## Data surfaces — rendered where the sampler already measured
 

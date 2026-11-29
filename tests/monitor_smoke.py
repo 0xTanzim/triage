@@ -361,6 +361,35 @@ def main():
     check("clearing the filter restores the list",
           "no match" not in session.text() and "PROCESSES" in session.text())
 
+    # Filter mode must be visible and escapable: the prompt names the mode,
+    # echoes the text, and shows the keys that leave it.
+    session.send("/zz")
+    session.read_for(0.5)
+    text = session.text()
+    check("filter prompt shows while typing", "filter: zz_" in text)
+    session.send("q")
+    session.read_for(0.5)
+    text = session.text()
+    check("q types into the filter", "filter: zzq_" in text)
+    check("q inside the filter does not quit", "PROCESSES" in text)
+    session.send("\x1b")
+    session.read_for(0.6)
+    text = session.text()
+    check("esc leaves filter mode and restores the list",
+          "filter: " not in text and "no match" not in text and "PROCESSES" in text)
+
+    session.send("/zz\r")
+    session.read_for(0.6)
+    text = session.text()
+    check("accepted filter is named on the panel", "filter: zz" in text)
+    session.send("/")
+    session.read_for(0.3)
+    session.send("\x7f\x7f\r")  # erase the reopened text and accept: cleared
+    session.read_for(0.6)
+    text = session.text()
+    check("clearing the filter removes the badge",
+          "filter:" not in text and "PROCESSES" in text)
+
     session.send("s")
     session.read_for(0.4)
     # The sort mark is an arrow in a UTF-8 terminal and ^/v in ASCII mode.

@@ -90,6 +90,7 @@ enum class PanelId : std::uint8_t {
   Sensors,
   Gpu,
   Environment,
+  Canvas,  // deliberate emptiness: not a panel, never focusable or hidden-named
 };
 
 // One table for panel identity, focus index and footer name. Adding a panel
