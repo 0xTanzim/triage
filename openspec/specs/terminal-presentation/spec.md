@@ -57,6 +57,10 @@ The layout SHALL remain usable at 80×24, SHALL collapse panels in a defined pri
 - **WHEN** the gauge cards cannot fill the gauge column's height
 - **THEN** each card keeps at most the rows its data needs and any remainder is plain canvas, so no bordered card is mostly empty rows
 
+#### Scenario: Sensor card rows match its data
+- **WHEN** the sensors source includes stopped fans that the card does not render
+- **THEN** the card's height counts only the rows it renders and no interior row is blank
+
 #### Scenario: Ultrawide terminal
 - **WHEN** the terminal is 220 columns wide
 - **THEN** both columns use their width for data — wider gauge panels and additional process columns — and content is not padded with empty margins
@@ -137,3 +141,18 @@ While a panel is zoomed, it SHALL span the whole dashboard interior between the 
 #### Scenario: Zoom below minimum size
 - **WHEN** the terminal is smaller than the minimum usable size
 - **THEN** the too-small message is shown exactly as unzoomed, regardless of zoom state
+
+### Requirement: Bars agree with their values
+A bar SHALL render at least one filled cell for any nonzero value when its track fits, and no filled cells for exactly zero; a value and its bar SHALL never disagree about whether the value is zero.
+
+#### Scenario: Small nonzero load
+- **WHEN** a core reports 8% and the bar track has four cells
+- **THEN** the bar shows at least one filled cell next to the printed 8%
+
+#### Scenario: Exact zero
+- **WHEN** a core reports exactly 0%
+- **THEN** the bar has no filled cells and the printed value says 0%
+
+#### Scenario: ASCII mode
+- **WHEN** the terminal uses glyph fallback
+- **THEN** the bar agreement holds with ASCII fill glyphs
