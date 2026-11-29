@@ -254,7 +254,7 @@ VT_TEST(dashboard_header_shows_host_os_load_uptime_and_interval) {
 }
 
 VT_TEST(dashboard_shows_every_panel_at_standard_and_narrow_sizes) {
-  for (const auto& size : {std::pair{120, 40}, std::pair{80, 24}, std::pair{72, 20}}) {
+  for (const auto& size : {std::pair{120, 40}, std::pair{80, 24}}) {
     const auto frame = build_dashboard(size.first, size.second, fake_snapshot(), DashboardState{},
                                        plain_caps());
     const auto text = render(frame);
@@ -265,6 +265,20 @@ VT_TEST(dashboard_shows_every_panel_at_standard_and_narrow_sizes) {
     VT_CHECK(text.find("[+") == std::string::npos);  // nothing dropped
     VT_CHECK(widest_line(text) <= size.first);
   }
+  // At 72x20 the disk and network panels collapse to their one-line summaries
+  // first, which is what keeps every core individually visible
+  // (dashboard-render-fixes): no panel is lost and every core is shown.
+  const Snapshot snapshot = fake_snapshot();
+  const auto plan = plan_layout(72, 20, snapshot);
+  const auto frame = build_dashboard(72, 20, snapshot, DashboardState{}, plain_caps(), plan);
+  const auto text = render(frame);
+  VT_CHECK(text.find("MEMORY") != std::string::npos);
+  VT_CHECK(text.find(" DISK ") != std::string::npos);  // compact summary
+  VT_CHECK(text.find(" NET ") != std::string::npos);   // compact summary
+  VT_CHECK(text.find("PROCESSES") != std::string::npos);
+  VT_CHECK(text.find("[+") == std::string::npos);
+  require_core_coverage(frame, plan, 4);
+  VT_CHECK(widest_line(text) <= 72);
 }
 
 VT_TEST(dashboard_summarises_low_priority_panels_when_short) {
@@ -318,15 +332,17 @@ VT_TEST(dashboard_keeps_a_multi_row_process_table_at_eighty_by_twenty_four) {
 }
 
 VT_TEST(dashboard_at_the_minimum_size_keeps_the_summaries_and_drops_processes) {
-  const auto frame = build_dashboard(60, 10, fake_snapshot(), DashboardState{}, plain_caps());
+  const Snapshot snapshot = fake_snapshot();
+  const auto plan = plan_layout(60, 10, snapshot);
+  const auto frame = build_dashboard(60, 10, snapshot, DashboardState{}, plain_caps(), plan);
   const auto text = render(frame);
   VT_CHECK(text.find("CPU") != std::string::npos);
   VT_CHECK(text.find("MEMORY") != std::string::npos);
-  VT_CHECK(text.find(" DISK / 40%") != std::string::npos);
-  VT_CHECK(text.find(" NET eth0") != std::string::npos);
-  // The process table is the only thing that cannot be summarised, so it is
-  // what gives way at the documented minimum, and the footer says so.
-  VT_CHECK(text.find("hidden: processes") != std::string::npos);
+  VT_CHECK(text.find(" NET eth0") != std::string::npos);  // the network summary stays
+  // The process table and the disk gauge are the last things off the screen;
+  // the footer names them, and the core representation is what was bought.
+  VT_CHECK(text.find("hidden: processes disk") != std::string::npos);
+  require_core_coverage(frame, plan, 4);
   VT_CHECK(widest_line(text) <= 60);
 }
 
@@ -971,8 +987,10 @@ VT_TEST(cpu_plan_budget_bounds_the_panel_and_keeps_the_cores_visible) {
   eight.cores = 8;
   const auto s8 = fake_machine(eight);
   const auto plan = plan_layout(80, 24, s8);
-  VT_CHECK(plan.cpu.mode == CpuViewMode::Cells);  // one row of eight labels
-  VT_CHECK_EQ(plan.cpu.tier, 0);
+  VT_CHECK(plan.cpu.mode == CpuViewMode::Cells);
+  // Disk and network compacted to their summaries, so the widest cell tier —
+  // bar and frequency — still fits two rows of eight cores.
+  VT_CHECK_EQ(plan.cpu.tier, 2);
   VT_CHECK_EQ(plan.cpu.shown, 8);
   VT_CHECK_EQ(plan.cpu.hidden, 0);
 }
@@ -1058,10 +1076,13 @@ VT_TEST(cpu_summary_names_the_hidden_count_and_the_busiest_cores) {
   machine.cores = 128;
   machine.sockets = 2;
   const auto snapshot = fake_machine(machine);
-  const auto plan = plan_layout(80, 24, snapshot);
+  // 60x10 is the minimum size: with 128 cores even the heat strip cannot fit,
+  // so the summary tier is the honest last resort (dashboard-render-fixes).
+  const auto plan = plan_layout(60, 10, snapshot);
   VT_CHECK(plan.cpu.mode == CpuViewMode::Summary);
+  VT_CHECK_EQ(plan.cpu.hidden, 128);
   const auto frame =
-      build_dashboard(80, 24, snapshot, DashboardState{}, plain_caps(), plan);
+      build_dashboard(60, 10, snapshot, DashboardState{}, plain_caps(), plan);
   const std::string text = render(frame);
   const std::string content = cpu_content_text(frame, plan);
   VT_CHECK(text.find("0/128 shown") != std::string::npos);
@@ -1601,8 +1622,11 @@ VT_TEST(disk_rates_drop_before_the_bar_and_show_no_placeholder) {
   disks[0].read_bps = std::nullopt;
   disks[0].write_bps = std::nullopt;
   snapshot.disks = Metric<std::vector<DiskSample>>::ok(std::move(disks), SourceId{"test"});
-  const auto no_plan = plan_layout(80, 24, snapshot);
-  const auto no_frame = build_dashboard(80, 24, snapshot, DashboardState{}, plain_caps(), no_plan);
+  // The rate tiers live in the full disk table. 100x28 renders it (at 80x24
+  // the disk compacts to its summary line to keep the cores visible, and the
+  // compact path has no rates by design).
+  const auto no_plan = plan_layout(100, 28, snapshot);
+  const auto no_frame = build_dashboard(100, 28, snapshot, DashboardState{}, plain_caps(), no_plan);
   // Scoped to the disk panel: stray "r " letters live in process names and the
   // footer hints, so the panel region is the honest scope.
   const auto disk_text = region_text(no_frame, no_plan, PanelId::Disk);
@@ -1612,7 +1636,7 @@ VT_TEST(disk_rates_drop_before_the_bar_and_show_no_placeholder) {
   auto half = *snapshot.disks;
   half[0].read_bps = 1024.0;
   snapshot.disks = Metric<std::vector<DiskSample>>::ok(std::move(half), SourceId{"test"});
-  const auto one_sided = render(build_dashboard(80, 24, snapshot, DashboardState{}, plain_caps()));
+  const auto one_sided = render(build_dashboard(100, 28, snapshot, DashboardState{}, plain_caps()));
   VT_CHECK(one_sided.find("r 1.0 KiB/s") == std::string::npos);
 
   // Per-mount independence: a second mount without rates stays quiet while the
@@ -1626,7 +1650,7 @@ VT_TEST(disk_rates_drop_before_the_bar_and_show_no_placeholder) {
   two[0].read_bps = std::nullopt;
   two[0].write_bps = std::nullopt;
   snapshot.disks = Metric<std::vector<DiskSample>>::ok(std::move(two), SourceId{"test"});
-  const auto mixed = render(build_dashboard(80, 24, snapshot, DashboardState{}, plain_caps()));
+  const auto mixed = render(build_dashboard(100, 28, snapshot, DashboardState{}, plain_caps()));
   VT_CHECK(mixed.find("r 1.0 KiB/s w 512 B/s") != std::string::npos);
   // The compact one-line summary is unchanged by any of this.
   const auto summary = render(build_dashboard(80, 14, snapshot, DashboardState{}, plain_caps()));
@@ -2166,4 +2190,415 @@ VT_TEST(explain_overlay_survives_ascii_mode) {
   const auto text = render(build_dashboard(80, 24, snapshot, state, plain_caps(false)));
   VT_CHECK(text.find("EXPLAIN") != std::string::npos);
   VT_CHECK(text.find("cpu - current") != std::string::npos);
+}
+
+// --- overlay replacement completeness (dashboard-render-fixes) ---------------
+
+namespace {
+
+std::string row_slice(const vt::Frame& frame, int y, int x0, int x1) {
+  std::string out;
+  for (int x = x0; x <= x1 && x < frame.width(); ++x) {
+    const auto& cell = frame.at(x, y);
+    if (!cell.continuation) out += cell.text;
+  }
+  return out;
+}
+
+// An overlay box spans the interior band: rows 0 and height-1 keep the header
+// and footer, so its content is rows 2..height-3 between the border columns.
+std::string overlay_interior(const vt::Frame& frame) {
+  std::string out;
+  for (int y = 2; y + 2 < frame.height(); ++y) {
+    out += row_slice(frame, y, 1, frame.width() - 2);
+    out += '\n';
+  }
+  return out;
+}
+
+// A dashboard worth bleeding: process rows, memory gauges and mount rows are
+// all present behind the overlay.
+Snapshot busy_dashboard_snapshot() {
+  return with_processes_on(fake_snapshot(),
+                           {process(4242, "bleedproc", "bleeduser", 42.0, 512),
+                            process(5353, "secondproc", "bleeduser", 12.0, 256)});
+}
+
+void require_clean_interior(const vt::Frame& frame, bool ascii) {
+  const std::string interior = overlay_interior(frame);
+  for (const std::string_view token : {"bleedproc", "secondproc", "bleeduser", "GiB",
+                                       "PROCESSES", "MEMORY", "NETWORK", "DISK"}) {
+    if (interior.find(token) != std::string::npos) {
+      throw vt::test::Failure(
+          std::format("overlay interior still shows '{}':\n{}", token, interior));
+    }
+  }
+  // Borders from the panels underneath are the other half of the bleed.
+  if (ascii) {
+    VT_CHECK(interior.find('|') == std::string::npos);
+  } else {
+    VT_CHECK(interior.find("\u2502") == std::string::npos);
+    VT_CHECK(interior.find("\u2500") == std::string::npos);
+  }
+}
+
+}  // namespace
+
+VT_TEST(overlay_help_clears_the_underlying_panels) {
+  const Snapshot snapshot = busy_dashboard_snapshot();
+  DashboardState open;
+  open.mode = "help";
+  open.help = help_text();
+  for (const int width : {100, 120}) {
+    const int height = width == 100 ? 24 : 40;
+    // Positive control: the same frame without the overlay does show the data,
+    // so an empty interior would mean the fixture, not just the fix.
+    const std::string base =
+        render(build_dashboard(width, height, snapshot, DashboardState{}, plain_caps()));
+    VT_CHECK(base.find("bleedproc") != std::string::npos);
+    VT_CHECK(base.find("GiB") != std::string::npos);
+
+    const auto frame = build_dashboard(width, height, snapshot, open, plain_caps());
+    require_clean_interior(frame, false);
+    const std::string text = render(frame);
+    VT_CHECK(text.find("KEYS") != std::string::npos);
+    VT_CHECK(text.find("testhost") != std::string::npos);  // header kept
+    VT_CHECK(text.find("focus:") != std::string::npos);     // footer kept
+    VT_CHECK(text.find("filter processes") != std::string::npos);  // help content present
+  }
+}
+
+VT_TEST(overlay_explain_clears_the_underlying_panels) {
+  const Snapshot snapshot = busy_dashboard_snapshot();
+  DashboardState state;
+  state.mode = "explain";
+  const std::string explain = explain_text(snapshot, false);
+  state.explain = explain;
+  for (const int width : {100, 120}) {
+    const int height = width == 100 ? 24 : 40;
+    const auto frame = build_dashboard(width, height, snapshot, state, plain_caps());
+    require_clean_interior(frame, false);
+    const std::string text = render(frame);
+    VT_CHECK(text.find(" EXPLAIN ") != std::string::npos);
+    VT_CHECK(text.find("cpu \u2014 current") != std::string::npos);
+    VT_CHECK(text.find("testhost") != std::string::npos);
+    VT_CHECK(text.find("focus:") != std::string::npos);
+  }
+}
+
+VT_TEST(overlay_detail_clears_the_underlying_panels) {
+  const Snapshot snapshot = busy_dashboard_snapshot();
+  DashboardState state;
+  state.mode = "detail";
+  for (const int width : {100, 120}) {
+    const int height = width == 100 ? 24 : 40;
+    const auto frame = build_dashboard(width, height, snapshot, state, plain_caps());
+    require_clean_interior(frame, false);
+    const std::string text = render(frame);
+    VT_CHECK(text.find(" CORES ") != std::string::npos);
+    VT_CHECK(text.find("c0") != std::string::npos);
+    VT_CHECK(text.find("testhost") != std::string::npos);
+    VT_CHECK(text.find("focus:") != std::string::npos);
+  }
+}
+
+VT_TEST(overlay_clearing_holds_in_ascii_mode) {
+  const Snapshot snapshot = busy_dashboard_snapshot();
+  for (const std::string_view mode : {"help", "explain", "detail"}) {
+    DashboardState state;
+    state.mode = std::string(mode);
+    const std::string help{help_text()};
+    const std::string explain = explain_text(snapshot, true);
+    state.help = help;
+    state.explain = explain;
+    const auto frame = build_dashboard(80, 24, snapshot, state, plain_caps(false));
+    require_clean_interior(frame, true);
+    for (const char c : render(frame)) VT_CHECK(static_cast<unsigned char>(c) < 0x80);
+  }
+}
+
+VT_TEST(overlay_tiny_boxes_are_unreachable_and_safe) {
+  // Below the minimum size the dashboard never reaches an overlay branch; the
+  // guard in help_panel/detail_panel is belt and braces for hand-built plans.
+  const Snapshot snapshot = busy_dashboard_snapshot();
+  DashboardState state;
+  state.mode = "help";
+  state.help = help_text();
+  const std::string text = render(build_dashboard(40, 8, snapshot, state, plain_caps()));
+  VT_CHECK(text.find("too small") != std::string::npos);
+}
+
+VT_TEST(overlay_close_restores_the_zoomed_paused_dashboard) {
+  const Snapshot snapshot = busy_dashboard_snapshot();
+  DashboardState zoomed;
+  zoomed.zoomed = true;
+  zoomed.paused = true;
+  zoomed.paused_at = "14:03:22";
+  PanelSelection selection;
+  selection.zoom = PanelId::Processes;
+  const auto plan = plan_layout(120, 40, snapshot, selection);
+
+  const Frame baseline = build_dashboard(120, 40, snapshot, zoomed, plain_caps(), plan);
+  VT_CHECK(render(baseline).find("bleedproc") != std::string::npos);  // zoomed table
+
+  DashboardState with_help = zoomed;
+  with_help.mode = "help";
+  with_help.help = help_text();
+  const Frame help_frame = build_dashboard(120, 40, snapshot, with_help, plain_caps(), plan);
+  require_clean_interior(help_frame, false);
+  const std::string help_text_rendered = render(help_frame);
+  VT_CHECK(help_text_rendered.find("[PAUSED @14:03:22]") != std::string::npos);
+  VT_CHECK(help_text_rendered.find("z restore all panels") != std::string::npos);
+  VT_CHECK(help_frame != baseline);  // the overlay replaced the interior
+
+  // Closing is a state change only: the zoomed, paused dashboard is unchanged.
+  const Frame restored = build_dashboard(120, 40, snapshot, zoomed, plain_caps(), plan);
+  VT_CHECK(restored == baseline);
+  VT_CHECK(render(restored).find("bleedproc") != std::string::npos);
+}
+
+// The narrow sacrifice order: the context strips, then disk and network to
+// their one-line summaries, then the CPU down to the heat strip — never to the
+// summary while a row can still be found elsewhere. Every supported size must
+// either represent every core (numeric cells or one glyph per core) or state
+// the hidden count, and only panels that really left the screen may be named.
+VT_TEST(narrow_layout_matrix_keeps_cores_or_states_the_count) {
+  const std::pair<int, int> sizes[] = {{60, 14}, {72, 20}, {80, 24}, {100, 24},
+                                       {109, 24}, {110, 24}, {120, 40}, {200, 52}};
+  std::vector<std::pair<std::string, Snapshot>> fixtures;
+  for (const int cores : {8, 32, 128, 256}) {
+    FakeMachine machine;
+    machine.cores = cores;
+    machine.sockets = 2;
+    fixtures.emplace_back(std::format("{} cores", cores), fake_machine(machine));
+  }
+  {  // Sparse kernel numbering: cpu0, cpu2, cpu3 and cpu5 exist; 1 and 4 do not.
+    Snapshot sparse = fake_machine(FakeMachine{.cores = 4, .sockets = 1});
+    CpuSample cpu = *sparse.cpu;
+    const int indices[4] = {0, 2, 3, 5};
+    for (int i = 0; i < 4; ++i) cpu.cores[static_cast<std::size_t>(i)].index = indices[i];
+    sparse.cpu = Metric<CpuSample>::ok(std::move(cpu), SourceId{"test"});
+    fixtures.emplace_back("sparse", std::move(sparse));
+  }
+  {  // A cgroup that excludes every fifth core, and unreadable rates besides.
+    FakeMachine machine;
+    machine.cores = 32;
+    machine.sockets = 2;
+    machine.cpuset_known = true;
+    for (int i = 0; i < 32; ++i) {
+      if (i % 5 != 0) machine.allowed_cpus.insert(i);
+    }
+    machine.unread_percent_every = 7;
+    fixtures.emplace_back("cpuset/unread", fake_machine(machine));
+  }
+
+  const auto absent = [](const LayoutPlan& plan, PanelId id) {
+    for (const auto& region : plan.regions) {
+      if (region.panel == id) return false;
+    }
+    return true;
+  };
+
+  for (const auto& [name, snapshot] : fixtures) {
+    for (const auto& [width, height] : sizes) {
+      const auto plan = plan_layout(width, height, snapshot);
+      const auto frame = build_dashboard(width, height, snapshot, DashboardState{},
+                                         plain_caps(), plan);
+      check_frame_invariants(frame, plan, width, height);
+      VT_CHECK(plan.cpu.shown + plan.cpu.hidden > 0);
+      const std::string text = render(frame);
+      if (plan.cpu.mode == CpuViewMode::Summary) {
+        // The representation is allowed to degrade; silence is not.
+        VT_CHECK(text.find("shown") != std::string::npos);
+      } else if (name == "sparse") {
+        const CoreCoverage coverage = core_coverage(frame, plan);
+        for (const int index : {0, 2, 3, 5}) VT_CHECK(coverage.labels.contains(index));
+        VT_CHECK(!coverage.labels.contains(1));
+        VT_CHECK(!coverage.labels.contains(4));
+      } else {
+        require_core_coverage(frame, plan, plan.cpu.shown);
+      }
+      for (const auto& hidden : plan.hidden) {
+        const bool gone =
+            hidden == "gauges" ||
+            (hidden == "disk" && absent(plan, PanelId::Disk)) ||
+            (hidden == "network" && absent(plan, PanelId::Network)) ||
+            (hidden == "processes" && absent(plan, PanelId::Processes)) ||
+            (hidden == "sensors" && absent(plan, PanelId::Sensors)) ||
+            (hidden == "gpu" && absent(plan, PanelId::Gpu)) ||
+            (hidden == "environment" && absent(plan, PanelId::Environment));
+        if (!gone) {
+          throw vt::test::Failure(std::format("{} at {}x{} names '{}' hidden but renders it",
+                                              name, width, height, hidden));
+        }
+      }
+    }
+  }
+}
+
+VT_TEST(narrow_sizes_never_collapse_to_the_summary_while_a_strip_fits) {
+  // The audit's P1: at 72–109 columns the CPU used to fall to the summary tier
+  // ("0/8 shown") even though the one-glyph-per-core strip fit once disk and
+  // network compacted. These sizes and fixtures are the regression witness.
+  const Snapshot eight = fake_machine(FakeMachine{.cores = 8, .sockets = 2});
+  const Snapshot big = fake_machine(FakeMachine{.cores = 128, .sockets = 2});
+  for (const auto& [width, height] :
+       {std::pair{72, 20}, {80, 20}, {80, 24}, {100, 18}, {100, 24}, {109, 24}}) {
+    const auto plan = plan_layout(width, height, eight);
+    VT_CHECK(plan.cpu.mode != CpuViewMode::Summary);
+    VT_CHECK_EQ(plan.cpu.hidden, 0);
+    const auto frame =
+        build_dashboard(width, height, eight, DashboardState{}, plain_caps(), plan);
+    require_core_coverage(frame, plan, 8);
+  }
+  for (const auto& [width, height] :
+       {std::pair{72, 20}, {80, 24}, {100, 24}, {109, 24}}) {
+    const auto plan = plan_layout(width, height, big);
+    VT_CHECK(plan.cpu.mode != CpuViewMode::Summary);  // the strip fits here
+    VT_CHECK_EQ(plan.cpu.hidden, 0);
+    const auto frame =
+        build_dashboard(width, height, big, DashboardState{}, plain_caps(), plan);
+    require_core_coverage(frame, plan, 128);
+  }
+}
+
+VT_TEST(cpu_summary_prints_the_count_once_and_names_the_detail_key) {
+  FakeMachine machine;
+  machine.cores = 256;
+  machine.sockets = 2;
+  const auto snapshot = fake_machine(machine);
+  const auto plan = plan_layout(80, 10, snapshot);
+  VT_CHECK(plan.cpu.mode == CpuViewMode::Summary);
+  const auto frame = build_dashboard(80, 10, snapshot, DashboardState{}, plain_caps(), plan);
+  const std::string panel = region_text(frame, plan, PanelId::Cpu);
+  // The count appears once — in the summary — and the badge only states the
+  // static total; the summary also names the key that reaches every core.
+  int shown_tokens = 0;
+  for (std::size_t pos = panel.find("shown"); pos != std::string::npos;
+       pos = panel.find("shown", pos + 5)) {
+    ++shown_tokens;
+  }
+  VT_CHECK_EQ(shown_tokens, 1);
+  VT_CHECK(panel.find("0/256 shown") != std::string::npos);
+  VT_CHECK(panel.find("256 cores") != std::string::npos);
+  VT_CHECK(panel.find("Enter detail") != std::string::npos);
+}
+
+VT_TEST(cpu_summary_drops_the_detail_hint_rather_than_truncating_it) {
+  FakeMachine machine;
+  machine.cores = 128;
+  machine.sockets = 2;
+  const auto snapshot = fake_machine(machine);
+  const auto plan = plan_layout(60, 10, snapshot);
+  DashboardState state;
+  // The sparkline takes the right third of the summary row at this width, so
+  // the hint cannot fit whole and must be dropped, never cut in half.
+  const double history[] = {0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8};
+  state.cpu_history = history;
+  const auto frame = build_dashboard(60, 10, snapshot, state, plain_caps(), plan);
+  const std::string panel = region_text(frame, plan, PanelId::Cpu);
+  VT_CHECK(panel.find("0/128 shown") != std::string::npos);  // the honest count stays
+  VT_CHECK(panel.find("Enter") == std::string::npos);
+  VT_CHECK(panel.find("Enter det") == std::string::npos);
+}
+
+namespace {
+
+int sensor_content_rows(const Snapshot& snapshot) {
+  if (!snapshot.sensors.available()) return 0;
+  const auto& sensors = *snapshot.sensors;
+  int rows = static_cast<int>(sensors.temps.size());
+  for (const auto& fan : sensors.fans) {
+    if (fan.rpm > 0) ++rows;
+  }
+  if (sensors.battery.has_value()) ++rows;
+  return rows;
+}
+
+void require_no_blank_interior(const vt::Frame& frame, const vt::LayoutPlan& plan, PanelId id) {
+  for (const auto& region : plan.regions) {
+    if (region.panel != id) continue;
+    for (int y = region.box.y + 1; y < region.box.y + region.box.h - 1; ++y) {
+      bool any = false;
+      for (int x = region.box.x + 1; x < region.box.x + region.box.w - 1; ++x) {
+        if (frame.at(x, y).text != " ") {
+          any = true;
+          break;
+        }
+      }
+      if (!any) {
+        throw vt::test::Failure(
+            std::format("panel {} has a blank interior row at y={}", static_cast<int>(id), y));
+      }
+    }
+  }
+}
+
+Snapshot with_sensors(SensorSet sensors) {
+  Snapshot snapshot = fake_machine(FakeMachine{.cores = 8});
+  snapshot.sensors = Metric<SensorSet>::ok(std::move(sensors), SourceId{"test"});
+  return snapshot;
+}
+
+}  // namespace
+
+VT_TEST(sensors_card_height_counts_only_the_rows_it_renders) {
+  // Two stopped fans are filtered out of the panel, so they must not reserve
+  // rows: before dashboard-render-fixes the card was two rows taller than its
+  // readings and carried blank interior rows inside the border.
+  SensorSet stopped;
+  stopped.temps = {{"Package id 0", 61.0}, {"Core 0", 55.0}};
+  stopped.fans = {{"fan1", 0}, {"fan2", 0}};
+  BatteryReading battery;
+  battery.name = "BAT0";
+  battery.percent = 80;
+  battery.state = "discharging";
+  stopped.battery = battery;
+
+  SensorSet mixed = stopped;
+  mixed.fans = {{"fan1", 1200}, {"fan2", 0}};
+
+  SensorSet no_fan;
+  no_fan.temps = {{"Package id 0", 61.0}, {"Core 0", 55.0}};
+
+  for (const auto& size : {std::pair{200, 52}, std::pair{120, 40}}) {
+    for (const auto* sensors : {&stopped, &mixed, &no_fan}) {
+      const Snapshot snapshot = with_sensors(*sensors);
+      const auto plan = plan_layout(size.first, size.second, snapshot);
+      const auto frame = build_dashboard(size.first, size.second, snapshot, DashboardState{},
+                                         plain_caps(), plan);
+      bool saw_sensors = false;
+      for (const auto& region : plan.regions) {
+        if (region.panel != PanelId::Sensors) continue;
+        saw_sensors = true;
+        VT_CHECK_EQ(region.box.h, 2 + sensor_content_rows(snapshot));
+      }
+      VT_CHECK(saw_sensors);
+      require_no_blank_interior(frame, plan, PanelId::Sensors);
+      check_frame_invariants(frame, plan, size.first, size.second);  // tiling intact
+    }
+  }
+}
+
+VT_TEST(help_overlay_titles_once_and_groups_by_mode) {
+  DashboardState state;
+  state.mode = "help";
+  state.help = help_text();
+  const auto text = render(build_dashboard(120, 80, fake_snapshot(), state, plain_caps()));
+  int keys = 0;
+  for (std::size_t pos = text.find("KEYS"); pos != std::string::npos;
+       pos = text.find("KEYS", pos + 4)) {
+    ++keys;
+  }
+  VT_CHECK_EQ(keys, 1);  // the border title; the text does not repeat it
+  std::size_t previous = 0;
+  for (const std::string_view heading : {"NORMAL", "FILTER", "HELP", "EXPLAIN", "DETAIL",
+                                         "GESTURES"}) {
+    const std::size_t found = text.find(heading);
+    VT_CHECK(found != std::string::npos);
+    VT_CHECK(found >= previous);
+    previous = found;
+  }
+  VT_CHECK(text.find("Enter  apply the filter") != std::string::npos);
+  VT_CHECK(text.find("Enter  inspect every core") != std::string::npos);
 }

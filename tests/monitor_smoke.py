@@ -90,6 +90,79 @@ def hidden_names(text):
     match = re.search(r"\[\+\d+ hidden: ([a-z ]+)\]", text)
     return set(match.group(1).split()) if match else set()
 
+# Tokens only the data panels print: process badge and headings, memory gauges.
+# The overlays talk about sections in lowercase, so the uppercase headings and
+# the size units are unambiguous witnesses of panel content showing through.
+PANEL_TOKENS = ("procs", "GiB", "PID", "USER", "MEMORY", "PROCESSES")
+
+
+def overlay_interior(session):
+    """The rows and columns an overlay must own: its border excluded."""
+    lines = session.text().splitlines()
+    if len(lines) < 4:
+        return ""
+    return "\n".join(row[1:-1] for row in lines[2:-2])
+
+
+def check_overlay_clears(session, label):
+    interior = overlay_interior(session)
+    leaked = [token for token in PANEL_TOKENS if token in interior]
+    check(f"{label} clears the panels", not leaked, "leaked " + ", ".join(leaked))
+
+
+def panel_interior(session, title):
+    """The content rows of the box whose border carries `title`, or []."""
+    lines = session.text().splitlines()
+    start = None
+    for i, line in enumerate(lines):
+        if title in line and ("\u250c" in line or line.lstrip().startswith("+")):
+            start = i
+            break
+    if start is None:
+        return []
+    rows = []
+    for line in lines[start + 1:]:
+        if "\u2514" in line or line.lstrip().startswith("+"):
+            break
+        rows.append(line)
+    return rows
+
+
+def core_coverage(session):
+    """(cN labels, glyph count, summary tier) visible in the CPU panel.
+
+    The summary tier also carries a sparkline in its header row, and sparkline
+    cells are the same block glyphs a heat strip uses — so the tier itself has
+    to be detected, or the sparkline would masquerade as core representation.
+    """
+    rows = panel_interior(session, "CPU")
+    labels = {int(m.group(1)) for row in rows for m in re.finditer(r"c(\d+)", row)}
+    summary = any("shown" in row for row in rows)
+    glyphs = sum(1 for row in rows for ch in row if ch in "\u2581\u2582\u2583\u2584\u2585\u2586\u2587\u2588")
+    return labels, glyphs, summary
+
+
+def check_core_representation(session, width, cpu_count, label):
+    """Every core visible at `width` columns, or a summary only when unavoidable."""
+    labels, glyphs, summary = core_coverage(session)
+    if labels:
+        check(f"{label} shows every core as a cell",
+              all(i in labels for i in range(cpu_count)),
+              "missing " + ", ".join(f"c{i}" for i in range(cpu_count) if i not in labels))
+        return
+    if not summary and glyphs >= cpu_count:
+        check(f"{label} shows every core as a heat glyph", True)
+        return
+    # At 80 columns a strip of `cpu_count` cores needs ceil(count / 76) rows. A
+    # host with more cores than that cannot expect a strip in the narrow
+    # layout; every other host must not fall back to the summary while it fits.
+    strip_rows = (cpu_count + 75) // 76
+    if strip_rows > 2:
+        check(f"{label} counts the cores it cannot draw", summary)
+        return
+    check(f"{label} represents every core", False,
+          f"summary tier instead ({glyphs} glyphs, shown={summary}) where the strip fits")
+
 
 def check_gpu_card(text, adapters):
     """Asserts the GPU card against what `vitals info` reports for this host.
@@ -427,6 +500,13 @@ def main():
           "KEYS" in text and "filter processes" in text and "close this help" in text)
     check("help lists the core detail entry", "inspect every core" in text)
     check("help hides the data panels", "MEMORY" not in text)
+    check_overlay_clears(session, "help")
+    session.resize(24, 100)
+    session.read_for(0.8)
+    check("help survives a resize", "KEYS" in session.text())
+    check_overlay_clears(session, "help at 100x24")
+    session.resize(40, 120)
+    session.read_for(0.8)
     session.send("dddddd")  # page to the end of the binding table
     session.read_for(0.6)
     check("help reaches the detail bindings", "close the core detail" in session.text())
@@ -481,6 +561,7 @@ def main():
           "EXPLAIN" in text and "MEMORY" not in text and "PROCESSES" not in text)
     check("explain overlay keeps the header and footer",
           "load " in text and "focus:" in text)
+    check_overlay_clears(session, "explain")
     check("explain names the sampling window", "sampling window" in text)
     check("explain names a current section", "current" in text)
     absent_reasons = host_absent_sections()
@@ -540,6 +621,7 @@ def main():
     text = session.text()
     check("Enter opens the per-core detail view", "CORES" in text and "Esc back" in text)
     check("detail replaces the data panels", "MEMORY" not in text)
+    check_overlay_clears(session, "core detail")
     if cpu_count > 0:
         check("detail lists the first core", "c0" in text)
         session.send("G")
@@ -578,6 +660,29 @@ def main():
     else:
         check("bare-metal host shows no environment card in the wide layout",
               "ENVIRONMENT" not in text)
+    if "SENSORS" in text:
+        sensor_rows = panel_interior(session, "SENSORS")
+        blank = [row for row in sensor_rows if not row[1:-1].strip()]
+        check("sensor card has no blank interior row", not blank,
+              f"{len(blank)} blank row(s)")
+    else:
+        print("skip sensor card row check (host exposes no sensors)")
+    session.resize(40, 120)
+    session.read_for(0.6)
+
+    # The audit's P1: at 80x24 the CPU used to fall to the summary tier while
+    # the heat strip fit. Every core the kernel reports must be visible as a
+    # numeric cell or a strip glyph, never merely counted.
+    session.resize(24, 80)
+    session.read_for(0.8)
+    if cpu_count > 0:
+        check_core_representation(session, 80, cpu_count, "80x24")
+    # The exact height the audit caught: at 80x20 the old sacrifice order spent
+    # the CPU rows before compacting disk and network, leaving "0/8 shown".
+    session.resize(20, 80)
+    session.read_for(0.8)
+    if cpu_count > 0:
+        check_core_representation(session, 80, cpu_count, "80x20")
     session.resize(40, 120)
     session.read_for(0.6)
 
@@ -612,6 +717,26 @@ def main():
         check(f"{name} exits", status is not None, f"got {status}")
         check(f"{name} restores the cursor", b"\x1b[?25h" in tail)
         check(f"{name} leaves the alternate screen", b"\x1b[?1049l" in tail)
+
+    # Glyph fallback: a non-UTF-8 locale selects the ASCII glyph set, and the
+    # overlay replacement holds there too — no panel text through the box.
+    ascii_session = Session(["monitor", "--interval", "250ms", "--no-mouse"],
+                            {"TERM": "xterm-256color", "COLORTERM": "truecolor",
+                             "LC_ALL": "C", "LANG": "C", "LC_CTYPE": "C"})
+    ascii_session.read_for(1.5)
+    ascii_text = ascii_session.text()
+    check("ascii session draws no unicode glyphs",
+          all(ord(ch) < 128 for ch in ascii_text))
+    ascii_session.send("?")
+    ascii_session.read_for(0.7)
+    ascii_text = ascii_session.text()
+    check("ascii help replaces the panels",
+          "KEYS" in ascii_text and "MEMORY" not in ascii_text)
+    check_overlay_clears(ascii_session, "ascii help")
+    ascii_session.send("q")
+    ascii_session.read_for(0.4)
+    ascii_session.send("q")
+    check("ascii session exits cleanly", ascii_session.wait() == 0)
 
     # Panel selection: --only narrows the dashboard to the named panels using
     # the info vocabulary; the header and footer stay.

@@ -32,7 +32,7 @@ python3 tests/monitor_smoke.py build/dev/vitals   # pty: real escape stream
 # or any piece directly:
 cmake --preset dev        # Debug + tests
 cmake --build --preset dev
-./build/dev/vitals_tests  # 361 tests
+./build/dev/vitals_tests  # 376 tests
 ./build/dev/vitals info
 ```
 
@@ -87,16 +87,23 @@ all. A closed output pipe is treated as success and produces no diagnostic.
 | `j` / `k`, `d` / `u`, `g` / `G` | scroll one row, one page, or to the ends of the active list |
 | `Enter` | inspect every core when the CPU panel is focused; closes the core detail |
 | `1`–`5` | focus a panel |
-| `?` | help (scrollable, lists every binding) |
+| `?` | help (scrollable; one row per action, grouped by mode) |
 | mouse | click a panel to focus, click a process header to sort by that column, wheel over the process list to scroll (only when the terminal answers the probe) |
 
 The header shows host, OS, load, uptime and the active interval. The process
 panel names the age of its value (`447 procs 5s`) because the full `/proc`
 scan runs on a slower tier than the redraw — and the SENSORS card states its
 own tier age the same way. A scan that hit the process cap says so
-(`447 procs (+12 dropped)`). Panels that do not fit are summarised to one
-line, then dropped with `[+2 hidden: disk network]` in the footer — never
-silently.
+(`447 procs (+12 dropped)`). Panels that do not fit give way in a documented
+order: the context strips first, then disk and network collapse to one-line
+summaries, then the process table, and only then may the CPU leave its
+per-core view. The CPU keeps numeric cells, shrinks to one glyph per core, and
+only when even the heat strip cannot fit does its summary state the hidden
+count — once, not repeated in the title — and name the key that opens the
+per-core detail. Anything dropped is named in the footer
+(`[+2 hidden: processes disk]`) — never silently. The help, explain and
+per-core detail views replace the panels completely (the header and footer
+stay), so no dashboard text or border shows through the overlay.
 
 On terminals wider than 110 columns the gauge column grows with the window
 (up to 100 cells) instead of staying at its minimum, every card keeps only
@@ -217,12 +224,13 @@ terminal backend and renderer are in-house).
 
 ## Tests
 
-361 tests, including:
+376 tests, including:
 
 - pure-parser fixtures (real captures plus hostile synthetic cases), including
   `/proc/cpuinfo` two-socket, sparse-core and missing-topology captures
 - a deterministic fuzz harness (100k inputs per parser when `VT_FUZZ_ITERS=100000`)
-- golden text frames for layout and truncation
+- golden text frames for layout and truncation, including bar/value agreement
+  (a nonzero value never renders an empty bar)
 - a synthetic many-core matrix (8, 16, 64, 128 and 256 cores at 80×24, 120×40,
   240×60 and 318×80) plus CPU mode, coverage, heat-glyph, cpuset and detail-view
   assertions; no test reads `/proc` to build a scale fixture
@@ -242,11 +250,14 @@ terminal backend and renderer are in-house).
 - mechanical guardrails that fail on a planted violation: parser purity, escape
   sequences confined to `terminal/`, read-only enforcement, no
   `cmdline`/`environ`, no manual byte-order decoding
-- a pty-driven dashboard smoke test (`tests/monitor_smoke.py`) that replays the
-  byte stream into a screen model and asserts rendering, header, pause with
-  timestamp, filter, sorting, help, focus, mouse, resize, hidden-panel marker,
-  the per-core detail overlay (open, scroll to the last core, close), quit and
-  signal-time terminal restoration
+- a pty-driven dashboard smoke test (`tests/monitor_smoke.py`, 117 checks) that
+  replays the byte stream into a screen model and asserts rendering, header,
+  pause with timestamp, filter, sorting, help, focus, mouse, resize, the
+  hidden-panel marker, overlay replacement (no panel text through
+  help/explain/detail), every core represented at 80 columns, the sensor card
+  having no blank interior row, ASCII glyph fallback, the per-core detail
+  overlay (open, scroll to the last core, close), quit and signal-time
+  terminal restoration
 - a real-desktop smoke test (`tests/desktop_smoke.sh`) that launches the app in
   a ptyxis window through `agent-desktop` and checks its lifecycle
 

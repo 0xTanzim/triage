@@ -1,3 +1,4 @@
+#include <limits>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -67,6 +68,48 @@ VT_TEST(frame_bar_track_paints_a_solid_background) {
   VT_CHECK_EQ(frame.at(0, 0).text, std::string{"\u2588"});
   VT_CHECK_EQ(frame.at(9, 0).text, std::string{" "});
   VT_CHECK(frame.at(9, 0).style.bg == ColorRole::BarEmpty);
+}
+
+VT_TEST(frame_bar_nonzero_always_lights_at_least_one_cell) {
+  // A value and its bar must never disagree about whether the value is zero.
+  // lround(0.08 * 4) is 0, which used to paint a blank bar beside "8%".
+  struct Case {
+    double fraction;
+    int length;
+    int filled;
+  };
+  const Case cases[] = {
+      {0.0, 4, 0}, {0.01, 4, 1}, {0.08, 4, 1}, {0.5, 4, 2}, {1.0, 4, 4},
+      {0.0, 11, 0}, {0.01, 11, 1}, {0.08, 11, 1}, {0.5, 11, 6}, {1.0, 11, 11},
+  };
+  for (const bool ascii : {false, true}) {
+    for (const auto& c : cases) {
+      Frame frame(c.length, 2);
+      frame.fill(Style{});
+      frame.bar(0, 0, c.length, c.fraction, Style{ColorRole::Bar}, Style{ColorRole::BarEmpty},
+                ascii);
+      const std::string on = ascii ? std::string{"#"} : std::string{"\u2588"};
+      int filled = 0;
+      for (int x = 0; x < c.length; ++x) {
+        if (frame.at(x, 0).text == on) ++filled;
+      }
+      VT_CHECK_EQ(filled, c.filled);
+      VT_CHECK((c.fraction == 0.0) == (filled == 0));  // zero and empty agree
+    }
+  }
+}
+
+VT_TEST(frame_bar_clamps_out_of_range_and_nan_fractions) {
+  Frame frame(4, 1);
+  frame.fill(Style{});
+  frame.bar(0, 0, 4, -0.5, Style{ColorRole::Bar}, Style{ColorRole::BarEmpty}, false);
+  VT_CHECK_EQ(frame.at(0, 0).text, std::string{" "});  // negative is not a value
+  frame.bar(0, 0, 4, 2.0, Style{ColorRole::Bar}, Style{ColorRole::BarEmpty}, false);
+  VT_CHECK_EQ(frame.at(3, 0).text, std::string{"\u2588"});  // over 100% saturates
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  frame.fill(Style{});
+  frame.bar(0, 0, 4, nan, Style{ColorRole::Bar}, Style{ColorRole::BarEmpty}, false);
+  VT_CHECK_EQ(frame.at(0, 0).text, std::string{" "});
 }
 
 VT_TEST(frame_sparkline_maps_levels) {

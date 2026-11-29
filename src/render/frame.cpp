@@ -136,7 +136,15 @@ void Frame::bar(int x, int y, int length, double fraction, Style filled, Style e
                 bool ascii) {
   if (length <= 0) return;
   const double clamped = std::clamp(fraction, 0.0, 1.0);
-  const int filled_cells = static_cast<int>(std::lround(clamped * static_cast<double>(length)));
+  // A nonzero value always lights at least one cell: at 8% on a four-cell track
+  // rounding gives zero, and a blank bar next to "8%" contradicts the number.
+  // Exact zero stays empty — the honesty rule is about zero, not about small
+  // values. NaN compares false here and also yields an empty bar.
+  const int filled_cells =
+      clamped > 0.0
+          ? std::clamp(
+                static_cast<int>(std::lround(clamped * static_cast<double>(length))), 1, length)
+          : 0;
   // The unfilled part is a solid strip painted in the empty colour's own
   // background, not a faint shade glyph: the gauge keeps a visible track, so a
   // short bar reads as a short bar rather than as a floating stub. In a

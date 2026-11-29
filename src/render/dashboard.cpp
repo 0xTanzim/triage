@@ -374,14 +374,12 @@ void draw_cpu_summary(Frame& frame, const Box& box, const CpuSample& cpu,
 void cpu_panel(Frame& frame, const Box& box, const Snapshot& snapshot,
                const DashboardState& state, const CpuLayout& layout, bool ascii,
                bool focused) {
+  // The badge states only the static core count; the shown/hidden count lives
+  // once, in the summary row, together with the key that reaches every core.
   std::string badge;
   if (snapshot.cpu.available()) {
     const int total = static_cast<int>(snapshot.cpu->cores.size());
-    if (layout.hidden > 0) {
-      badge = std::format("{}/{} shown", layout.shown, total);
-    } else if (total > 0) {
-      badge = std::format("{} cores", total);
-    }
+    if (total > 0) badge = std::format("{} cores", total);
   }
   panel_title(frame, box, "CPU", badge, ascii, focused);
   if (box.h < 2 || box.w < 8) return;
@@ -420,6 +418,13 @@ void cpu_panel(Frame& frame, const Box& box, const Snapshot& snapshot,
   if (!shown.empty()) {
     summary += "  ";
     summary += shown;
+    // A bare "0/128 shown" is a dead end. Name the key that opens the per-core
+    // detail view, and drop the hint whole when the summary has no room left:
+    // a truncated affordance would be worse than none.
+    constexpr std::string_view kDetailHint = "  Enter detail";
+    if (display_width(summary) + static_cast<int>(kDetailHint.size()) <= summary_width) {
+      summary += kDetailHint;
+    }
   }
   if (!frequency.empty()) {
     summary += "  ";
@@ -1081,6 +1086,12 @@ std::vector<std::string_view> split_newlines(std::string_view view) {
 // scrolls rather than truncating.
 void help_panel(Frame& frame, const Box& box, bool ascii, std::string_view title,
                 std::string_view text, int offset) {
+  // The overlay replaces the data panels, so its interior is cleared before the
+  // border and lines are drawn: cells left unwritten must show canvas, not the
+  // panel content underneath. Only the border cells are overwritten afterwards.
+  if (box.w > 2 && box.h > 2) {
+    frame.fill_rect(box.x + 1, box.y + 1, box.w - 2, box.h - 2, Style{ColorRole::Default});
+  }
   frame.box(box.x, box.y, box.w, box.h, Style{ColorRole::Border}, ascii);
   frame.put_text(box.x + 2, box.y, std::string(title),
                  Style{ColorRole::Header, ColorRole::Default, true});
@@ -1111,6 +1122,11 @@ void help_panel(Frame& frame, const Box& box, bool ascii, std::string_view title
 void detail_panel(Frame& frame, const Box& box, const Snapshot& snapshot,
                   const DashboardState& state, bool ascii) {
   if (box.h < 1 || box.w < 20) return;
+  // Same replacement contract as help/explain: clear the interior first so no
+  // dashboard fragment survives under the core rows.
+  if (box.w > 2 && box.h > 2) {
+    frame.fill_rect(box.x + 1, box.y + 1, box.w - 2, box.h - 2, Style{ColorRole::Default});
+  }
   frame.box(box.x, box.y, box.w, box.h, Style{ColorRole::Border}, ascii);
   frame.put_text(box.x + 2, box.y, " CORES ",
                  Style{ColorRole::Header, ColorRole::Default, true});
@@ -1737,11 +1753,17 @@ LayoutPlan plan_layout(int width, int height, const Snapshot& snapshot,
     const int net_max =
         2 + std::min<int>(16, snapshot.net.available() ? iface_row_count(*snapshot.net) : 0);
     constexpr int kMemMax = 6;  // used, swap, cached, buffers + two borders
-    const int sensor_rows =
-        snapshot.sensors.available()
-            ? static_cast<int>(snapshot.sensors->temps.size() + snapshot.sensors->fans.size() +
-                               (snapshot.sensors->battery.has_value() ? 1 : 0))
-            : 0;
+    // The budget counts exactly the rows the card renders: a stopped fan is
+    // filtered out of the panel, so reserving a row for it would leave a blank
+    // interior row inside a bordered card.
+    int sensor_rows = 0;
+    if (snapshot.sensors.available()) {
+      sensor_rows = static_cast<int>(snapshot.sensors->temps.size());
+      for (const auto& fan : snapshot.sensors->fans) {
+        if (fan.rpm > 0) ++sensor_rows;
+      }
+      if (snapshot.sensors->battery.has_value()) ++sensor_rows;
+    }
     const int sensors_max = sensors_available ? 2 + std::min(12, sensor_rows) : 0;
     int sensors_height = sensors_available ? 2 + std::min(4, sensor_rows) : 0;
     // Context cards: reserved only when their source has something to say, and
@@ -1928,10 +1950,12 @@ LayoutPlan plan_layout(int width, int height, const Snapshot& snapshot,
            height_of(net_mode, net_full) + 1;
   };
 
-  // Sacrifice in order: the context strips, the sensor strip, spare CPU rows,
-  // the swap row, then the disk and network panels shrink to a single summary
-  // line each, then the process table gives way. CPU and memory usage are the
-  // last things to go.
+  // Sacrifice in order: the context strips, then disk and network collapse to
+  // their one-line summaries, then the CPU gives up numeric cells but never the
+  // heat strip (one glyph per core) while the process table still has rows to
+  // give. Only after the swap row, the process table and even the disk and
+  // network summaries are gone may the CPU fall to its summary tier: every core
+  // represented outranks the peripheral panels.
   if (total(cpu_height, mem_height) + kProcessTarget > height && show_environment) {
     show_environment = false;
     plan.hidden.push_back("environment");
@@ -1944,23 +1968,32 @@ LayoutPlan plan_layout(int width, int height, const Snapshot& snapshot,
     show_sensors = false;
     plan.hidden.push_back("sensors");
   }
-  // Re-choose rather than only shrinking: a smaller budget downgrades the mode
-  // (Cells -> Heat -> Summary) and keeps every core represented or counted.
-  for (int budget = cpu_max_rows;
-       show_cpu && snapshot.cpu.available() &&
-       total(cpu_height, mem_height) + kProcessTarget > height && budget > 0;) {
-    --budget;
-    cpu_layout = choose_cpu_layout(width - 4, budget, *snapshot.cpu);
-    cpu_height = 3 + cpu_layout.rows;
-  }
-  while (total(cpu_height, mem_height) + kProcessTarget > height && mem_height > 3) {
-    --mem_height;
-  }
+  // The summaries are one row each; compacting them first buys the CPU its rows
+  // instead of spending the core representation to protect panels that were
+  // themselves about to collapse.
   if (total(cpu_height, mem_height) + kProcessTarget > height && disk_mode == PanelMode::Full) {
     disk_mode = PanelMode::Compact;
   }
   if (total(cpu_height, mem_height) + kProcessTarget > height && net_mode == PanelMode::Full) {
     net_mode = PanelMode::Compact;
+  }
+  // Re-choose rather than only shrinking: a smaller budget downgrades the mode
+  // (Cells -> Heat) and keeps every core represented. A shrink that would land
+  // on the summary tier is refused here — losing every core to buy a row is the
+  // defect this order exists to prevent; the last-resort downgrade below runs
+  // only once nothing else can give.
+  for (int budget = cpu_max_rows;
+       show_cpu && snapshot.cpu.available() &&
+       total(cpu_height, mem_height) + kProcessTarget > height && budget > 0;) {
+    --budget;
+    const CpuLayout candidate = choose_cpu_layout(width - 4, budget, *snapshot.cpu);
+    if (candidate.mode == CpuViewMode::Summary) break;
+    cpu_layout = candidate;
+    cpu_height = 3 + candidate.rows;
+  }
+  // The swap row is a memory detail, cheaper than any core.
+  while (total(cpu_height, mem_height) + kProcessTarget > height && mem_height > 3) {
+    --mem_height;
   }
   const auto required = [&](int cpu_h, int mem_h) {
     return total(cpu_h, mem_h) + (show_processes ? kProcessMin : 0);
@@ -1976,6 +2009,16 @@ LayoutPlan plan_layout(int width, int height, const Snapshot& snapshot,
   if (required(cpu_height, mem_height) > height && net_mode != PanelMode::Hidden) {
     net_mode = PanelMode::Hidden;
     plan.hidden.push_back("network");
+  }
+  // Last resort: not even the heat strip plus everything that remains fits, so
+  // the CPU falls to its summary tier — the one that states the hidden count
+  // and names the key that still reaches every core. Two content rows are the
+  // most the tier uses (hot list + socket/numa averages) and what fits at the
+  // minimum size once disk, network and processes are gone.
+  if (required(cpu_height, mem_height) > height && show_cpu && snapshot.cpu.available() &&
+      cpu_layout.mode != CpuViewMode::Summary) {
+    cpu_layout = choose_cpu_layout(width - 4, 2, *snapshot.cpu);
+    cpu_height = 3 + cpu_layout.rows;
   }
 
   int fixed = total(cpu_height, mem_height);

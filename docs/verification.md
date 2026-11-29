@@ -46,21 +46,21 @@ CI-verified-locally (script on this host + containers), not CI-verified-remotely
 | `cmake --preset dev && cmake --build` | clean |
 | `cmake --preset strict` (full warning matrix, `-Werror`) | clean |
 | `cmake --preset fallbacks` (`std::expected` fallback path) | clean |
-| `vitals_tests` (dev / strict / fallbacks) | **361 passed, 0 failed** in each |
+| `vitals_tests` (dev / strict / fallbacks) | **376 passed, 0 failed** in each |
 | `ctest --test-dir build/strict` | 1/1 suite passed |
-| ASan (`detect_leaks=1`) | 361 passed, 0 findings |
-| UBSan (`halt_on_error=1`) | 361 passed, 0 findings |
-| TSan (`halt_on_error=1`) | 361 passed, 0 findings |
-| C++26 opt-in (`-DVITALS_CXX_STANDARD=26`) | build clean, 361 passed |
+| ASan (`detect_leaks=1`) | 376 passed, 0 findings |
+| UBSan (`halt_on_error=1`) | 376 passed, 0 findings |
+| TSan (`halt_on_error=1`) | 376 passed, 0 findings |
+| C++26 opt-in (`-DVITALS_CXX_STANDARD=26`) | build clean, 376 passed |
 | Fuzz parsers + pty input parser, `VT_FUZZ_ITERS=100000` | passed |
 | Guardrails fail on planted violations | `fopen(`, `kill(` and `htons(` each detected, then removed |
-| pty dashboard smoke, 105 checks | all passed on the dev and ASan binaries |
+| pty dashboard smoke, 117 checks | all passed on the dev and release binaries |
 | Desktop smoke (real ptyxis window, AT-SPI) | all 3 checks passed |
 | `vitals info`, `--plain`, `--json`, `--only`, `--explain` | run against this host |
 | Exit codes 0 / 1 / 2 / 3 and closed-pipe quiet exit | process-level tests |
 | Release build | 815 KiB, stripped 728 KiB (target < 3 MiB) |
-| Ubuntu 24.04 x86_64 container: strict build + tests | **361 passed** |
-| Alpine 3.22 x86_64 (musl) static: build + tests | **361 passed**, `file` statically linked, `ldd` not a dynamic executable, `info --json` valid on the host |
+| Ubuntu 24.04 x86_64 container: strict build + tests | **376 passed** |
+| Alpine 3.22 x86_64 (musl) static: build + tests | **376 passed**, `file` statically linked, `ldd` not a dynamic executable, `info --json` valid on the host |
 | Idle cost, 90 s run, pty 120×40 | **0.49 %** of one core, 6.0 MiB peak RSS |
 | Idle cost, 90 s in a real ptyxis window | 0.63 % of one core, 6.7 MiB RSS |
 
@@ -85,7 +85,7 @@ cmake --preset asan && cmake --build --preset asan && ./build/asan/vitals_tests
 
 This is a local verification method, not a supported installation.
 
-### Defects the sanitizers and the JSON check found
+### Defects verification found
 
 1. **TSan: use-after-close on the notification eventfd.** The descriptor was
    owned by `Sampler`; when a worker was detached because it was blocked in a
@@ -109,6 +109,26 @@ This is a local verification method, not a supported installation.
    the temporary `Parsed` that `parse_args` returns, so the next line read
    freed stack. The product code was clean; the test now binds the `Parsed` to
    a named local first — the same discipline the harness comment requires.
+5. **P1: the help, explain and core-detail overlays never cleared their
+   interior** (UX audit, dashboard-render-fixes). They drew a border and text
+   lines over the live panels, so process rows, `GiB` gauges, `PID`/`USER`
+   headings and panel borders showed through the "replaced" view — at 100×24
+   the footer even printed the hidden-panel note inside the keys list. The
+   overlays now fill their interior with the canvas style before drawing.
+   `tests/test_dashboard.cpp` asserts the interior holds only overlay text, and
+   `tests/monitor_smoke.py` asserts no panel token appears inside the boxes on
+   the real binary; with the fill removed, five unit tests and the pty bleed
+   checks fail.
+6. **P1: the CPU fell to its summary tier (0 shown) while the heat strip fit**
+   (UX audit, dashboard-render-fixes). On this 8-thread host the dashboard
+   printed `0/8 shown` at 80×24 and 80×20 because the height-sacrifice loop
+   spent the CPU budget before disk and network compacted — a conformance
+   failure against the spec's 80×24 heat-strip requirement, not a taste issue.
+   The narrow sacrifice order now compacts disk/net first and refuses to shrink
+   the CPU below the heat tier until the process table and the summaries are
+   gone; `tests/test_dashboard.cpp` renders an 8/32/128/256-core matrix at
+   60×14–200×52 and fails on the old order, and the pty smoke reproduces it on
+   the real host (`summary tier instead ... where the strip fits`).
 
 ## Many-core CPU view — measured matrix
 
@@ -118,18 +138,20 @@ synthetic fixture through `plan_layout` and `build_dashboard`:
 
 | Cores | 80×24 | 120×40 | 240×60 | 318×80 |
 |---|---|---|---|---|
-| 8 | cells, 1 row | cells tier2, 2×4 | cells tier2, 3×3 | cells tier2, 3×3 |
-| 16 | heat, 1 row (ungrouped) | cells tier2, 2×8 | cells tier2, 2×8 | cells tier2, 3×6 |
-| 32 | heat, 1 row | cells tier1, 3×11 | cells tier2, 2×16 | cells tier2, 3×11 |
-| 64 | heat, 1 row | heat, S0/S1 in 2 rows | cells tier0, 6×11 | cells tier1, 4×16 |
-| 128 | summary, 0/128 shown + hot 3 | heat, S0/S1 in 4 rows | heat, 4 rows | heat, 4 rows |
-| 256 | summary, 0/256 shown + hot 3 | heat, S0/S1 in 6 rows | heat, 6 rows | heat, 6 rows |
+| 8 | cells tier2, 2 rows | cells tier2, 4 rows | cells tier2, 2 rows | cells tier2, 2 rows |
+| 16 | cells tier1, 4 rows | cells tier2, 8 rows | cells tier2, 6 rows | cells tier2, 4 rows |
+| 32 | cells tier0, 4 rows | cells tier1, 11 rows | cells tier2, 11 rows | cells tier2, 8 rows |
+| 64 | heat, 2 rows (S0/S1) | heat, 2 rows (S0/S1) | cells tier1, 13 rows | cells tier2, 16 rows |
+| 128 | heat, 2 rows (S0/S1) | heat, 4 rows (S0/S1) | heat, 2 rows (S0/S1) | cells tier0, 15 rows |
+| 256 | heat, 4 rows (S0/S1) | heat, 6 rows (S0/S1) | heat, 4 rows (S0/S1) | heat, 4 rows (S0/S1) |
 
 `cells tier2` = label + bar + percent + frequency; tier1 = label + percent +
 frequency; tier0 = label + percent. Heat rows are one glyph per core; `S0/S1`
 means grouped by the two synthetic sockets, and the ungrouped one-row form is
-chosen when socket groups would not fit. A summary states `shown/total` and
-lists the three busiest cores; it is never silent about the hidden count.
+chosen when socket groups would not fit. A summary states `shown/total` once
+(in the summary row, not repeated in the title badge), lists the three busiest
+cores, and names the key that opens the per-core detail view; it is never
+silent about the hidden count.
 `Enter` on the focused CPU panel lists every core with package, core, usage,
 frequency and cpuset membership, and scrolls to the last one at 256 cores.
 
@@ -164,6 +186,23 @@ Reproduced before fixing, verified after (all frames rendered by
 | Card growth | leftover to one card, unbounded | every card capped at its data max | filler-caps test with sensors/GPU speaking |
 | Filter mode visibility | none (mode invisible on screen) | footer `filter: text_ · Enter apply · Esc cancel` while typing | unit + pty (prompt shows, q types as text, Esc restores) |
 | Accepted filter | invisible once accepted | process badge names it (`100 procs · filter: nginx`) until cleared | unit + pty |
+
+## Narrow-layout sacrifice order — measured (dashboard-render-fixes)
+
+Reproduced before fixing, verified after. The 80-column rows are pty captures of
+the release binary on this 8-thread host; the core-count rows render the
+synthetic fixture through `plan_layout` + `build_dashboard`:
+
+| Property | Before | After | Verified by |
+|---|---|---|---|
+| 8 cores at 80×24, real host | summary tier, `0/8 shown`; disk and network full panels | cells (bar + percent + frequency, 2 rows); disk/net one-line summaries | pty smoke — fails on the old build |
+| 8 cores at 80×20, real host | summary tier, `0/8 shown` | cells, 1 row | pty smoke |
+| 128 cores at 80×24 | summary tier, `0/128 shown` + hot 3 | heat, 2 rows (S0/S1) | unit matrix |
+| 256 cores at 60×10 | summary tier, `0/256 shown` + hot 3 | heat needs 4 rows and does not fit: summary `0/256 shown`, `Enter detail` named | unit matrix |
+| Shown count | `0/8 shown` in title badge and summary row | badge `8 cores`; summary owns the single count | unit (`shown` appears once in the panel) |
+| Bars at 8 % on a 4-cell track | empty bar beside "8%" | at least one filled cell; exact zero stays empty | unit table (0/1/8/50/100 %, widths 4 and 11, both glyph modes) |
+| Sensor card with stopped fans | 7-row card for 3 readings, 2 blank interior rows | card height equals rendered rows, no blank row | unit fixtures at 200×52/120×40 + pty |
+| Help view | alias keys listed twice, modes interleaved, interior `KEYS` heading | one row per action per mode, grouped, border titles the view | unit (each action once) + pty paging |
 
 ## Data surfaces — rendered where the sampler already measured
 

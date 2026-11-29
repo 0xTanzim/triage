@@ -127,6 +127,11 @@ inline std::string key_name(char key) {
 // Generated from bindings(), plus the gestures that are escape sequences or
 // mouse events and therefore cannot live in a (mode, char) table.
 //
+// One row per action per mode: alias keys (CR/LF for apply, both backspace
+// bytes, `?`/`q` for closing help) collapse into their first key, and the rows
+// are grouped under the mode they apply in rather than interleaved. The panel
+// border already titles the view, so no interior "KEYS" heading is repeated.
+//
 // The text is immutable for the life of the process, so it is built once into
 // a function-local static and handed out as a view. Returning an owning string
 // let callers do `state.help = help_text();` — the view outlived the temporary
@@ -134,14 +139,39 @@ inline std::string key_name(char key) {
 // impossible to write.
 inline std::string_view help_text() {
   static const std::string text = [] {
-    std::string out = "KEYS\n";
-    for (const auto& binding : bindings()) {
-      out += "  ";
-      out += key_name(binding.key);
-      out += "  ";
-      out += binding.help;
-      out += "\n";
-    }
+    std::string out;
+    const auto add_mode = [&out](std::string_view heading, Mode mode) {
+      std::optional<Action> previous_action;
+      std::string_view previous_help;
+      for (const auto& binding : bindings()) {
+        if (!binding.mode || *binding.mode != mode) continue;
+        // Keys that alias the same action with the same wording are one row;
+        // parameterised keys (1-5 focus) keep their own rows.
+        if (previous_action.has_value() && *previous_action == binding.action &&
+            previous_help == binding.help) {
+          continue;
+        }
+        if (!previous_action.has_value()) {
+          if (!out.empty()) out += '\n';
+          out += heading;
+          out += '\n';
+        }
+        out += "  ";
+        out += key_name(binding.key);
+        out += "  ";
+        out += binding.help;
+        out += '\n';
+        previous_action = binding.action;
+        previous_help = binding.help;
+      }
+    };
+    add_mode("NORMAL", Mode::Normal);
+    add_mode("FILTER", Mode::Filter);
+    add_mode("HELP", Mode::Help);
+    add_mode("EXPLAIN", Mode::Explain);
+    add_mode("DETAIL", Mode::Detail);
+    if (!out.empty()) out += '\n';
+    out += "GESTURES\n";
     out += "  Esc  close the detail, filter or help\n";
     out += "  up/down  scroll one row\n";
     out += "  wheel  scroll the process list\n";

@@ -248,9 +248,37 @@ VT_TEST(arrow_keys_scroll) {
 
 VT_TEST(every_help_line_comes_from_the_binding_table) {
   const auto text = help_text();
+  // The gesture block repeats a few words on purpose ("Ctrl-C quit"); the
+  // binding rows themselves must list each action once, alias keys collapsed.
+  const std::string actions(std::string(text).substr(0, text.find("GESTURES")));
+  const auto occurrences = [&actions](std::string_view needle) {
+    int count = 0;
+    for (auto pos = actions.find(needle); pos != std::string_view::npos;
+         pos = actions.find(needle, pos + needle.size())) {
+      ++count;
+    }
+    return count;
+  };
   for (const auto& binding : bindings()) {
-    VT_CHECK(text.find(binding.help) != std::string::npos);
+    VT_CHECK_EQ(occurrences(binding.help), 1);
   }
+}
+
+VT_TEST(help_groups_the_actions_by_mode) {
+  const std::string text(help_text());
+  std::size_t previous = std::string::npos;
+  for (const std::string_view heading : {"NORMAL", "FILTER", "HELP", "EXPLAIN", "DETAIL",
+                                         "GESTURES"}) {
+    const std::size_t found = text.find(std::string(heading) + "\n");
+    VT_CHECK(found != std::string::npos);
+    VT_CHECK(previous == std::string::npos || found > previous);  // documented order
+    previous = found;
+  }
+  // Alias keys collapse to the canonical gesture, and the border — not the
+  // text — titles the view.
+  VT_CHECK(text.find("Enter  apply the filter") != std::string::npos);
+  VT_CHECK(text.find("Backspace  erase the last character") != std::string::npos);
+  VT_CHECK(text.find("KEYS") == std::string::npos);
 }
 
 VT_TEST(enter_opens_detail_only_when_the_cpu_panel_is_focused) {
