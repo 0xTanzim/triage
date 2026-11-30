@@ -1,4 +1,12 @@
-# Pattern conformance review
+# Pattern conformance review (v1, historical)
+
+> **Superseded by the v2 rebuild.** The files named below (`app/bindings.hpp`,
+> `app/input.cpp`, `render/dashboard.cpp`, `platform/decorators.hpp`) were
+> removed or replaced. The current architecture is described in `README.md`
+> and `AGENTS.md`; the v2 pattern decisions were re-derived against
+> `src/render/cockpit.cpp`, `src/input/fsm.cpp` and `src/core/diagnostics.cpp`.
+> This review is kept only as the v1 record.
+
 
 Task 10.3: every pattern in the design register must appear where stated, and no
 pattern may exist without a registered force. This review was done against the

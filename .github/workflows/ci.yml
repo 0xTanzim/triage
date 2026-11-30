@@ -3,6 +3,10 @@ name: ci
 # Every job runs a stage of tests/ci_matrix.sh — the same stages
 # `tests/ci_matrix.sh all` runs locally. The script owns what verification
 # means; this file only schedules it. To add a check, add it to the script.
+#
+# The product requires C++26, so the toolchain jobs run in the official GCC 16
+# image rather than the Ubuntu 24.04 default (GCC 14). This repository has no
+# remote yet; the workflow has never run remotely.
 
 on:
   push:
@@ -11,24 +15,33 @@ on:
 jobs:
   linux:
     runs-on: ubuntu-24.04
+    container: gcc:16
     steps:
       - uses: actions/checkout@v4
-      - name: strict build, warnings as errors, full suite + fuzz
+      - name: install build tools
+        run: apt-get update && apt-get install -y --no-install-recommends cmake ninja-build python3
+      - name: strict build, warnings as errors, full suite
         run: tests/ci_matrix.sh strict
-      - name: release CLI contract + pty dashboard smokes
+      - name: release CLI contract + pty cockpit smokes
         run: tests/ci_matrix.sh smoke
 
   fallbacks:
     runs-on: ubuntu-24.04
+    container: gcc:16
     steps:
       - uses: actions/checkout@v4
+      - name: install build tools
+        run: apt-get update && apt-get install -y --no-install-recommends cmake ninja-build python3
       - name: build with every optional feature disabled + suite
         run: tests/ci_matrix.sh fallbacks
 
   sanitizers:
     runs-on: ubuntu-24.04
+    container: gcc:16
     steps:
       - uses: actions/checkout@v4
+      - name: install build tools
+        run: apt-get update && apt-get install -y --no-install-recommends cmake ninja-build python3
       - name: ASan, UBSan and TSan builds + suites
         run: tests/ci_matrix.sh sanitizers
 
@@ -36,5 +49,5 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - name: musl static build + tests inside Alpine
+      - name: musl static build + tests inside Alpine edge
         run: tests/ci_matrix.sh containers

@@ -72,6 +72,11 @@ VT_TEST(no_process_signalling_or_privileged_operations) {
   int inspected = 0;
   for (const auto& file : all_sources()) {
     const auto rel = relative(file);
+    // v2's single mutating surface: a user-confirmed signal to one selected
+    // process. It is confined to app/signal.cpp, which verifies (pid,
+    // starttime) and refuses PID 1/2 and the monitor itself. Every other
+    // privileged operation stays forbidden everywhere.
+    if (rel == "app/signal.cpp") continue;
     ++inspected;
     const std::string text = read_source_file(rel);
     for (const auto& token : forbidden) {
@@ -91,6 +96,10 @@ VT_TEST(no_command_line_or_environment_reading) {
     ++inspected;
     const std::string text = read_source_file(rel);
     for (const std::string_view token : {"/cmdline", "/environ"}) {
+      // The inspect drawer shows the selected process's own command line on
+      // explicit request. That one read is confined to the source adapter;
+      // environment variables remain forbidden everywhere.
+      if (token == "/cmdline" && rel == "platform/linux/sources.cpp") continue;
       if (contains(text, token)) {
         VT_FAIL_AT("privacy boundary violated: " + std::string(token) + " in " + rel,
                    __FILE__, __LINE__);

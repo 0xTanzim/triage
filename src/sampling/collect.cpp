@@ -5,6 +5,7 @@
 #include <net/if.h>
 #include <netpacket/packet.h>
 #include <pwd.h>
+#include <sys/stat.h>
 #include <sys/statfs.h>
 #include <sys/utsname.h>
 #include <unistd.h>
@@ -12,12 +13,14 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <limits>
 #include <map>
 #include <optional>
 #include <set>
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -36,6 +39,69 @@ std::optional<double> cpu_percent_between(const CpuTimes& prev, const CpuTimes& 
   const auto delta_idle = cur.idle_total() - prev.idle_total();
   return 100.0 * static_cast<double>(delta_total - delta_idle) /
          static_cast<double>(delta_total);
+}
+
+struct CpuSplit {
+  std::optional<double> usr;
+  std::optional<double> sys;
+  std::optional<double> iow;
+};
+
+// User/system/iowait split of the rate window. `usr` includes nice, `sys`
+// includes IRQ and softirq, matching what the cockpit's CPU strip means.
+CpuSplit cpu_split_between(const CpuTimes& prev, const CpuTimes& cur) {
+  CpuSplit out;
+  if (cur.total() < prev.total() || cur.idle_total() < prev.idle_total()) return out;
+  const auto delta_total = cur.total() - prev.total();
+  if (delta_total == 0) return out;
+  const double total = static_cast<double>(delta_total);
+  const auto delta = [](std::uint64_t a, std::uint64_t b) {
+    return b >= a ? b - a : 0;
+  };
+  out.usr = 100.0 * static_cast<double>(delta(prev.user + prev.nice, cur.user + cur.nice)) / total;
+  out.sys = 100.0 *
+            static_cast<double>(delta(prev.system, cur.system) + delta(prev.irq, cur.irq) +
+                                delta(prev.softirq, cur.softirq)) /
+            total;
+  out.iow = 100.0 * static_cast<double>(delta(prev.iowait, cur.iowait)) / total;
+  return out;
+}
+
+bool virtual_iface(std::string_view name) {
+  static constexpr std::string_view kPrefixes[] = {
+      "veth", "docker", "br-", "virbr", "tun", "tap", "wg", "dummy", "vmnet", "cni"};
+  for (const auto prefix : kPrefixes) {
+    if (name.starts_with(prefix)) return true;
+  }
+  return false;
+}
+
+std::string container_name(std::string_view cgroup) {
+  // cgroup v2 container paths look like /system.slice/docker-<id>.scope or
+  // /kubepods.slice/.../cri-containerd-<id>.scope. Only report a container
+  // when a runtime marker is present; a plain systemd unit is not a container.
+  static constexpr std::string_view kMarkers[] = {"docker",  "containerd", "kubepods",
+                                                  "podman",  "libpod",      "lxc"};
+  bool container = false;
+  for (const auto marker : kMarkers) {
+    if (cgroup.find(marker) != std::string_view::npos) {
+      container = true;
+      break;
+    }
+  }
+  if (!container) return {};
+  const auto slash = cgroup.rfind('/');
+  std::string leaf(cgroup.substr(slash == std::string_view::npos ? 0 : slash + 1));
+  const auto dot = leaf.rfind(".scope");
+  if (dot != std::string::npos) leaf.resize(dot);
+  for (const std::string_view prefix : {"docker-", "libpod-", "cri-containerd-"}) {
+    if (leaf.starts_with(prefix)) {
+      leaf.erase(0, prefix.size());
+      break;
+    }
+  }
+  if (leaf.size() > 12) leaf.resize(12);
+  return leaf;
 }
 
 bool pseudo_fs(std::string_view type) {
@@ -174,6 +240,10 @@ void collect_cpu(Snapshot& s, Baselines& baselines, double seconds) {
 
   if (baselines.valid && baselines.cpu) {
     sample.total_percent = cpu_percent_between(baselines.cpu->total, stat->total);
+    const CpuSplit split = cpu_split_between(baselines.cpu->total, stat->total);
+    sample.usr_percent = split.usr;
+    sample.sys_percent = split.sys;
+    sample.iow_percent = split.iow;
     sample.context_switches_per_sec = compute_rate(baselines.cpu->ctxt, stat->ctxt, seconds);
   }
   sample.cores = build_core_samples(*stat, baselines.valid && baselines.cpu ? &*baselines.cpu : nullptr,
@@ -275,7 +345,8 @@ void collect_cpu(Snapshot& s, Baselines& baselines, double seconds) {
   baselines.cpu = *stat;
 }
 
-void collect_memory(Snapshot& s) {
+void collect_memory(Snapshot& s, Baselines& baselines, const CollectOptions& options,
+                    long page_size) {
   const auto m = linux_sources::meminfo();
   if (!m.available()) {
     s.mem = Metric<MemSample>::absent(m.why(), m.source());
@@ -292,17 +363,115 @@ void collect_memory(Snapshot& s) {
   if (const auto pct = Percent::of(sample.used.v, sample.total.v)) {
     sample.used_percent = pct->value();
   }
+  // /proc/vmstat is a large file; the swap-in rate is computed over its own
+  // window and reused on the ticks between reads.
+  const auto now = std::chrono::steady_clock::now();
+  const bool due = !baselines.vmstat || options.vmstat_period <= std::chrono::milliseconds{0} ||
+                   now - baselines.vmstat_at >= options.vmstat_period;
+  if (due) {
+    const auto vs = linux_sources::vmstat();
+    if (vs.available()) {
+      const double elapsed = baselines.vmstat_at == std::chrono::steady_clock::time_point{}
+                                 ? 0.0
+                                 : std::chrono::duration<double>(now - baselines.vmstat_at).count();
+      if (baselines.vmstat && elapsed > 0.0 && vs->pswpin >= baselines.vmstat->pswpin) {
+        const double pages = static_cast<double>(vs->pswpin - baselines.vmstat->pswpin);
+        baselines.swap_in_bps = pages * static_cast<double>(page_size) / elapsed;
+      }
+      baselines.vmstat = *vs;
+      baselines.vmstat_at = now;
+    } else {
+      baselines.vmstat.reset();
+      baselines.vmstat_at = {};
+      baselines.swap_in_bps.reset();
+    }
+  }
+  sample.swap_in_bps = baselines.swap_in_bps;
   s.mem = Metric<MemSample>::ok(std::move(sample), m.source());
 }
 
-void collect_disks(Snapshot& s, Baselines& baselines, double seconds) {
+std::vector<DiskSample> build_disk_usage(const MountTable& table) {
+  // One row per backing filesystem. Btrfs subvolumes and bind mounts share a
+  // device path, so / and /home become one row with both mount points named.
+  struct MountStat {
+    std::string mount;
+    std::string device;
+    std::string fstype;
+    bool read_only{false};
+    bool hidden_default{false};
+    std::uint64_t st_dev{0};
+    std::uint64_t block{0};
+    std::uint64_t blocks{0};
+    std::uint64_t free_blocks{0};
+    std::uint64_t avail_blocks{0};
+  };
+  std::vector<MountStat> mounts;
+  for (const auto& mount : table.mounts) {
+    const bool pseudo = pseudo_fs(mount.fstype) || mount.fstype.rfind("fuse.", 0) == 0 ||
+                        mount.device.starts_with("/dev/loop");
+    struct statfs st {};
+    if (::statfs(mount.mount_point.c_str(), &st) != 0) continue;
+    if (st.f_blocks == 0) continue;  // pseudo or empty view
+    struct stat meta {};
+    if (::stat(mount.mount_point.c_str(), &meta) != 0) continue;
+    MountStat entry;
+    entry.mount = mount.mount_point;
+    entry.device = mount.device;
+    entry.fstype = mount.fstype;
+    entry.read_only = mount.read_only;
+    entry.hidden_default = pseudo || mount.mount_point.starts_with("/boot");
+    entry.st_dev = static_cast<std::uint64_t>(meta.st_dev);
+    entry.block = static_cast<std::uint64_t>(st.f_bsize);
+    entry.blocks = static_cast<std::uint64_t>(st.f_blocks);
+    entry.free_blocks = static_cast<std::uint64_t>(st.f_bfree);
+    entry.avail_blocks = static_cast<std::uint64_t>(st.f_bavail);
+    mounts.push_back(std::move(entry));
+  }
+
+  std::vector<DiskSample> out;
+  std::map<std::string, std::size_t> group_of;
+  for (const auto& mount : mounts) {
+    std::string key;
+    if (mount.device.starts_with("/dev/")) {
+      key = "dev:" + device_basename(mount.device);
+    } else {
+      key = "st:" + std::to_string(mount.st_dev);
+    }
+    const auto found = group_of.find(key);
+    if (found == group_of.end()) {
+      DiskSample d;
+      d.mount_point = mount.mount;
+      d.device = mount.device;
+      d.fstype = mount.fstype;
+      d.read_only = mount.read_only;
+      d.hidden_default = mount.hidden_default;
+      d.st_dev = mount.st_dev;
+      d.total = Bytes{mount.blocks * mount.block};
+      d.available = Bytes{mount.avail_blocks * mount.block};
+      d.used = Bytes{(mount.blocks - mount.free_blocks) * mount.block};
+      if (const auto pct = Percent::of(d.used.v, d.total.v)) d.use_percent = pct->value();
+      d.mounts.push_back(mount.mount);
+      group_of.emplace(std::move(key), out.size());
+      out.push_back(std::move(d));
+    } else {
+      auto& d = out[found->second];
+      d.mounts.push_back(mount.mount);
+      if (!mount.hidden_default) d.hidden_default = false;
+      if (mount.mount == "/" || d.mount_point != "/") d.mount_point = mount.mount;
+    }
+  }
+  return out;
+}
+
+void collect_disks(Snapshot& s, Baselines& baselines, const CollectOptions& options,
+                   double seconds) {
   constexpr auto kMountTablePeriod = std::chrono::seconds{30};
-  if (!baselines.mounts ||
-      std::chrono::steady_clock::now() - baselines.mounts_at >= kMountTablePeriod) {
+  const auto now = std::chrono::steady_clock::now();
+  if (!baselines.mounts || now - baselines.mounts_at >= kMountTablePeriod) {
     const auto fresh = linux_sources::mounts();
     if (fresh.available()) {
       baselines.mounts = *fresh;
-      baselines.mounts_at = std::chrono::steady_clock::now();
+      baselines.mounts_at = now;
     }
   }
   if (!baselines.mounts) {
@@ -310,7 +479,16 @@ void collect_disks(Snapshot& s, Baselines& baselines, double seconds) {
                                                      SourceId{"/proc/self/mountinfo"});
     return;
   }
-  const MountTable& table = *baselines.mounts;
+
+  // Usage is a two-second tier; the counters that produce read/write rates are
+  // read every tick.
+  const bool usage_due =
+      !baselines.disk_usage || options.disk_usage_period <= std::chrono::milliseconds{0} ||
+      now - baselines.disk_usage_at >= options.disk_usage_period;
+  if (usage_due) {
+    baselines.disk_usage = build_disk_usage(*baselines.mounts);
+    baselines.disk_usage_at = now;
+  }
 
   const auto stats = linux_sources::diskstats();
   std::map<std::string, const DiskStat*> current;
@@ -322,49 +500,30 @@ void collect_disks(Snapshot& s, Baselines& baselines, double seconds) {
     }
   }
 
-  std::vector<DiskSample> out;
-  for (const auto& mount : table.mounts) {
-    if (pseudo_fs(mount.fstype)) continue;
-    if (mount.fstype.rfind("fuse.", 0) == 0) continue;
-    struct statfs st {};
-    if (::statfs(mount.mount_point.c_str(), &st) != 0) continue;
-    if (st.f_blocks == 0) continue;  // pseudo or empty view
-
-    DiskSample d;
-    d.mount_point = mount.mount_point;
-    d.device = mount.device;
-    d.fstype = mount.fstype;
-    d.read_only = mount.read_only;
-
-    const auto block = static_cast<std::uint64_t>(st.f_bsize);
-    const auto blocks = static_cast<std::uint64_t>(st.f_blocks);
-    const auto free_blocks = static_cast<std::uint64_t>(st.f_bfree);
-    const auto avail_blocks = static_cast<std::uint64_t>(st.f_bavail);
-    d.total = Bytes{blocks * block};
-    d.available = Bytes{avail_blocks * block};
-    d.used = Bytes{(blocks - free_blocks) * block};
-    if (const auto pct = Percent::of(d.used.v, d.total.v)) d.use_percent = pct->value();
-
-    const auto name = device_basename(mount.device);
-    const auto cur_it = current.find(name);
-    if (cur_it != current.end()) {
-      const auto prev_it = previous.find(name);
-      if (prev_it != previous.end()) {
-        d.read_bps = compute_rate(prev_it->second->sectors_read,
-                                  cur_it->second->sectors_read, seconds)
-                         .transform([](double v) { return v * 512.0; });
-        d.write_bps = compute_rate(prev_it->second->sectors_written,
-                                   cur_it->second->sectors_written, seconds)
-                          .transform([](double v) { return v * 512.0; });
-      }
-    }
-    out.push_back(std::move(d));
-  }
-
-  if (out.empty()) {
+  if (!baselines.disk_usage || baselines.disk_usage->empty()) {
     s.disks = Metric<std::vector<DiskSample>>::absent(Availability::NotExposed,
                                                      SourceId{"/proc/self/mountinfo"});
   } else {
+    std::vector<DiskSample> out = *baselines.disk_usage;
+    for (auto& d : out) {
+      const auto name = device_basename(d.device);
+      const auto cur_it = current.find(name);
+      if (cur_it == current.end()) continue;
+      const auto prev_it = previous.find(name);
+      if (prev_it == previous.end()) continue;
+      const auto& cur = *cur_it->second;
+      const auto& prev = *prev_it->second;
+      d.read_bps = compute_rate(prev.sectors_read, cur.sectors_read, seconds)
+                       .transform([](double v) { return v * 512.0; });
+      d.write_bps = compute_rate(prev.sectors_written, cur.sectors_written, seconds)
+                        .transform([](double v) { return v * 512.0; });
+      const auto cur_ios = cur.reads_completed + cur.writes_completed;
+      const auto prev_ios = prev.reads_completed + prev.writes_completed;
+      if (cur.io_ms >= prev.io_ms && cur_ios > prev_ios) {
+        d.latency_ms = static_cast<double>(cur.io_ms - prev.io_ms) /
+                       static_cast<double>(cur_ios - prev_ios);
+      }
+    }
     s.disks = Metric<std::vector<DiskSample>>::ok(std::move(out),
                                                  SourceId{"/proc/self/mountinfo"});
   }
@@ -439,6 +598,7 @@ void collect_network(Snapshot& s, Baselines& baselines, const CollectOptions& op
   for (const auto& iface : net->ifaces) {
     NetSample sample;
     sample.name = iface.name;
+    sample.is_virtual = virtual_iface(iface.name);
     sample.rx_errs = iface.rx_errs;
     sample.tx_errs = iface.tx_errs;
     if (const auto it = baselines.net_identity.find(iface.name);
@@ -460,20 +620,40 @@ void collect_network(Snapshot& s, Baselines& baselines, const CollectOptions& op
   baselines.net = *net;
 }
 
+void apply_last_tasks(Snapshot& s, const Baselines& baselines) {
+  if (!s.cpu.available()) return;
+  // Metric deliberately exposes only a const view; rebuild the sample instead
+  // of mutating it through a back door.
+  const SourceId source = s.cpu.source();
+  CpuSample cpu = *s.cpu;
+  for (auto& core : cpu.cores) {
+    const auto it = baselines.last_task_by_cpu.find(core.index);
+    if (it == baselines.last_task_by_cpu.end()) continue;
+    core.last_pid = it->second.first;
+    core.last_name = it->second.second;
+  }
+  s.cpu = Metric<CpuSample>::ok(std::move(cpu), source);
+}
+
 void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& options,
-                       std::chrono::steady_clock::time_point now, bool due) {
+                       std::chrono::steady_clock::time_point now, bool due, bool details_due) {
   if (!due) {
     if (baselines.processes) {
       s.processes = *baselines.processes;
       s.processes_age =
           std::chrono::duration_cast<std::chrono::milliseconds>(now - baselines.processes_at);
     }
+    if (baselines.process_details_at != std::chrono::steady_clock::time_point{}) {
+      s.details_age =
+          std::chrono::duration_cast<std::chrono::milliseconds>(now - baselines.process_details_at);
+    }
+    apply_last_tasks(s, baselines);
     return;
   }
 
   const auto scan = linux_sources::processes();
   if (!scan.available()) {
-    s.processes = Metric<ProcessSummary>::absent(scan.why(), scan.source());
+    s.processes = Metric<std::shared_ptr<const ProcessSummary>>::absent(scan.why(), scan.source());
     baselines.processes.reset();
     return;
   }
@@ -486,14 +666,35 @@ void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& 
                              ? 0.0
                              : std::chrono::duration<double>(now - baselines.processes_at).count();
 
+  // Listening sockets are cheap to read; the fd walk that maps them to PIDs is
+  // on the detail tier. The port table changes slowly, so a cached map is
+  // enough for the rows rendered between detail refreshes.
+  std::unordered_map<std::uint64_t, std::string> ports;
+  if (details_due) {
+    if (const auto sockets = linux_sources::listening_sockets(); sockets.available()) {
+      ports.reserve(sockets->size());
+      for (const auto& socket : *sockets) {
+        ports.emplace(socket.inode, ":" + std::to_string(socket.local_port));
+      }
+    }
+  }
+  // One memory.max read per cgroup, not per process.
+  std::unordered_map<std::string, std::optional<std::uint64_t>> cgroup_limits;
+
   ProcessSummary summary;
   summary.dropped = scan->dropped;
   std::vector<ProcessSample> all;
   all.reserve(scan->records.size());
-  std::unordered_map<std::uint64_t, std::uint64_t> ticks_now;
+  auto& ticks_now = baselines.process_ticks_scratch;
+  ticks_now.clear();
   ticks_now.reserve(scan->records.size());
-  std::unordered_map<std::uint64_t, std::int32_t> uids_now;
+  auto& uids_now = baselines.process_uids_scratch;
+  uids_now.clear();
   uids_now.reserve(scan->records.size());
+  std::unordered_set<std::uint64_t> seen_details;
+  seen_details.reserve(scan->records.size());
+  std::unordered_map<int, std::pair<double, Pid>> best_cpu_score;
+  std::unordered_map<int, std::string> best_cpu_name;
 
   for (const auto& record : scan->records) {
     ++summary.total;
@@ -512,6 +713,12 @@ void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& 
       previous = it->second;
     }
     ProcessSample sample = make_process_sample(record, previous, seconds, hz, page_size);
+    sample.starttime = record.stat.starttime;
+    sample.ppid = record.stat.ppid;
+    sample.state_char = record.stat.state;
+    // Kernel threads have no /proc/<pid>/io or fd table of interest, and their
+    // ppid is kthreadd (2).
+    sample.kernel_thread = record.stat.ppid == 2 || record.stat.pid.v <= 2;
     // The owner is resolved once per process identity, not once per scan.
     auto uid_it = baselines.process_uids.find(key);
     std::int32_t uid = uid_it != baselines.process_uids.end() ? uid_it->second : -1;
@@ -520,6 +727,96 @@ void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& 
     }
     uids_now.emplace(key, uid);
     if (uid >= 0) sample.user = username_of(uid, baselines.users);
+
+    if (!sample.kernel_thread) {
+      seen_details.insert(key);
+      // The detail map is mutated in place: copying 400 entries (with strings)
+      // every scan was measurable work, and the map is owned by this worker.
+      Baselines::ProcessDetail& detail = baselines.process_details[key];
+      // I/O counters are one small read per process; refresh them with every
+      // process scan so the DISK I/O column tracks a useful window.
+      if (!detail.io_denied) {
+        if (const auto io = linux_sources::process_io(record.stat.pid); io.available()) {
+          if (seconds > 0.0 && io->read_bytes >= detail.read_bytes &&
+              io->write_bytes >= detail.write_bytes) {
+            const double bytes =
+                static_cast<double>(io->read_bytes - detail.read_bytes) +
+                static_cast<double>(io->write_bytes - detail.write_bytes);
+            detail.io_bps = bytes / seconds;
+          }
+          detail.read_bytes = io->read_bytes;
+          detail.write_bytes = io->write_bytes;
+        } else if (io.why() == Availability::PermissionDenied) {
+          detail.io_denied = true;
+        }
+      }
+      if (details_due) {
+        // The fd table walk is the expensive part: it runs on its own slower
+        // tier together with the limits and cgroup reads.
+        if (const auto fds = linux_sources::process_fds(record.stat.pid); fds.available()) {
+          detail.fds = fds->count;
+          detail.port.clear();
+          for (const auto inode : fds->socket_inodes) {
+            const auto port = ports.find(inode);
+            if (port != ports.end()) {
+              detail.port = port->second;
+              break;
+            }
+          }
+        } else {
+          detail.fds.reset();
+          detail.port.clear();
+        }
+        if (const auto limits = linux_sources::process_limits(record.stat.pid);
+            limits.available() && limits->open_files.has_value()) {
+          detail.fd_limit = static_cast<int>(std::min<std::uint64_t>(
+              *limits->open_files, static_cast<std::uint64_t>(std::numeric_limits<int>::max())));
+        } else {
+          detail.fd_limit.reset();
+        }
+        if (const auto cg = linux_sources::process_cgroup(record.stat.pid); cg.available()) {
+          detail.cgroup = cg->path;
+          detail.container = container_name(cg->path);
+          if (!detail.container.empty()) {
+            auto cached = cgroup_limits.find(detail.cgroup);
+            if (cached == cgroup_limits.end()) {
+              std::optional<std::uint64_t> limit;
+              if (const auto read = linux_sources::cgroup_memory_max(detail.cgroup);
+                  read.available()) {
+                limit = *read;
+              }
+              cached = cgroup_limits.emplace(detail.cgroup, limit).first;
+            }
+            if (cached->second.has_value()) detail.cgroup_mem_limit = *cached->second;
+          }
+        } else {
+          detail.cgroup.clear();
+          detail.container.clear();
+          detail.cgroup_mem_limit.reset();
+        }
+      }
+      sample.io_bps = detail.io_bps;
+      sample.fds = detail.fds;
+      sample.fd_limit = detail.fd_limit;
+      sample.port = detail.port;
+      sample.cgroup = detail.cgroup;
+      sample.container = detail.container;
+      if (detail.cgroup_mem_limit.has_value()) {
+        sample.cgroup_mem_limit = Bytes{*detail.cgroup_mem_limit};
+      }
+    }
+
+    // Which task last ran on a CPU is the kernel's own accounting (field 39),
+    // not a live assignment; the UI labels it "last".
+    if (record.stat.processor >= 0) {
+      const double score = sample.cpu_percent.value_or(0.0);
+      const auto found = best_cpu_score.find(record.stat.processor);
+      if (found == best_cpu_score.end() || score > found->second.first) {
+        best_cpu_score[record.stat.processor] = {score, record.stat.pid};
+        best_cpu_name[record.stat.processor] = record.stat.comm;
+      }
+    }
+
     all.push_back(std::move(sample));
   }
 
@@ -547,15 +844,67 @@ void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& 
     return a->rss.v > b->rss.v;
   });
 
-  s.processes = Metric<ProcessSummary>::ok(std::move(summary), scan.source());
+  auto shared_summary = std::make_shared<const ProcessSummary>(std::move(summary));
+  s.processes = Metric<std::shared_ptr<const ProcessSummary>>::ok(shared_summary, scan.source());
   s.processes_age = std::chrono::milliseconds{0};
   baselines.processes = s.processes;
   baselines.processes_at = now;
   // The first scan has no previous counters, so it cannot show a rate. Mark it
   // unprimed and rescan on the next tick to get a real window.
   baselines.processes_primed = seconds > 0.0;
-  baselines.process_ticks = std::move(ticks_now);
-  baselines.process_uids = std::move(uids_now);
+  baselines.process_ticks.swap(ticks_now);
+  baselines.process_uids.swap(uids_now);
+  ticks_now.clear();
+  uids_now.clear();
+  if (details_due) baselines.process_details_at = now;
+  for (auto it = baselines.process_details.begin(); it != baselines.process_details.end();) {
+    if (seen_details.contains(it->first)) {
+      ++it;
+    } else {
+      it = baselines.process_details.erase(it);
+    }
+  }
+  s.details_age =
+      baselines.process_details_at == std::chrono::steady_clock::time_point{}
+          ? std::chrono::milliseconds{0}
+          : std::chrono::duration_cast<std::chrono::milliseconds>(now -
+                                                                  baselines.process_details_at);
+  baselines.last_task_by_cpu.clear();
+  for (const auto& [cpu, entry] : best_cpu_score) {
+    const auto name = best_cpu_name.find(cpu);
+    baselines.last_task_by_cpu[cpu] = {entry.second, name == best_cpu_name.end() ? std::string{} : name->second};
+  }
+  apply_last_tasks(s, baselines);
+}
+
+void attach_core_temps(Snapshot& s) {
+  if (!s.cpu.available() || !s.sensors.available()) return;
+  const SourceId source = s.cpu.source();
+  CpuSample cpu = *s.cpu;
+  // hwmon core sensors label themselves "Core N"; the index is the kernel CPU
+  // index. Only a label with an exact index is used — a package sensor or an
+  // AMD Tccd group cannot be attributed to one core.
+  for (const auto& temp : s.sensors->temps) {
+    if (temp.category != "CPU") continue;
+    const auto pos = temp.label.find("Core ");
+    if (pos == std::string::npos) continue;
+    std::size_t i = pos + 5;
+    int index = 0;
+    bool digits = false;
+    while (i < temp.label.size() && temp.label[i] >= '0' && temp.label[i] <= '9') {
+      index = index * 10 + (temp.label[i] - '0');
+      ++i;
+      digits = true;
+    }
+    if (!digits || index < 0) continue;
+    for (auto& core : cpu.cores) {
+      if (core.index == index && !core.temp_celsius.has_value()) {
+        core.temp_celsius = temp.celsius;
+        break;
+      }
+    }
+  }
+  s.cpu = Metric<CpuSample>::ok(std::move(cpu), source);
 }
 
 void collect_sensors(Snapshot& s, Baselines& baselines, std::chrono::steady_clock::time_point now,
@@ -599,6 +948,10 @@ std::vector<CoreSample> build_core_samples(const CpuStat& current, const CpuStat
     const auto it = previous_cores.find(core.index);
     if (it != previous_cores.end()) {
       sample.percent = cpu_percent_between(*it->second, core.times);
+      const CpuSplit split = cpu_split_between(*it->second, core.times);
+      sample.usr_percent = split.usr;
+      sample.sys_percent = split.sys;
+      sample.iow_percent = split.iow;
     }
     if (info != nullptr) {
       while (info_index < info->cores.size() && info->cores[info_index].index < core.index) {
@@ -676,16 +1029,23 @@ Snapshot collect(const CollectOptions& options, Baselines& baselines) {
   const bool sensor_due =
       !baselines.sensors || options.sensor_period <= std::chrono::milliseconds{0} ||
       now - baselines.sensors_at >= options.sensor_period;
+  const bool details_due =
+      baselines.process_details_at == std::chrono::steady_clock::time_point{} ||
+      !baselines.processes_primed ||
+      options.process_detail_period <= std::chrono::milliseconds{0} ||
+      now - baselines.process_details_at >= options.process_detail_period;
 
   collect_system(snapshot);
   collect_cpu(snapshot, baselines, seconds);
-  collect_memory(snapshot);
-  collect_disks(snapshot, baselines, seconds);
+  collect_memory(snapshot, baselines, options, effective_page_size(options));
+  collect_disks(snapshot, baselines, options, seconds);
   collect_network(snapshot, baselines, options, now, seconds);
-  collect_processes(snapshot, baselines, options, now, process_due);
+  collect_processes(snapshot, baselines, options, now, process_due, details_due);
   if (options.include_sensors) collect_sensors(snapshot, baselines, now, sensor_due);
+  attach_core_temps(snapshot);
+  snapshot.pressure = linux_sources::pressure();
 
-  constexpr auto kGpuPeriod = std::chrono::seconds{5};
+  constexpr auto kGpuPeriod = std::chrono::seconds{15};
   constexpr auto kEnvironmentPeriod = std::chrono::seconds{30};
   if (!baselines.gpus || now - baselines.gpus_at >= kGpuPeriod) {
     snapshot.gpus = linux_sources::gpus();
@@ -717,6 +1077,7 @@ Snapshot collect(const CollectOptions& options, Baselines& baselines) {
     baselines.note(kSectionSensors, snapshot.sensors.available(), now, snapshot.sensors.why());
   }
   baselines.note(kSectionGpu, snapshot.gpus.available(), now, snapshot.gpus.why());
+  baselines.note("pressure", snapshot.pressure.available(), now, snapshot.pressure.why());
 
   for (const auto& [name, health] : baselines.health) {
     if (health.failures < kFailureThreshold) continue;

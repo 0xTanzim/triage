@@ -50,6 +50,20 @@ Metric<SensorSet> sensors();
 Metric<std::vector<GpuInfo>> gpus();
 Metric<EnvironmentInfo> environment();
 
+// Cockpit v2 sources.
+Metric<PressureReading> pressure();   // /proc/pressure/{cpu,memory,io}
+Metric<VmStat> vmstat();              // /proc/vmstat (swap-in counters)
+Metric<ProcessIo> process_io(Pid pid);
+Metric<std::uint64_t> process_starttime(Pid pid);
+Metric<ProcessLimits> process_limits(Pid pid);
+Metric<CgroupPath> process_cgroup(Pid pid);
+Metric<ProcessFds> process_fds(Pid pid);
+Metric<std::vector<TcpSocket>> listening_sockets();
+// memory.max for a cgroup v2 path ("/" is the root cgroup). Absent when the
+// cgroup is unlimited ("max") or unreadable.
+Metric<std::uint64_t> cgroup_memory_max(std::string_view cgroup_path);
+Metric<std::string> process_cmdline(Pid pid);
+
 // Injectable roots for tests.
 Metric<SensorSet> sensors_at(std::string_view sys_root);
 Metric<std::vector<GpuInfo>> gpus_at(std::string_view sys_root);

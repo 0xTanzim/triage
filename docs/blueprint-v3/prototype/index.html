@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>triage / syspulse — Keyboard-First Diagnostic TUI Prototype (v3)</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- Prototype Simulator Toolbar (External to the TUI) -->
+  <header class="sim-bar" aria-label="Prototype Hardware & Scenario Simulator">
+    <div class="sim-group">
+      <span class="sim-label">CAPABILITY PROBE:</span>
+      <button class="sim-btn active" data-hw="laptop">Laptop (8T · 1 dGPU · Bat)</button>
+      <button class="sim-btn" data-hw="workstation">Workstation (64T · 2 GPU · 80 Sensors)</button>
+      <button class="sim-btn" data-hw="server">Server (128T · Headless · 2 NUMA)</button>
+    </div>
+
+    <div class="sim-group">
+      <span class="sim-label">SCENARIO:</span>
+      <button class="sim-btn active" data-scenario="nominal">Nominal</button>
+      <button class="sim-btn" data-scenario="mem">Mem Thrash</button>
+      <button class="sim-btn" data-scenario="disk">Disk Stall</button>
+      <button class="sim-btn" data-scenario="thermal">Thermal</button>
+    </div>
+
+    <div class="sim-group">
+      <span class="sim-label">WIDTH:</span>
+      <button class="sim-btn active" data-bp="auto">Auto</button>
+      <button class="sim-btn" data-bp="xl">XL</button>
+      <button class="sim-btn" data-bp="md">MD</button>
+      <button class="sim-btn" data-bp="sm">SM</button>
+      <button class="sim-btn" data-bp="xs">XS</button>
+    </div>
+
+    <div class="sim-group">
+      <span class="sim-label">THEME:</span>
+      <button class="sim-btn active" data-theme-btn="dark">Dark Cockpit</button>
+      <button class="sim-btn" data-theme-btn="light">Light</button>
+      <button class="sim-btn" data-theme-btn="ansi">TTY-16</button>
+    </div>
+  </header>
+
+  <!-- Simulated Terminal Window -->
+  <main class="stage">
+    <div id="terminal" class="terminal bp-xl" tabindex="0">
+      <!-- Window Chrome -->
+      <div class="term-chrome">
+        <div class="term-dots"><span></span><span></span><span></span></div>
+        <div class="term-title">./triage — <span id="chrome-meta">168×44 · XL · DEC-2026 sync</span></div>
+        <div class="term-flags" id="cap-badges"></div>
+      </div>
+
+      <!-- Declarative Top Status Bar -->
+      <div id="health-banner" class="tui-topbar state-nominal">
+        <div class="topbar-left">
+          <span class="brand">triage</span>
+          <span class="sep">│</span>
+          <span id="host-info" class="muted">tanzim@fedora44</span>
+          <span class="sep hide-xs">│</span>
+          <span id="health-status" class="health-pill">● NOMINAL</span>
+          <span id="health-detail" class="health-detail"></span>
+        </div>
+        <div class="topbar-right">
+          <span id="filter-pill" class="badge badge-accent hidden"></span>
+          <span id="zoom-badge" class="badge badge-accent hidden">ZOOM [Esc]</span>
+          <span id="baseline-badge" class="badge badge-accent hidden">DIFF BASELINE</span>
+          <span id="replay-badge" class="badge badge-amber hidden">REPLAY -0s</span>
+          <span id="psi-inline" class="psi-inline hide-sm"></span>
+          <span id="uptime-el" class="muted hide-xs">up 1d 03h</span>
+          <span id="clock-el" class="ghost">01:30:00</span>
+        </div>
+      </div>
+
+      <!-- Declarative Overload Alert Bar -->
+      <div id="triage-bar" class="triage-bar hidden">
+        <div class="triage-msg" id="triage-msg"></div>
+        <div class="triage-actions">
+          <button class="tui-chip" id="btn-focus-culprit">[f] focus culprit</button>
+          <button class="tui-chip" id="btn-explain-alert">[e] explain</button>
+        </div>
+      </div>
+
+      <!-- Time-Travel Spike Replay Scrubber -->
+      <div id="replay-bar" class="replay-bar hidden">
+        <span class="amber">⏸ TIME-TRAVEL REPLAY</span>
+        <span class="muted">Use <b>[</b> / <b>]</b> or <b>←</b> / <b>→</b> to scrub past spikes:</span>
+        <input type="range" id="replay-slider" min="0" max="59" value="59" />
+        <span id="replay-time-label" class="ink">LIVE (0s ago)</span>
+        <button class="tui-chip" id="btn-resume-live">[p] live</button>
+      </div>
+
+      <!-- Workspace Viewport -->
+      <div id="workspace-viewport" class="workspace-viewport"></div>
+
+      <!-- Universal Filter Input Bar (Triggered by '/' or Ctrl+F on ANY page) -->
+      <div id="universal-filter-bar" class="filter-bar hidden">
+        <span class="accent">/</span>
+        <input id="universal-filter-input" type="text" placeholder="Filter active workspace (e.g. :3000, @pg, nvme, numa0, cargo)..." autocomplete="off" />
+        <span class="muted">Enter: lock · Esc: clear</span>
+      </div>
+
+      <!-- Which-Key Go-Jump Helper Bar (Triggered by pressing 'g') -->
+      <div id="go-jump-bar" class="go-bar hidden">
+        <span class="accent">go to →</span>
+        <span><b class="key">c</b> cpu</span>
+        <span><b class="key">u</b> gpu</span>
+        <span><b class="key">m</b> memory</span>
+        <span><b class="key">s</b> storage</span>
+        <span><b class="key">n</b> network</span>
+        <span><b class="key">p</b> workloads</span>
+        <span><b class="key">t</b> thermals</span>
+        <span><b class="key">g</b> top row</span>
+        <span class="muted">(Esc cancel)</span>
+      </div>
+
+      <!-- Slide-Over Diagnostic / Inspector Drawer -->
+      <aside id="drawer" class="drawer hidden" aria-label="Diagnostic Drawer">
+        <div class="drawer-header">
+          <span id="drawer-title" class="ink">EXPLAIN</span>
+          <button class="tui-chip" id="btn-close-drawer">[Esc] close</button>
+        </div>
+        <div id="drawer-body" class="drawer-body"></div>
+      </aside>
+
+      <!-- Safe Action Confirmation Modal -->
+      <div id="modal-backdrop" class="modal-backdrop hidden">
+        <div class="modal-box" role="dialog" aria-modal="true">
+          <div class="modal-title" id="modal-title">Confirm Action</div>
+          <div class="modal-body" id="modal-body"></div>
+          <div class="modal-actions" id="modal-actions"></div>
+        </div>
+      </div>
+
+      <!-- Fuzzy Command Palette (':' or Ctrl+P) -->
+      <div id="palette-backdrop" class="modal-backdrop hidden">
+        <div class="palette-box" role="dialog" aria-modal="true">
+          <div class="palette-input-row">
+            <span class="accent">:</span>
+            <input id="palette-input" type="text" placeholder="Command (theme, rate, kill :3000, diff, replay, kernel, all, export)..." autocomplete="off" />
+          </div>
+          <ul id="palette-list" class="palette-list"></ul>
+        </div>
+      </div>
+
+      <!-- Unified Keymap Help Overlay ('?') -->
+      <div id="help-backdrop" class="modal-backdrop hidden">
+        <div class="modal-box help-box" role="dialog" aria-modal="true">
+          <div class="modal-title">Unified Keymap — Standard &amp; Vim (Zero Conflict)</div>
+          <div class="modal-body help-grid">
+            <div>
+              <div class="accent" style="margin-bottom:4px">NAVIGATION (ALL PANELS)</div>
+              <div><b>Tab / Shift+Tab</b> · Cycle panel focus</div>
+              <div><b>gc / gm / gs / gn / gp / gt</b> · Jump to panel</div>
+              <div><b>↑↓ / jk</b> · Move cursor (auto-locks sort)</div>
+              <div><b>←→ / hl</b> · Expand/collapse or core cursor</div>
+              <div><b>[ / ]</b> · Cycle panel lens / CPU view</div>
+              <div><b>Enter / z</b> · Zoom focused panel</div>
+            </div>
+            <div>
+              <div class="accent" style="margin-bottom:4px">TRIAGE &amp; ACTIONS</div>
+              <div><b>/ or Ctrl+F</b> · Universal filter (:port, @ctr)</div>
+              <div><b>: or Ctrl+P</b> · Fuzzy command palette</div>
+              <div><b>e / i</b> · Local Explain / Inspect drawer</div>
+              <div><b>x</b> · Safe process signal (SIGTERM/STOP)</div>
+              <div><b>p</b> · Time-travel replay (<b>[/]</b> scrub)</div>
+              <div><b>b / t / ?</b> · Baseline diff · Theme · Help</div>
+            </div>
+          </div>
+          <div class="modal-actions">
+            <button class="tui-chip" id="btn-close-help">[Esc / ?] Close</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Toast -->
+      <div id="toast" class="toast hidden"></div>
+
+      <!-- Context-Aware Dynamic Footer -->
+      <footer class="tui-footer">
+        <div class="tabs" role="tablist">
+          <button class="tab active" data-tab="1"><span class="key">1</span> Overview</button>
+          <button class="tab" data-tab="2"><span class="key">2</span> Workloads</button>
+          <button class="tab" data-tab="3"><span class="key">3</span> Hardware</button>
+          <button class="tab" data-tab="4"><span class="key">4</span> I/O &amp; Net</button>
+        </div>
+        <div id="context-hints" class="hints hide-sm"></div>
+      </footer>
+    </div>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>

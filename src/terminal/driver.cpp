@@ -55,6 +55,15 @@ std::string encode_style(const Theme& theme, const Capabilities& caps, Style sty
 
 std::string cursor_home() { return std::string{"\x1b[H"}; }
 
+std::string synchronized_output(std::string_view frame_bytes) {
+  std::string out;
+  out.reserve(frame_bytes.size() + 16);
+  out.append("\x1b[?2026h");
+  out.append(frame_bytes);
+  out.append("\x1b[?2026l");
+  return out;
+}
+
 std::string color_sequence(const Theme& theme, const Capabilities& caps, ColorRole role) {
   std::string out;
   append_color(out, theme, caps, role, true);

@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# musl static verification (task 9.1).
+# musl static verification.
 #
-# Builds and tests the musl-static preset inside an Alpine container, then
-# verifies the artifact on the host: statically linked, no dynamic loader, and
-# a valid JSON document from `info --json`. The container is only a build
-# environment; the product has no dependency on it.
+# Builds and tests the musl-static preset inside an Alpine edge container, then
+# verifies the artifact on the host: statically linked, no dynamic loader.
+# Alpine edge is required because the product targets C++26 and needs GCC 15+.
+# The container is only a build environment; the product has no dependency on
+# it.
 #
 # Skips with exit 0 when Docker is unavailable.
 set -euo pipefail
@@ -18,7 +19,7 @@ chmod 777 "$out"
 
 docker run --rm --platform linux/amd64 --security-opt label=disable \
   -v "$PWD":/src:ro -v "$out":/out:rw \
-  -e "VITALS_UID=$(id -u)" alpine:3.22 sh -c '
+  alpine:edge sh -c '
   set -e
   apk add --no-cache build-base cmake ninja linux-headers >/dev/null
   mkdir -p /tmp/src
@@ -27,33 +28,28 @@ docker run --rm --platform linux/amd64 --security-opt label=disable \
   cmake --preset musl-static >/dev/null
   cmake --build --preset musl-static >/dev/null
   echo -n "container tests: "
-  ./build/musl/vitals_tests | tail -1
-  ./build/musl/vitals info --json > /out/info.json
-  cp build/musl/vitals /out/vitals
-  cp build/musl/vitals_tests /out/vitals_tests
-  chmod 755 /out/vitals /out/vitals_tests
-  chmod 644 /out/info.json
+  ./build/musl/triage_tests | tail -1
+  ./build/musl/triage --version
+  cp build/musl/triage /out/triage
+  cp build/musl/triage_tests /out/triage_tests
+  chmod 755 /out/triage /out/triage_tests
 '
 
-file "$out/vitals" | grep -q "statically linked" || {
-  echo "FAIL: the artifact is not statically linked"; file "$out/vitals"; exit 1; }
+file "$out/triage" | grep -Eq "statically linked|static-pie linked" || {
+  echo "FAIL: the artifact is not statically linked"; file "$out/triage"; exit 1; }
 echo "ok   file reports a statically linked executable"
 
 # ldd exits non-zero for a static binary, so inspect its output, not its status.
-ldd_output="$(ldd "$out/vitals" 2>&1 || true)"
+ldd_output="$(ldd "$out/triage" 2>&1 || true)"
 case "$ldd_output" in
-  *"not a dynamic executable"*|*"Not a valid dynamic program"*)
+  *"not a dynamic executable"*|*"Not a valid dynamic program"*|*"statically linked"*)
     echo "ok   ldd reports a static executable" ;;
   *)
     echo "FAIL: ldd did not report a static executable"; echo "$ldd_output"; exit 1 ;;
 esac
 
-python3 - "$out/info.json" <<'PY'
-import json, sys
-doc = json.load(open(sys.argv[1]))
-assert doc["schema_version"] == 1
-assert doc["system"]["available"] is True
-print("ok   info --json produced a valid document on the host")
-PY
+"$out/triage" --version | grep -q "standard: C++26" || {
+  echo "FAIL: the artifact does not report C++26"; exit 1; }
+echo "ok   the static artifact reports C++26"
 
 echo "all musl-static checks passed"

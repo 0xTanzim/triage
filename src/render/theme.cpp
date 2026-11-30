@@ -48,66 +48,107 @@ int to_ansi16(Rgb c) {
   return best;
 }
 
-Theme make_default() {
+void set(Theme& t, ColorRole role, Rgb rgb) {
+  t.roles[std::to_underlying(role)] = rgb;
+}
+
+Rgb rgb(std::uint8_t r, std::uint8_t g, std::uint8_t b) { return Rgb{r, g, b}; }
+
+// Dark Cockpit: the blueprint prototype's exact tokens (styles.css).
+Theme make_dark() {
   Theme t;
-  t.name = "default";
-  t.background = Rgb{16, 16, 20};
+  t.name = "dark";
   t.dark = true;
-  t.roles[std::to_underlying(ColorRole::Canvas)] = t.background;
-  t.roles[std::to_underlying(ColorRole::Default)] = Rgb{208, 208, 216};
-  t.roles[std::to_underlying(ColorRole::Dim)] = Rgb{128, 128, 140};
-  t.roles[std::to_underlying(ColorRole::Accent)] = Rgb{86, 197, 255};
-  t.roles[std::to_underlying(ColorRole::Good)] = Rgb{110, 215, 140};
-  t.roles[std::to_underlying(ColorRole::Warn)] = Rgb{235, 190, 90};
-  t.roles[std::to_underlying(ColorRole::Critical)] = Rgb{245, 105, 105};
-  t.roles[std::to_underlying(ColorRole::Header)] = Rgb{235, 235, 245};
-  t.roles[std::to_underlying(ColorRole::Bar)] = Rgb{86, 197, 255};
-  t.roles[std::to_underlying(ColorRole::BarEmpty)] = Rgb{58, 58, 68};
-  t.roles[std::to_underlying(ColorRole::Border)] = Rgb{70, 70, 84};
-  t.roles[std::to_underlying(ColorRole::Focus)] = Rgb{255, 255, 255};
+  t.background = rgb(0x0d, 0x10, 0x15);
+  set(t, ColorRole::Canvas, t.background);
+  set(t, ColorRole::Panel, rgb(0x10, 0x14, 0x1b));
+  set(t, ColorRole::Elevated, rgb(0x15, 0x1a, 0x23));
+  set(t, ColorRole::Selected, rgb(0x1c, 0x26, 0x35));
+  set(t, ColorRole::Ghost, rgb(0x3c, 0x46, 0x57));
+  set(t, ColorRole::Dim, rgb(0x78, 0x84, 0x96));
+  set(t, ColorRole::Header, rgb(0x78, 0x84, 0x96));
+  set(t, ColorRole::Default, rgb(0xdd, 0xe4, 0xee));
+  set(t, ColorRole::Bright, rgb(0xf4, 0xf7, 0xfb));
+  set(t, ColorRole::Accent, rgb(0x6a, 0xa2, 0xe8));
+  set(t, ColorRole::Focus, rgb(0x6a, 0xa2, 0xe8));
+  set(t, ColorRole::Good, rgb(0x5b, 0xb9, 0x8c));
+  set(t, ColorRole::Warn, rgb(0xe2, 0xa9, 0x4b));
+  set(t, ColorRole::Critical, rgb(0xe5, 0x64, 0x64));
+  set(t, ColorRole::Bar, rgb(0x6a, 0xa2, 0xe8));
+  set(t, ColorRole::BarEmpty, rgb(0x1b, 0x21, 0x2b));
+  set(t, ColorRole::Border, rgb(0x3c, 0x46, 0x57));
+  set(t, ColorRole::Heat0, rgb(0x19, 0x20, 0x2b));
+  set(t, ColorRole::Heat1, rgb(0x26, 0x48, 0x69));
+  set(t, ColorRole::Heat2, rgb(0x3b, 0x74, 0xad));
+  set(t, ColorRole::Heat3, rgb(0x6a, 0xa2, 0xe8));
+  set(t, ColorRole::Heat4, rgb(0xe2, 0xa9, 0x4b));
+  set(t, ColorRole::Heat5, rgb(0xe5, 0x64, 0x64));
   return t;
 }
 
-Theme make_high_contrast() {
-  Theme t;
-  t.name = "high-contrast";
-  t.background = Rgb{0, 0, 0};
-  t.dark = true;
-  t.roles[std::to_underlying(ColorRole::Canvas)] = t.background;
-  t.roles[std::to_underlying(ColorRole::Default)] = Rgb{255, 255, 255};
-  t.roles[std::to_underlying(ColorRole::Dim)] = Rgb{190, 190, 190};
-  t.roles[std::to_underlying(ColorRole::Accent)] = Rgb{0, 255, 255};
-  t.roles[std::to_underlying(ColorRole::Good)] = Rgb{0, 255, 0};
-  t.roles[std::to_underlying(ColorRole::Warn)] = Rgb{255, 255, 0};
-  t.roles[std::to_underlying(ColorRole::Critical)] = Rgb{255, 80, 80};
-  t.roles[std::to_underlying(ColorRole::Header)] = Rgb{255, 255, 255};
-  t.roles[std::to_underlying(ColorRole::Bar)] = Rgb{0, 255, 255};
-  t.roles[std::to_underlying(ColorRole::BarEmpty)] = Rgb{90, 90, 90};
-  t.roles[std::to_underlying(ColorRole::Border)] = Rgb{160, 160, 160};
-  t.roles[std::to_underlying(ColorRole::Focus)] = Rgb{255, 255, 255};
-  return t;
-}
-
-// Dark text on a light canvas. Every text role is held to the same 4.5:1 bar
-// the tests enforce for the other themes; the palette is deliberately muted so
-// accents still read against an off-white background.
+// Light: the same architecture inverted, with every text role held to the
+// 4.5:1 contrast bar against the light canvas.
 Theme make_light() {
   Theme t;
   t.name = "light";
-  t.background = Rgb{241, 242, 246};
   t.dark = false;
-  t.roles[std::to_underlying(ColorRole::Canvas)] = t.background;
-  t.roles[std::to_underlying(ColorRole::Default)] = Rgb{52, 54, 72};
-  t.roles[std::to_underlying(ColorRole::Dim)] = Rgb{96, 98, 112};
-  t.roles[std::to_underlying(ColorRole::Accent)] = Rgb{10, 95, 190};
-  t.roles[std::to_underlying(ColorRole::Good)] = Rgb{21, 120, 60};
-  t.roles[std::to_underlying(ColorRole::Warn)] = Rgb{140, 94, 10};
-  t.roles[std::to_underlying(ColorRole::Critical)] = Rgb{178, 34, 34};
-  t.roles[std::to_underlying(ColorRole::Header)] = Rgb{28, 30, 44};
-  t.roles[std::to_underlying(ColorRole::Bar)] = Rgb{10, 95, 190};
-  t.roles[std::to_underlying(ColorRole::BarEmpty)] = Rgb{198, 200, 208};
-  t.roles[std::to_underlying(ColorRole::Border)] = Rgb{104, 107, 120};
-  t.roles[std::to_underlying(ColorRole::Focus)] = Rgb{0, 0, 0};
+  t.background = rgb(0xf7, 0xf9, 0xfb);
+  set(t, ColorRole::Canvas, t.background);
+  set(t, ColorRole::Panel, rgb(0xff, 0xff, 0xff));
+  set(t, ColorRole::Elevated, rgb(0xee, 0xf2, 0xf6));
+  set(t, ColorRole::Selected, rgb(0xdd, 0xe8, 0xf6));
+  set(t, ColorRole::Ghost, rgb(0xa0, 0xab, 0xb8));
+  set(t, ColorRole::Dim, rgb(0x5c, 0x67, 0x77));
+  set(t, ColorRole::Header, rgb(0x5c, 0x67, 0x77));
+  set(t, ColorRole::Default, rgb(0x1b, 0x22, 0x2c));
+  set(t, ColorRole::Bright, rgb(0x0c, 0x10, 0x16));
+  set(t, ColorRole::Accent, rgb(0x24, 0x63, 0xb8));
+  set(t, ColorRole::Focus, rgb(0x24, 0x63, 0xb8));
+  set(t, ColorRole::Good, rgb(0x1f, 0x7a, 0x4f));
+  set(t, ColorRole::Warn, rgb(0x8f, 0x56, 0x00));
+  set(t, ColorRole::Critical, rgb(0xc4, 0x2d, 0x2d));
+  set(t, ColorRole::Bar, rgb(0x24, 0x63, 0xb8));
+  set(t, ColorRole::BarEmpty, rgb(0xe7, 0xeb, 0xf0));
+  set(t, ColorRole::Border, rgb(0xa0, 0xab, 0xb8));
+  set(t, ColorRole::Heat0, rgb(0xe6, 0xec, 0xf2));
+  set(t, ColorRole::Heat1, rgb(0xb8, 0xd2, 0xee));
+  set(t, ColorRole::Heat2, rgb(0x6f, 0xa3, 0xdc));
+  set(t, ColorRole::Heat3, rgb(0x24, 0x63, 0xb8));
+  set(t, ColorRole::Heat4, rgb(0xb3, 0x6b, 0x00));
+  set(t, ColorRole::Heat5, rgb(0xc4, 0x2d, 0x2d));
+  return t;
+}
+
+// TTY-16: the ANSI palette only, for terminals that cannot do more. This is a
+// deliberate compatibility face, not a degraded default.
+Theme make_tty16() {
+  Theme t;
+  t.name = "tty-16";
+  t.dark = true;
+  t.background = rgb(0x00, 0x00, 0x00);
+  set(t, ColorRole::Canvas, t.background);
+  set(t, ColorRole::Panel, rgb(0x00, 0x00, 0x00));
+  set(t, ColorRole::Elevated, rgb(0x11, 0x11, 0x11));
+  set(t, ColorRole::Selected, rgb(0x00, 0x2b, 0x55));
+  set(t, ColorRole::Ghost, rgb(0x55, 0x55, 0x55));
+  set(t, ColorRole::Dim, rgb(0x99, 0x99, 0x99));
+  set(t, ColorRole::Header, rgb(0x99, 0x99, 0x99));
+  set(t, ColorRole::Default, rgb(0xe5, 0xe5, 0xe5));
+  set(t, ColorRole::Bright, rgb(0xff, 0xff, 0xff));
+  set(t, ColorRole::Accent, rgb(0x55, 0xaa, 0xff));
+  set(t, ColorRole::Focus, rgb(0x55, 0xaa, 0xff));
+  set(t, ColorRole::Good, rgb(0x55, 0xcc, 0x55));
+  set(t, ColorRole::Warn, rgb(0xff, 0xff, 0x55));
+  set(t, ColorRole::Critical, rgb(0xff, 0x55, 0x55));
+  set(t, ColorRole::Bar, rgb(0x55, 0xaa, 0xff));
+  set(t, ColorRole::BarEmpty, rgb(0x22, 0x22, 0x22));
+  set(t, ColorRole::Border, rgb(0x44, 0x44, 0x44));
+  set(t, ColorRole::Heat0, rgb(0x11, 0x11, 0x11));
+  set(t, ColorRole::Heat1, rgb(0x00, 0x33, 0x66));
+  set(t, ColorRole::Heat2, rgb(0x00, 0x55, 0xaa));
+  set(t, ColorRole::Heat3, rgb(0x55, 0xaa, 0xff));
+  set(t, ColorRole::Heat4, rgb(0xff, 0xff, 0x55));
+  set(t, ColorRole::Heat5, rgb(0xff, 0x55, 0x55));
   return t;
 }
 
@@ -134,8 +175,8 @@ Rgb Theme::rgb(ColorRole role) const {
 int Theme::ansi256(ColorRole role) const { return to_ansi256(rgb(role)); }
 int Theme::ansi16(ColorRole role) const { return to_ansi16(rgb(role)); }
 
-const Theme& default_theme() {
-  static const Theme theme = make_default();
+const Theme& dark_theme() {
+  static const Theme theme = make_dark();
   return theme;
 }
 
@@ -144,34 +185,45 @@ const Theme& light_theme() {
   return theme;
 }
 
-const Theme& high_contrast_theme() {
-  static const Theme theme = make_high_contrast();
+const Theme& tty16_theme() {
+  static const Theme theme = make_tty16();
   return theme;
 }
 
+const Theme& default_theme() { return dark_theme(); }
+const Theme& high_contrast_theme() { return tty16_theme(); }
+
 const Theme* theme_by_name(std::string_view name) {
-  if (name.empty()) return &default_theme();
-  for (int index = 0; index < kThemeCount; ++index) {
-    if (name == kThemeNames[index]) return &theme_at_index(index);
+  if (name.empty() || name == "dark" || name == "default") return &dark_theme();
+  if (name == "light") return &light_theme();
+  if (name == "tty-16" || name == "ansi" || name == "high" || name == "high-contrast") {
+    return &tty16_theme();
   }
-  if (name == "high") return &high_contrast_theme();
   return nullptr;
 }
 
 const Theme& theme_at_index(int index) {
-  if (index == 1) return light_theme();
-  if (index == 2) return high_contrast_theme();
-  return default_theme();  // anything out of range stays on the safe default
+  switch (index) {
+    case 1: return light_theme();
+    case 2: return tty16_theme();
+    default: return dark_theme();
+  }
 }
 
 int theme_index_by_name(std::string_view name) {
-  for (int index = 0; index < kThemeCount; ++index) {
-    if (name == kThemeNames[index]) return index;
-  }
-  // The short alias is accepted by the lookup, while the CLI validates the
-  // canonical names from kThemeNames only.
-  if (name == "high") return 2;
+  if (name == "light") return 1;
+  if (name == "tty-16" || name == "ansi" || name == "high" || name == "high-contrast") return 2;
   return 0;
+}
+
+int heat_bucket(double percent) {
+  if (!(percent > 0.0)) return 0;
+  if (percent < 8.0) return 0;
+  if (percent < 25.0) return 1;
+  if (percent < 50.0) return 2;
+  if (percent < 75.0) return 3;
+  if (percent < 90.0) return 4;
+  return 5;
 }
 
 }  // namespace vt

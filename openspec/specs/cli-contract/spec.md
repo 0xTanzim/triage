@@ -1,5 +1,8 @@
 # cli-contract Specification
 
+> **v1 specification (historical).** This describes the v1 product on `main` (info/monitor, batch, JSON, config). The v2 rebuild on `rebuild/v2` is a single full-screen `triage` cockpit; use `docs/blueprint-v3/`, `README.md` and `AGENTS.md` as the current contract. Do not implement against this file on v2.
+
+
 ## Purpose
 Provides a stable, documented command surface and machine-readable output so vitals works predictably for interactive users, shell scripts, cron jobs and monitoring pipelines.
 

@@ -1,5 +1,8 @@
 # live-monitoring Specification
 
+> **v1 specification (historical).** This describes the v1 product on `main` (info/monitor, batch, JSON, config). The v2 rebuild on `rebuild/v2` is a single full-screen `triage` cockpit; use `docs/blueprint-v3/`, `README.md` and `AGENTS.md` as the current contract. Do not implement against this file on v2.
+
+
 ## Purpose
 Continuously samples machine state and presents it as an interactive, strictly read-only dashboard that stays legible and responsive from an 80×24 SSH session through to an ultrawide local terminal.
 

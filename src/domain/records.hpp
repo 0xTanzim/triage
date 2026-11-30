@@ -28,11 +28,20 @@ struct ProcessScan {
 struct TempReading {
   std::string label;
   double celsius{0};
+  // The cockpit groups sensors by subsystem and bubbles anything near its
+  // critical limit. Both stay empty when the chip does not expose them: a
+  // guessed threshold would create false alarms.
+  std::string category;
+  std::optional<double> max_celsius;
+  std::optional<double> crit_celsius;
+  bool hot{false};
+  bool warn{false};
 };
 
 struct FanReading {
   std::string label;
   std::uint64_t rpm{0};
+  std::string category{"Cooling"};
 };
 
 struct BatteryReading {
@@ -40,6 +49,7 @@ struct BatteryReading {
   std::optional<int> percent;
   std::string state;
   std::optional<std::uint64_t> seconds_left;
+  std::optional<double> power_watts;
 };
 
 struct SensorSet {
@@ -54,6 +64,23 @@ struct GpuInfo {
   std::string driver;
   std::string model;  // empty when only PCI ids are readable
   bool model_known{false};
+  // Runtime telemetry. Every field is optional: NVML may not be installed and
+  // the DRM sysfs attributes differ per vendor. Absent is never zero.
+  std::optional<double> util_percent;
+  std::optional<double> vram_used_mb;
+  std::optional<double> vram_total_mb;
+  std::optional<double> temp_celsius;
+  std::optional<double> power_watts;
+};
+
+// Linux pressure-stall information. The kernel exposes `some` for every
+// resource and `full` only for memory and I/O; each is a percentage of the
+// last ten seconds. Kept per resource so a caller can distinguish "healthy"
+// from "not exposed".
+struct PressureReading {
+  std::optional<double> cpu_some_avg10;
+  std::optional<double> memory_full_avg10;
+  std::optional<double> io_full_avg10;
 };
 
 struct EnvironmentInfo {

@@ -45,7 +45,7 @@ VT_TEST(collect_populates_sections_on_this_host) {
   VT_CHECK(s.disks.available());
   VT_CHECK(s.net.available());
   VT_CHECK(s.processes.available());
-  VT_CHECK(s.processes->total > 0);
+  VT_CHECK((*s.processes)->total > 0);
 }
 
 VT_TEST(second_collection_produces_rates) {
@@ -66,8 +66,8 @@ VT_TEST(top_processes_are_bounded) {
   options.top_processes = 5;
   const auto s = collect(options, baselines);
   VT_CHECK(s.processes.available());
-  VT_CHECK(s.processes->top_cpu.size() <= 5);
-  VT_CHECK(s.processes->top_mem.size() <= 5);
+  VT_CHECK((*s.processes)->top_cpu.size() <= 5);
+  VT_CHECK((*s.processes)->top_mem.size() <= 5);
 }
 
 VT_TEST(sampler_publishes_snapshots) {

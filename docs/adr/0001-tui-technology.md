@@ -1,11 +1,11 @@
 # ADR-0001: Keep the in-house terminal backend and renderer
 
-- **Status:** accepted (2026-11-28)
-- **Decides:** whether `vitals monitor` should adopt a third-party C++ TUI
+- **Status:** accepted (2026-11-28); re-confirmed for the v2 rebuild (2026-12-01)
+- **Decides:** whether the monitor (`triage` in v2) should adopt a third-party C++ TUI
   library (FTXUI, ncurses, Notcurses, cpp-terminal, termbox2) or keep the
   custom capability-driven backend plus the pure `Frame` renderer.
-- **Standards context:** C++23 is the portability floor; C++26 is opt-in where
-  the toolchain supports it.
+- **Standards context:** C++26 is required by the v2 product; GCC 16 is the
+  verified toolchain.
 
 ## Context
 

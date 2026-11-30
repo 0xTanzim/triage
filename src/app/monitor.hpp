@@ -3,9 +3,8 @@
 
 namespace vt {
 
-// Runs the live dashboard. The options are fully resolved — config file,
-// preset and command-line flags merged by cli/config.hpp — so this function
-// never reads a file or the environment.
+// Runs the full-screen cockpit. The options are already resolved by the CLI;
+// this function never reads a file or the environment.
 int run_monitor(const MonitorOptions& options);
 
 }  // namespace vt

@@ -1,12 +1,18 @@
 #include "platform/linux/sources.hpp"
 
 #include <dirent.h>
+#include <fcntl.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <array>
+#include <cerrno>
+#include <charconv>
 #include <chrono>
 #include <cstdint>
+#include <cstring>
+#include <format>
 #include <limits>
 #include <string>
 #include <vector>
@@ -14,6 +20,7 @@
 #include "parsers/linux.hpp"
 #include "parsers/tokenize.hpp"
 #include "platform/fd.hpp"
+#include "platform/linux/nvml.hpp"
 #include "platform/procfs.hpp"
 
 namespace vt::linux_sources {
@@ -95,6 +102,27 @@ std::string vendor_name(std::string_view id) {
   return std::string(id);
 }
 
+std::string sensor_category(std::string_view chip, std::string_view label) {
+  const auto has = [](std::string_view haystack, std::string_view needle) {
+    return haystack.find(needle) != std::string_view::npos;
+  };
+  if (has(chip, "coretemp") || has(chip, "k10temp") || has(chip, "zenpower") ||
+      has(label, "Core") || has(label, "Tctl") || has(label, "Tdie") ||
+      has(label, "Package") || has(label, "CPU")) {
+    return "CPU";
+  }
+  if (has(chip, "nvme") || has(chip, "drivetemp") || has(label, "NVMe")) return "Storage";
+  if (has(chip, "amdgpu") || has(chip, "nouveau") || has(chip, "i915") ||
+      has(chip, "nvidia") || has(label, "GPU")) {
+    return "GPU";
+  }
+  if (has(chip, "spd5118") || has(chip, "jc42") || has(label, "DIMM")) return "Memory";
+  if (has(chip, "acpitz") || has(chip, "nct") || has(chip, "it87") || has(chip, "asus")) {
+    return "VRM/Board";
+  }
+  return "Other";
+}
+
 BatteryReading read_battery(std::string_view base, std::string_view name) {
   BatteryReading b;
   b.name = std::string(name);
@@ -105,6 +133,9 @@ BatteryReading read_battery(std::string_view base, std::string_view name) {
 
   const auto energy = read_u64(join_path(base, "energy_now"));
   const auto power = read_u64(join_path(base, "power_now"));
+  if (power && *power > 0) {
+    b.power_watts = static_cast<double>(*power) / 1'000'000.0;
+  }
   if (energy && power && *power > 0) {
     b.seconds_left = (*energy * 3600ULL) / *power;
   } else {
@@ -319,19 +350,30 @@ Metric<ProcessScan> processes() {
   if (!dir.valid()) {
     return Metric<ProcessScan>::absent(Availability::NotExposed, SourceId{"/proc"});
   }
+  // The sweep runs every few seconds over every PID. openat + one stack-buffer
+  // read avoids a std::string and a Result allocation per process.
+  std::array<char, 4096> buffer;
   for (const Pid pid : platform::enumerate_pids()) {
     if (scan.records.size() >= kProcessCap) {
       ++scan.dropped;
       continue;
     }
-    const std::string name = std::to_string(pid.v);
-    const std::string stat_path = name + "/stat";
-    const auto stat_text =
-        platform::read_proc_entry(dir.get(), stat_path, SourceId{"/proc/<pid>/stat"});
-    if (!stat_text.has_value()) continue;  // vanished mid-scan
-    const auto stat = parsers::parse_proc_pid_stat(pid, *stat_text);
+    char relative[32];
+    const auto number = std::to_chars(relative, relative + sizeof relative - 6, pid.v);
+    if (number.ec != std::errc{}) continue;
+    char* end = number.ptr;
+    std::memcpy(end, "/stat", 6);  // includes the terminator
+    const int fd = ::openat(dir.get(), relative, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) continue;  // vanished mid-scan
+    ssize_t n = 0;
+    do {
+      n = ::read(fd, buffer.data(), buffer.size());
+    } while (n < 0 && errno == EINTR);
+    ::close(fd);
+    if (n <= 0) continue;
+    const auto stat =
+        parsers::parse_proc_pid_stat(pid, std::string_view(buffer.data(), static_cast<std::size_t>(n)));
     if (!stat.has_value()) continue;
-
     ProcessRecord record;
     record.stat = std::move(*stat);
     scan.records.push_back(std::move(record));
@@ -386,9 +428,26 @@ Metric<SensorSet> sensors_at(std::string_view sys_root) {
         std::string label = read_trimmed(join_path(base, stem + "_label"));
         if (label.empty()) label = chip_name.empty() ? stem : chip_name + " " + stem;
         if (is_temp) {
-          set.temps.push_back(TempReading{label, static_cast<double>(*value) / 1000.0});
+          TempReading reading;
+          reading.label = std::move(label);
+          reading.celsius = static_cast<double>(*value) / 1000.0;
+          reading.category = sensor_category(chip_name, reading.label);
+          if (const auto max = read_u64(join_path(base, stem + "_max")); max && *max > 0) {
+            reading.max_celsius = static_cast<double>(*max) / 1000.0;
+          }
+          if (const auto crit = read_u64(join_path(base, stem + "_crit")); crit && *crit > 0) {
+            reading.crit_celsius = static_cast<double>(*crit) / 1000.0;
+          }
+          const auto limit = reading.crit_celsius.has_value() ? reading.crit_celsius
+                                                              : reading.max_celsius;
+          if (limit.has_value() && *limit > 0.0) {
+            const double ratio = reading.celsius / *limit;
+            reading.hot = ratio >= 0.9;
+            reading.warn = ratio >= 0.8 && !reading.hot;
+          }
+          set.temps.push_back(std::move(reading));
         } else {
-          set.fans.push_back(FanReading{label, *value});
+          set.fans.push_back(FanReading{std::move(label), *value, "Cooling"});
         }
       }
     }
@@ -408,7 +467,21 @@ Metric<SensorSet> sensors_at(std::string_view sys_root) {
   return Metric<SensorSet>::ok(std::move(set), kSensors);
 }
 
-Metric<std::vector<GpuInfo>> gpus() { return gpus_at("/sys"); }
+Metric<std::vector<GpuInfo>> gpus() {
+  // NVML owns NVIDIA telemetry when it is installed; DRM still supplies the
+  // Intel/AMD adapters and remains the only source when NVML is absent.
+  const auto drm = gpus_at("/sys");
+  const auto nvml = nvml_gpus();
+  if (!nvml.available()) return drm;
+  std::vector<GpuInfo> out = *nvml;
+  if (drm.available()) {
+    for (const auto& gpu : *drm) {
+      if (gpu.vendor == "NVIDIA") continue;
+      out.push_back(gpu);
+    }
+  }
+  return Metric<std::vector<GpuInfo>>::ok(std::move(out), SourceId{"drm+nvml"});
+}
 
 Metric<std::vector<GpuInfo>> gpus_at(std::string_view sys_root) {
   std::vector<GpuInfo> out;
@@ -423,7 +496,8 @@ Metric<std::vector<GpuInfo>> gpus_at(std::string_view sys_root) {
     GpuInfo info;
     info.vendor = vendor_name(vendor_id);
     info.device_id = device_id;
-    info.driver = read_trimmed(join_path(device, "uevent"));
+    const std::string uevent = read_trimmed(join_path(device, "uevent"));
+    info.driver = uevent;
     if (info.driver.find("DRIVER=") != std::string::npos) {
       const auto pos = info.driver.find("DRIVER=");
       const auto end = info.driver.find('\n', pos);
@@ -431,6 +505,54 @@ Metric<std::vector<GpuInfo>> gpus_at(std::string_view sys_root) {
                                                                         : end - pos - 7);
     } else {
       info.driver.clear();
+    }
+    // Vendor sysfs telemetry. Each attribute is optional and driver-specific;
+    // an absent attribute stays nullopt.
+    if (const auto busy = read_u64(join_path(device, "gpu_busy_percent")); busy && *busy <= 100) {
+      info.util_percent = static_cast<double>(*busy);
+    }
+    if (const auto used = read_u64(join_path(device, "mem_info_vram_used"))) {
+      info.vram_used_mb = static_cast<double>(*used) / (1024.0 * 1024.0);
+    }
+    if (const auto total = read_u64(join_path(device, "mem_info_vram_total"))) {
+      info.vram_total_mb = static_cast<double>(*total) / (1024.0 * 1024.0);
+    }
+    for (const auto& hw : list_dir(join_path(device, "hwmon"))) {
+      const auto temp = read_u64(join_path(join_path(device, "hwmon"), hw + "/temp1_input"));
+      if (temp && *temp > 0) {
+        info.temp_celsius = static_cast<double>(*temp) / 1000.0;
+        break;
+      }
+    }
+    if (const auto power = read_u64(join_path(device, "power1_average"));
+        power && *power > 0) {
+      info.power_watts = static_cast<double>(*power) / 1'000'000.0;
+    } else if (const auto power_input = read_u64(join_path(device, "power1_input"));
+               power_input && *power_input > 0) {
+      info.power_watts = static_cast<double>(*power_input) / 1'000'000.0;
+    }
+    // NVIDIA does not expose its marketing name through DRM. The driver's
+    // procfs node does; it is a read, not an NVML call, so it works without
+    // any vendor library and without root.
+    if (sys_root == "/sys" && vendor_id == "0x10de") {
+      std::string busid;
+      const auto slot = uevent.find("PCI_SLOT_NAME=");
+      if (slot != std::string::npos) {
+        const auto end = uevent.find('\n', slot);
+        busid = uevent.substr(slot + 14, end == std::string::npos ? std::string::npos
+                                                                 : end - slot - 14);
+      }
+      if (!busid.empty()) {
+        const std::string information =
+            "/proc/driver/nvidia/gpus/" + busid + "/information";
+        const std::string information_text = read_trimmed(information);
+        for (const auto line : split_lines(information_text)) {
+          if (!line.starts_with("Model:")) continue;
+          info.model = std::string(trim(line.substr(6)));
+          info.model_known = !info.model.empty();
+          break;
+        }
+      }
     }
     out.push_back(std::move(info));
   }
@@ -502,6 +624,177 @@ Metric<EnvironmentInfo> environment_at(std::string_view proc_root,
 
   if (info.detail.empty()) info.detail = "bare metal";
   return Metric<EnvironmentInfo>::ok(std::move(info), kEnvironment);
+}
+
+Metric<PressureReading> pressure() {
+  constexpr SourceId kPressure{"/proc/pressure"};
+  PressureReading out;
+  bool any = false;
+  const auto read_one = [](std::string_view path) -> std::optional<PressureFile> {
+    const auto text = read_text(path);
+    if (!text) return std::nullopt;
+    auto parsed = parsers::parse_pressure(*text);
+    if (!parsed.has_value()) return std::nullopt;
+    return *parsed;
+  };
+  if (const auto cpu = read_one("/proc/pressure/cpu"); cpu && cpu->some_avg10) {
+    out.cpu_some_avg10 = cpu->some_avg10;
+    any = true;
+  }
+  if (const auto mem = read_one("/proc/pressure/memory"); mem) {
+    // The kernel exposes `full` for memory and I/O: the whole system was
+    // stalled, not just one task. Prefer it, fall back to `some` on kernels
+    // that only carry that stanza.
+    if (mem->full_avg10) {
+      out.memory_full_avg10 = mem->full_avg10;
+      any = true;
+    } else if (mem->some_avg10) {
+      out.memory_full_avg10 = mem->some_avg10;
+      any = true;
+    }
+  }
+  if (const auto io = read_one("/proc/pressure/io"); io) {
+    if (io->full_avg10) {
+      out.io_full_avg10 = io->full_avg10;
+      any = true;
+    } else if (io->some_avg10) {
+      out.io_full_avg10 = io->some_avg10;
+      any = true;
+    }
+  }
+  if (!any) return Metric<PressureReading>::absent(Availability::NotExposed, kPressure);
+  return Metric<PressureReading>::ok(std::move(out), kPressure);
+}
+
+Metric<VmStat> vmstat() {
+  constexpr SourceId kVmStat{"/proc/vmstat"};
+  const auto text = platform::read_file("/proc/vmstat", kVmStat);
+  if (!text.has_value()) return Metric<VmStat>::absent(text.error().why, text.error().source);
+  return metric_from(parsers::parse_vmstat(*text), kVmStat);
+}
+
+Metric<ProcessIo> process_io(Pid pid) {
+  constexpr SourceId kPidIo{"/proc/<pid>/io"};
+  const std::string path = std::format("/proc/{}/io", pid.v);
+  const auto text = platform::read_file(path, kPidIo);
+  if (!text.has_value()) return Metric<ProcessIo>::absent(text.error().why, text.error().source);
+  return metric_from(parsers::parse_proc_pid_io(*text), kPidIo);
+}
+
+Metric<std::uint64_t> process_starttime(Pid pid) {
+  constexpr SourceId kPidStat{"/proc/<pid>/stat"};
+  const std::string path = std::format("/proc/{}/stat", pid.v);
+  const auto text = platform::read_file(path, kPidStat);
+  if (!text.has_value()) {
+    return Metric<std::uint64_t>::absent(text.error().why, text.error().source);
+  }
+  const auto parsed = parsers::parse_proc_pid_stat(pid, *text);
+  if (!parsed.has_value()) {
+    return Metric<std::uint64_t>::absent(parsed.error().why, parsed.error().source);
+  }
+  return Metric<std::uint64_t>::ok(parsed->starttime, kPidStat);
+}
+
+Metric<ProcessLimits> process_limits(Pid pid) {
+  constexpr SourceId kPidLimits{"/proc/<pid>/limits"};
+  const std::string path = std::format("/proc/{}/limits", pid.v);
+  const auto text = platform::read_file(path, kPidLimits);
+  if (!text.has_value()) {
+    return Metric<ProcessLimits>::absent(text.error().why, text.error().source);
+  }
+  return metric_from(parsers::parse_proc_pid_limits(*text), kPidLimits);
+}
+
+Metric<CgroupPath> process_cgroup(Pid pid) {
+  constexpr SourceId kPidCgroup{"/proc/<pid>/cgroup"};
+  const std::string path = std::format("/proc/{}/cgroup", pid.v);
+  const auto text = platform::read_file(path, kPidCgroup);
+  if (!text.has_value()) {
+    return Metric<CgroupPath>::absent(text.error().why, text.error().source);
+  }
+  return metric_from(parsers::parse_proc_pid_cgroup(*text), kPidCgroup);
+}
+
+Metric<ProcessFds> process_fds(Pid pid) {
+  constexpr SourceId kPidFds{"/proc/<pid>/fd"};
+  ProcessFds out;
+  const std::string path = std::format("/proc/{}/fd", pid.v);
+  DIR* dir = ::opendir(path.c_str());
+  if (dir == nullptr) {
+    const Availability why = errno == EACCES ? Availability::PermissionDenied
+                                             : Availability::TransientFailure;
+    return Metric<ProcessFds>::absent(why, kPidFds);
+  }
+  while (const dirent* ent = ::readdir(dir)) {
+    const std::string name(ent->d_name);
+    if (name == "." || name == "..") continue;
+    if (out.count < 65535) ++out.count;
+    if (out.socket_inodes.size() >= 64) continue;
+    char target[64]{};
+    const std::string entry = path + "/" + name;
+    const ssize_t n = ::readlink(entry.c_str(), target, sizeof target - 1);
+    if (n <= 0) continue;
+    const std::string_view link(target, static_cast<std::size_t>(n));
+    constexpr std::string_view kSocket = "socket:[";
+    if (!link.starts_with(kSocket) || link.back() != ']') continue;
+    const auto inode = parse_u64(link.substr(kSocket.size(), link.size() - kSocket.size() - 1));
+    if (inode) out.socket_inodes.push_back(*inode);
+  }
+  ::closedir(dir);
+  return Metric<ProcessFds>::ok(std::move(out), kPidFds);
+}
+
+Metric<std::vector<TcpSocket>> listening_sockets() {
+  constexpr SourceId kSockets{"/proc/net/tcp"};
+  std::vector<TcpSocket> out;
+  bool any_file = false;
+  const auto take = [&](std::string_view path, bool udp) {
+    const auto text = platform::read_file(path, kSockets);
+    if (!text.has_value()) return;
+    const auto parsed = parsers::parse_proc_net_sockets(*text, udp);
+    if (!parsed.has_value()) return;
+    any_file = true;
+    for (auto& socket : *parsed) out.push_back(std::move(socket));
+  };
+  take("/proc/net/tcp", false);
+  take("/proc/net/tcp6", false);
+  take("/proc/net/udp", true);
+  take("/proc/net/udp6", true);
+  if (!any_file) return Metric<std::vector<TcpSocket>>::absent(Availability::TransientFailure, kSockets);
+  return Metric<std::vector<TcpSocket>>::ok(std::move(out), kSockets);
+}
+
+Metric<std::uint64_t> cgroup_memory_max(std::string_view cgroup_path) {
+  constexpr SourceId kCgroupMax{"/sys/fs/cgroup<path>/memory.max"};
+  std::string path = "/sys/fs/cgroup";
+  if (cgroup_path != "/" && !cgroup_path.empty()) path.append(cgroup_path);
+  path.append("/memory.max");
+  const auto text = read_text(path);
+  if (!text) return Metric<std::uint64_t>::absent(Availability::TransientFailure, kCgroupMax);
+  const auto value = trim(*text);
+  if (value == "max") return Metric<std::uint64_t>::absent(Availability::NotExposed, kCgroupMax);
+  const auto parsed = parse_u64(value);
+  if (!parsed) return Metric<std::uint64_t>::absent(Availability::ParseFailure, kCgroupMax);
+  return Metric<std::uint64_t>::ok(*parsed, kCgroupMax);
+}
+
+Metric<std::string> process_cmdline(Pid pid) {
+  constexpr SourceId kPidCmdline{"/proc/<pid>/cmdline"};
+  const std::string path = std::format("/proc/{}/cmdline", pid.v);
+  const auto text = platform::read_file(path, kPidCmdline);
+  if (!text.has_value()) {
+    return Metric<std::string>::absent(text.error().why, text.error().source);
+  }
+  std::string out(*text);
+  // cmdline is a NUL-separated argv vector; the inspect drawer shows it as one
+  // line. Kernel threads have an empty file.
+  for (char& c : out) {
+    if (c == '\0') c = ' ';
+  }
+  while (!out.empty() && out.back() == ' ') out.pop_back();
+  if (out.empty()) return Metric<std::string>::absent(Availability::NotExposed, kPidCmdline);
+  if (out.size() > 1024) out.resize(1024);
+  return Metric<std::string>::ok(std::move(out), kPidCmdline);
 }
 
 }  // namespace vt::linux_sources

@@ -204,13 +204,13 @@ VT_TEST(style_encoding_paints_the_canvas_not_the_text_role) {
   const std::string body = encode_style(default_theme(), caps, Style{ColorRole::Default});
   const std::string canvas =
       encode_style(default_theme(), caps, Style{ColorRole::Default, ColorRole::Canvas});
-  VT_CHECK(body.find("48;2;16;16;20") != std::string::npos);   // canvas, not 208;208;216
-  VT_CHECK(body.find("208;208;216") == std::string::npos || body.find("38;2;208;208;216") != std::string::npos);
+  VT_CHECK(body.find("48;2;13;16;21") != std::string::npos);  // cockpit canvas
+  VT_CHECK(body.find("38;2;221;228;238") != std::string::npos);  // Ink text
   VT_CHECK_EQ(body, canvas);  // explicit Canvas bg matches the default mapping
   const auto& light = light_theme();
   const std::string light_body = encode_style(light, caps, Style{ColorRole::Default});
-  VT_CHECK(light_body.find("48;2;241;242;246") != std::string::npos);
-  VT_CHECK(light_body.find("38;2;52;54;72") != std::string::npos);
+  VT_CHECK(light_body.find("48;2;247;249;251") != std::string::npos);
+  VT_CHECK(light_body.find("38;2;27;34;44") != std::string::npos);
 }
 
 VT_TEST(theme_cycle_helpers) {

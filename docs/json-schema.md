@@ -1,4 +1,10 @@
-# JSON schema (version 1)
+# JSON schema (version 1) — historical
+
+> **Superseded in the v2 rebuild.** `triage` has no `info` subcommand and no
+> JSON exporter; this document describes the v1 `vitals info --json` contract
+> that still exists on `main` for reference. Do not implement against it on
+> `rebuild/v2`.
+
 
 `vitals info --json` emits one JSON object. Evolution is additive only; the
 `schema_version` integer changes only on a breaking revision.

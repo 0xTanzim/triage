@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <limits>
 #include <set>
 
@@ -303,15 +304,59 @@ Result<ProcStat> parse_proc_pid_stat(Pid pid, std::string_view text) {
   out.pid = pid;
   out.comm = std::string(text.substr(open + 1, close - open - 1));
 
-  const auto t = split_ws(text.substr(close + 1));
-  if (t.size() < 22) return fail(Availability::ParseFailure, kPidStat, "too few fields");
-  if (t[0].empty()) return fail(Availability::ParseFailure, kPidStat, "empty state");
-  out.state = t[0][0];
-  out.utime = parse_u64(t[11]).value_or(0);
-  out.stime = parse_u64(t[12]).value_or(0);
-  out.num_threads = parse_u64(t[17]).value_or(0);
-  out.starttime = parse_u64(t[19]).value_or(0);
-  out.rss_pages = parse_i64(t[21]).value_or(0);
+  // Scanning the fields without materialising a token vector keeps the process
+  // sweep allocation-free: 400+ stat files arrive on every scan.
+  std::string_view rest = text.substr(close + 1);
+  std::string_view state_token;
+  std::string_view ppid_token;
+  std::string_view utime_token;
+  std::string_view stime_token;
+  std::string_view threads_token;
+  std::string_view start_token;
+  std::string_view rss_token;
+  std::string_view processor_token;
+  int field = 0;
+  while (field < 37) {
+    while (!rest.empty() && (rest.front() == ' ' || rest.front() == '\t')) {
+      rest.remove_prefix(1);
+    }
+    if (rest.empty()) break;
+    const auto end = rest.find_first_of(" \t");
+    const auto token = rest.substr(0, end);
+    switch (field) {
+      case 0: state_token = token; break;
+      case 1: ppid_token = token; break;
+      case 11: utime_token = token; break;
+      case 12: stime_token = token; break;
+      case 17: threads_token = token; break;
+      case 19: start_token = token; break;
+      case 21: rss_token = token; break;
+      case 36: processor_token = token; break;
+      default: break;
+    }
+    if (end == std::string_view::npos) {
+      ++field;
+      break;
+    }
+    rest.remove_prefix(end + 1);
+    ++field;
+  }
+  if (field < 22) return fail(Availability::ParseFailure, kPidStat, "too few fields");
+  if (state_token.empty()) return fail(Availability::ParseFailure, kPidStat, "empty state");
+  out.state = state_token[0];
+  out.ppid = static_cast<int>(parse_i64(ppid_token).value_or(0));
+  out.utime = parse_u64(utime_token).value_or(0);
+  out.stime = parse_u64(stime_token).value_or(0);
+  out.num_threads = parse_u64(threads_token).value_or(0);
+  out.starttime = parse_u64(start_token).value_or(0);
+  out.rss_pages = parse_i64(rss_token).value_or(0);
+  // Field 39 (0-based token 36 after the comm) is the last CPU the task ran
+  // on. Older or stripped kernels may omit it; -1 means "not reported".
+  if (!processor_token.empty()) {
+    if (const auto processor = parse_i64(processor_token); processor && *processor >= 0) {
+      out.processor = static_cast<int>(*processor);
+    }
+  }
   return out;
 }
 
@@ -430,6 +475,152 @@ Result<std::vector<int>> parse_cpu_list(std::string_view text) {
     }
   }
   return std::vector<int>(unique.begin(), unique.end());
+}
+
+namespace {
+
+std::optional<double> parse_double_token(std::string_view token) {
+  double value = 0.0;
+  const auto result = std::from_chars(token.data(), token.data() + token.size(), value);
+  if (result.ec != std::errc{} || result.ptr != token.data() + token.size()) return std::nullopt;
+  return value;
+}
+
+std::optional<std::uint64_t> parse_hex_token(std::string_view token) {
+  std::uint64_t value = 0;
+  const auto result = std::from_chars(token.data(), token.data() + token.size(), value, 16);
+  if (result.ec != std::errc{} || result.ptr != token.data() + token.size()) return std::nullopt;
+  return value;
+}
+
+}  // namespace
+
+Result<PressureFile> parse_pressure(std::string_view text) {
+  if (too_large(text)) return fail(Availability::ParseFailure, SourceId{"/proc/pressure"}, "input too large");
+  PressureFile out;
+  bool any = false;
+  for (const auto line : split_lines(text)) {
+    const auto t = split_ws(line);
+    if (t.empty() || (t[0] != "some" && t[0] != "full")) continue;
+    for (std::size_t i = 1; i < t.size(); ++i) {
+      constexpr std::string_view kAvg10 = "avg10=";
+      if (!t[i].starts_with(kAvg10)) continue;
+      const auto value = parse_double_token(t[i].substr(kAvg10.size()));
+      if (!value) return fail(Availability::ParseFailure, SourceId{"/proc/pressure"}, "bad avg10");
+      if (t[0] == "some") {
+        out.some_avg10 = *value;
+      } else {
+        out.full_avg10 = *value;
+      }
+      any = true;
+      break;
+    }
+  }
+  if (!any) return fail(Availability::ParseFailure, SourceId{"/proc/pressure"}, "no pressure lines");
+  return out;
+}
+
+Result<VmStat> parse_vmstat(std::string_view text) {
+  if (too_large(text)) return fail(Availability::ParseFailure, SourceId{"/proc/vmstat"}, "input too large");
+  VmStat out;
+  bool saw_in = false;
+  for (const auto line : split_lines(text)) {
+    const auto t = split_ws(line);
+    if (t.size() < 2) continue;
+    if (t[0] == "pswpin") {
+      const auto value = parse_u64(t[1]);
+      if (!value) return fail(Availability::ParseFailure, SourceId{"/proc/vmstat"}, "bad pswpin");
+      out.pswpin = *value;
+      saw_in = true;
+    } else if (t[0] == "pswpout") {
+      const auto value = parse_u64(t[1]);
+      if (!value) return fail(Availability::ParseFailure, SourceId{"/proc/vmstat"}, "bad pswpout");
+      out.pswpout = *value;
+    }
+  }
+  if (!saw_in) return fail(Availability::ParseFailure, SourceId{"/proc/vmstat"}, "pswpin missing");
+  return out;
+}
+
+Result<ProcessIo> parse_proc_pid_io(std::string_view text) {
+  if (too_large(text)) return fail(Availability::ParseFailure, SourceId{"/proc/<pid>/io"}, "input too large");
+  ProcessIo out;
+  bool read = false;
+  bool write = false;
+  for (const auto line : split_lines(text)) {
+    const auto colon = line.find(':');
+    if (colon == std::string_view::npos) continue;
+    const auto key = trim(line.substr(0, colon));
+    const auto value = parse_u64(trim(line.substr(colon + 1)));
+    if (!value) continue;
+    if (key == "read_bytes") { out.read_bytes = *value; read = true; }
+    if (key == "write_bytes") { out.write_bytes = *value; write = true; }
+  }
+  if (!read || !write) return fail(Availability::ParseFailure, SourceId{"/proc/<pid>/io"}, "counters missing");
+  return out;
+}
+
+Result<ProcessLimits> parse_proc_pid_limits(std::string_view text) {
+  if (too_large(text)) return fail(Availability::ParseFailure, SourceId{"/proc/<pid>/limits"}, "input too large");
+  for (const auto line : split_lines(text)) {
+    if (!line.starts_with("Max open files")) continue;
+    const auto t = split_ws(line);
+    if (t.size() < 4) break;
+    if (t[3] == "unlimited") return ProcessLimits{};
+    const auto soft = parse_u64(t[3]);
+    if (!soft) return fail(Availability::ParseFailure, SourceId{"/proc/<pid>/limits"}, "bad soft limit");
+    return ProcessLimits{*soft};
+  }
+  return fail(Availability::ParseFailure, SourceId{"/proc/<pid>/limits"}, "Max open files missing");
+}
+
+Result<CgroupPath> parse_proc_pid_cgroup(std::string_view text) {
+  if (too_large(text)) return fail(Availability::ParseFailure, SourceId{"/proc/<pid>/cgroup"}, "input too large");
+  std::string fallback;
+  for (const auto line : split_lines(text)) {
+    const auto first = line.find(':');
+    if (first == std::string_view::npos) continue;
+    const auto second = line.find(':', first + 1);
+    if (second == std::string_view::npos) continue;
+    const auto controllers = line.substr(first + 1, second - first - 1);
+    const auto path = line.substr(second + 1);
+    if (path.empty()) continue;
+    // cgroup v2 has one "0::<path>" line; prefer it over v1 controller lines.
+    if (controllers.empty()) return CgroupPath{std::string(path)};
+    if (fallback.empty()) fallback = std::string(path);
+  }
+  if (!fallback.empty()) return CgroupPath{std::move(fallback)};
+  return fail(Availability::ParseFailure, SourceId{"/proc/<pid>/cgroup"}, "no cgroup path");
+}
+
+Result<std::vector<TcpSocket>> parse_proc_net_sockets(std::string_view text, bool udp) {
+  if (too_large(text)) return fail(Availability::ParseFailure, SourceId{"/proc/net/tcp"}, "input too large");
+  std::vector<TcpSocket> out;
+  bool saw_header = false;
+  for (const auto line : split_lines(text)) {
+    const auto t = split_ws(line);
+    if (!saw_header) {
+      if (t.size() >= 2 && t[0] == "sl" && t[1] == "local_address") saw_header = true;
+      continue;
+    }
+    if (t.size() < 10) continue;
+    const auto colon = t[1].rfind(':');
+    if (colon == std::string_view::npos) continue;
+    const auto port = parse_hex_token(t[1].substr(colon + 1));
+    const auto inode = parse_u64(t[9]);
+    if (!port || !inode || *port == 0 || *inode == 0) continue;
+    if (*port > 65535) continue;
+    TcpSocket socket;
+    socket.local_address = std::string(t[1].substr(0, colon));
+    socket.local_port = static_cast<std::uint16_t>(*port);
+    socket.inode = *inode;
+    socket.listening = udp || t[3] == "0A";
+    socket.udp = udp;
+    if (!socket.listening) continue;
+    out.push_back(std::move(socket));
+  }
+  if (!saw_header) return fail(Availability::ParseFailure, SourceId{"/proc/net/tcp"}, "header missing");
+  return out;
 }
 
 }  // namespace vt::parsers

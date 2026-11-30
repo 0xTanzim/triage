@@ -116,11 +116,57 @@ struct ProcStat {
   Pid pid{};
   std::string comm;
   char state{'?'};
+  int ppid{0};
   std::uint64_t utime{0};
   std::uint64_t stime{0};
   std::uint64_t num_threads{0};
   std::uint64_t starttime{0};
   std::int64_t rss_pages{0};
+  // Last CPU the task executed on (field 39). Only the kernel knows this; the
+  // UI labels it as "last" rather than claiming a real-time core affinity.
+  int processor{-1};
+};
+
+// /proc/pressure/<resource>: avg10 of the `some` and `full` stanzas.
+struct PressureFile {
+  std::optional<double> some_avg10;
+  std::optional<double> full_avg10;
+};
+
+struct VmStat {
+  std::uint64_t pswpin{0};
+  std::uint64_t pswpout{0};
+};
+
+// /proc/<pid>/io: cumulative bytes, used for a per-process rate.
+struct ProcessIo {
+  std::uint64_t read_bytes{0};
+  std::uint64_t write_bytes{0};
+};
+
+struct ProcessLimits {
+  std::optional<std::uint64_t> open_files;
+};
+
+// One directory listing of /proc/<pid>/fd: the count is the FD total, the
+// socket inodes are what the port table maps back to listening sockets.
+struct ProcessFds {
+  int count{0};
+  std::vector<std::uint64_t> socket_inodes;
+};
+
+// One listening or connected socket from /proc/net/{tcp,tcp6,udp,udp6}.
+struct TcpSocket {
+  std::string local_address;
+  std::uint16_t local_port{0};
+  std::uint64_t inode{0};
+  bool listening{false};
+  bool udp{false};
+};
+
+// /proc/<pid>/cgroup (cgroup v2 uses a single "0::<path>" line).
+struct CgroupPath {
+  std::string path;
 };
 
 struct ProcStatus {

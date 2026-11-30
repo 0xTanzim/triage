@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Real-desktop smoke test through agent-desktop (AT-SPI).
 #
-# It launches `vitals monitor` in a real terminal window, verifies that the
+# It launches `triage` in a real terminal window, verifies that the
 # window appears and the process survives, then terminates it and verifies the
 # window is gone. Text-level rendering is verified by tests/monitor_smoke.py;
 # this script proves the app starts, runs and exits inside a real desktop
@@ -11,9 +11,9 @@
 # agent-desktop, or no supported terminal.
 set -euo pipefail
 
-BIN="${1:-build/release/vitals}"
+BIN="${1:-build/release/triage}"
 BIN="$(cd "$(dirname "$BIN")" && pwd)/$(basename "$BIN")"
-TITLE="vitals-desktop-smoke"
+TITLE="triage-desktop-smoke"
 TERMINAL="${VITALS_TERMINAL:-ptyxis}"
 
 skip() { echo "SKIP: $*"; exit 0; }
@@ -37,9 +37,9 @@ trap cleanup EXIT
 
 # Remember matching processes so only the instance this script starts is
 # signalled later, never one the user is already running.
-before="$(pgrep -f -- "$BIN monitor" 2>/dev/null || true)"
+before="$(pgrep -f -- "$BIN" 2>/dev/null || true)"
 
-"$TERMINAL" --new-window --title "$TITLE" -- bash -lc "exec '$BIN' monitor --interval 1s" \
+"$TERMINAL" --new-window --title "$TITLE" -- bash -lc "exec '$BIN' --rate 1s" \
   >/dev/null 2>&1 &
 
 # Wait for the window to appear (AT-SPI announces it after the app maps it).
@@ -57,7 +57,7 @@ done
 pid=""
 for _ in $(seq 1 20); do
   pid="$(comm -13 <(printf '%s\n' "$before" | sort -u) \
-    <(pgrep -f -- "$BIN monitor" 2>/dev/null | sort -u) | head -1 || true)"
+    <(pgrep -f -- "$BIN" 2>/dev/null | sort -u) | head -1 || true)"
   [ -n "$pid" ] && break
   sleep 0.5
 done
@@ -65,7 +65,7 @@ done
 
 sleep 3
 kill -0 "$pid" 2>/dev/null || fail "the monitor exited unexpectedly"
-echo "ok   vitals runs in a real terminal window"
+echo "ok   triage runs in a real terminal window"
 
 kill -TERM "$pid"
 for _ in $(seq 1 20); do
@@ -73,7 +73,7 @@ for _ in $(seq 1 20); do
   sleep 0.25
 done
 kill -0 "$pid" 2>/dev/null && fail "the monitor did not exit on SIGTERM"
-echo "ok   vitals exits cleanly on SIGTERM"
+echo "ok   triage exits cleanly on SIGTERM"
 pid=""
 
 for _ in $(seq 1 20); do

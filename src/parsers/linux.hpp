@@ -21,6 +21,15 @@ Result<ProcStat> parse_proc_pid_stat(Pid pid, std::string_view text);
 Result<ProcStatus> parse_proc_pid_status(std::string_view text);
 Result<CpuInfo> parse_cpuinfo(std::string_view text);
 
+// Cockpit v2 sources. All are total over bytes and return ParseFailure rather
+// than a fabricated value when the document does not carry the field.
+Result<PressureFile> parse_pressure(std::string_view text);
+Result<VmStat> parse_vmstat(std::string_view text);
+Result<ProcessIo> parse_proc_pid_io(std::string_view text);
+Result<ProcessLimits> parse_proc_pid_limits(std::string_view text);
+Result<CgroupPath> parse_proc_pid_cgroup(std::string_view text);
+Result<std::vector<TcpSocket>> parse_proc_net_sockets(std::string_view text, bool udp);
+
 // "0-3,8,10-12" -> ascending, de-duplicated indices. An empty document is a
 // valid empty list; callers decide whether empty means "unrestricted" or
 // "unknown". Out-of-range and reversed ranges are parse failures.

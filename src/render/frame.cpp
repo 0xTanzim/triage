@@ -48,6 +48,30 @@ void Frame::fill_rect(int x, int y, int width, int height, Style style) {
 
 void Frame::put_text(int x, int y, std::string_view text, Style style) {
   if (y < 0 || y >= height_) return;
+  // Fast path: most dashboard text is ASCII. Writing one character per cell
+  // avoids a UTF-8 decode and a substring allocation for every glyph.
+  bool plain = true;
+  for (const char raw : text) {
+    if (static_cast<unsigned char>(raw) >= 0x80) {
+      plain = false;
+      break;
+    }
+  }
+  if (plain) {
+    int cursor = x;
+    for (const char c : text) {
+      if (cursor >= width_) break;
+      if (cursor >= 0) {
+        Cell& cell = at(cursor, y);
+        cell.text.assign(1, c);
+        cell.style = style;
+        cell.width = 1;
+        cell.continuation = false;
+      }
+      ++cursor;
+    }
+    return;
+  }
   std::size_t i = 0;
   int cursor = x;
   while (i < text.size()) {

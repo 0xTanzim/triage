@@ -2,6 +2,7 @@
 // One immutable, point-in-time description of the machine.
 #include <chrono>
 #include <map>
+#include <memory>
 #include <cstdint>
 #include <optional>
 #include <set>
@@ -30,7 +31,16 @@ struct SystemInfo {
 struct CoreSample {
   int index{0};
   std::optional<double> percent;
+  // The CPU-time split for this core, all percentages of the rate window.
+  std::optional<double> usr_percent;
+  std::optional<double> sys_percent;
+  std::optional<double> iow_percent;
   std::optional<double> mhz;
+  std::optional<double> temp_celsius;
+  // Last task observed on this core (from /proc/<pid>/stat field 39); the UI
+  // labels it "last", never "running".
+  std::optional<Pid> last_pid;
+  std::string last_name;
   std::optional<int> package_id;
   std::optional<int> core_id;
   std::optional<int> numa_node;
@@ -59,6 +69,9 @@ struct CpuSample {
   std::optional<int> physical_cores;
   int logical_cores{0};
   std::optional<double> total_percent;
+  std::optional<double> usr_percent;
+  std::optional<double> sys_percent;
+  std::optional<double> iow_percent;
   std::vector<CoreSample> cores;  // ascending kernel index
   std::optional<int> sockets;
   std::optional<int> numa_nodes;
@@ -84,19 +97,34 @@ struct MemSample {
   Bytes swap_total{};
   Bytes swap_used{};
   double used_percent{0};
+  // Pages paged in per second: the thrashing signal the health banner needs.
+  std::optional<double> swap_in_bps;
 };
 
 struct DiskSample {
-  std::string mount_point;
+  // One row per backing device: mounts that share a st_dev (btrfs / and
+  // /home, bind mounts) collapse into `mounts` instead of being reported as
+  // separate filesystems.
+  std::string mount_point;  // primary mount, kept for the v1 writer
+  std::vector<std::string> mounts;
   std::string device;
   std::string fstype;
+  std::uint64_t st_dev{0};
   Bytes total{};
   Bytes used{};
   Bytes available{};
   double use_percent{0};
   bool read_only{false};
+  // Pseudo filesystems, loop devices and the boot partitions are collected
+  // but hidden by default; `:all` reveals them.
+  bool hidden_default{false};
   std::optional<double> read_bps;
   std::optional<double> write_bps;
+  // Average service time of completed I/Os over the rate window.
+  std::optional<double> latency_ms;
+  // SMART is not readable unprivileged on most hosts; empty means "not
+  // exposed", never "healthy".
+  std::string smart;
 };
 
 struct NetSample {
@@ -109,6 +137,9 @@ struct NetSample {
   std::optional<double> tx_bps;
   std::uint64_t rx_errs{0};
   std::uint64_t tx_errs{0};
+  // veth/docker/bridge interfaces are real, but on a workstation they bury the
+  // physical link. The cockpit hides them by default and names the count.
+  bool is_virtual{false};
 };
 
 struct ProcessSample {
@@ -119,6 +150,20 @@ struct ProcessSample {
   std::optional<double> cpu_percent;
   Bytes rss{};
   std::uint64_t threads{0};
+  // Workload-lens and inspect data. Each field is optional: /proc/<pid>/io
+  // and /proc/<pid>/fd are permission-gated, so a missing value must stay
+  // missing rather than become zero.
+  std::uint64_t starttime{0};
+  int ppid{0};
+  char state_char{'?'};
+  bool kernel_thread{false};
+  std::optional<double> io_bps;
+  std::optional<int> fds;
+  std::optional<int> fd_limit;
+  std::string port;       // ":3000" when this process owns a listening socket
+  std::string cgroup;     // cgroup v2 path ("" when unreadable)
+  std::string container;  // cgroup leaf, the human-facing name
+  std::optional<Bytes> cgroup_mem_limit;
 };
 
 struct ProcessSummary {
@@ -152,10 +197,13 @@ struct Snapshot {
   Metric<MemSample> mem;
   Metric<std::vector<DiskSample>> disks;
   Metric<std::vector<NetSample>> net;
-  Metric<ProcessSummary> processes;
+  Metric<std::shared_ptr<const ProcessSummary>> processes;
   Metric<SensorSet> sensors;
   Metric<std::vector<GpuInfo>> gpus;
   Metric<EnvironmentInfo> environment;
+  // Kernel pressure stall information (/proc/pressure/*). Absent on kernels
+  // without CONFIG_PSI; the banner then falls back to swap and D-state rules.
+  Metric<PressureReading> pressure;
   // Which sections are down (after kFailureThreshold consecutive failures) and
   // since when. Empty while everything works.
   std::vector<FailingSection> failing;
@@ -163,6 +211,7 @@ struct Snapshot {
   // instead of pretending it is as fresh as the tick.
   std::chrono::milliseconds processes_age{0};
   std::chrono::milliseconds sensors_age{0};
+  std::chrono::milliseconds details_age{0};  // fd/limits/cgroup/port tier
 };
 
 // Counts consecutive failures so a single transient read does not flash the UI.
@@ -176,6 +225,7 @@ struct Baselines {
   std::optional<DiskStats> disks;
   std::optional<NetDev> net;
   std::unordered_map<std::uint64_t, std::uint64_t> process_ticks;
+  std::unordered_map<std::uint64_t, std::uint64_t> process_ticks_scratch;
 
   // Resolved uid -> user names, so NSS is consulted once per user, not per
   // process per sample.
@@ -183,9 +233,42 @@ struct Baselines {
   // Process identity (pid + start time) -> uid. A stat per process is only
   // needed for processes that are new since the previous scan.
   std::unordered_map<std::uint64_t, std::int32_t> process_uids;
+  std::unordered_map<std::uint64_t, std::int32_t> process_uids_scratch;
+
+  // Per-process slow data (I/O counters, fd count/limit, cgroup, socket
+  // inode → port). Keyed by pid+starttime so a recycled pid cannot inherit the
+  // previous process's counters. Only the collection worker touches this.
+  struct ProcessDetail {
+    std::uint64_t read_bytes{0};
+    std::uint64_t write_bytes{0};
+    std::optional<double> io_bps;
+    std::optional<int> fds;
+    std::optional<int> fd_limit;
+    std::string port;
+    std::string cgroup;
+    std::string container;
+    std::optional<std::uint64_t> cgroup_mem_limit;
+    bool io_denied{false};
+  };
+  std::unordered_map<std::uint64_t, ProcessDetail> process_details;
+  std::chrono::steady_clock::time_point process_details_at{};
+
+  // Last task observed per CPU, refreshed with the process scan. The value is
+  // the kernel's last-executed-CPU field, not a live per-core assignment.
+  std::unordered_map<int, std::pair<Pid, std::string>> last_task_by_cpu;
+
+  // Swap-in counters and the rate derived from the previous reading.
+  std::optional<VmStat> vmstat;
+  std::chrono::steady_clock::time_point vmstat_at{};
+  std::optional<double> swap_in_bps;
+
+  // statfs/stat results are cached: usage moves slowly, while the diskstats
+  // counters still produce a fresh rate every tick.
+  std::optional<std::vector<DiskSample>> disk_usage;
+  std::chrono::steady_clock::time_point disk_usage_at{};
 
   // Slow tier caches: the last good value and when it was taken.
-  std::optional<Metric<ProcessSummary>> processes;
+  std::optional<Metric<std::shared_ptr<const ProcessSummary>>> processes;
   std::optional<Metric<SensorSet>> sensors;
   std::chrono::steady_clock::time_point processes_at{};
   bool processes_primed{false};  // false until one scan has a real rate window
@@ -277,6 +360,11 @@ struct CollectOptions {
   std::size_t top_processes{12};
   // Slow tiers. 0 disables tiering for that section (every tick).
   std::chrono::milliseconds process_period{4000};
+  std::chrono::milliseconds vmstat_period{2000};
+  std::chrono::milliseconds disk_usage_period{2000};
+  // I/O counters, fd counts and listening sockets cost a /proc/<pid>/fd walk;
+  // they refresh on a slower tier than the process list itself.
+  std::chrono::milliseconds process_detail_period{30000};
   std::chrono::milliseconds sensor_period{5000};
   std::chrono::milliseconds net_identity_period{5000};
   // Injected overrides for portability tests; 0 means ask sysconf().

@@ -51,10 +51,25 @@ VT_TEST(duration_formatting) {
   VT_CHECK_EQ(format_duration(std::chrono::seconds{90061}), std::string("1d 01h 01m"));
 }
 
-VT_TEST(iso8601_is_utc_with_offset) {
+VT_TEST(iso8601_is_utc_and_the_clock_is_local) {
   const auto epoch = std::chrono::system_clock::from_time_t(0);
   VT_CHECK_EQ(format_iso8601(epoch), std::string("1970-01-01T00:00:00+00:00"));
+  // The footer is a human clock: it must agree with the desktop, not with the
+  // JSON timestamp. Pin the zone so the test is host-independent.
+  const char* previous = std::getenv("TZ");
+  const std::string saved = previous != nullptr ? previous : "";
+  setenv("TZ", "UTC", 1);
+  tzset();
   VT_CHECK_EQ(format_clock(epoch), std::string("00:00:00"));
+  setenv("TZ", "UTC-6", 1);  // POSIX sign: six hours ahead of UTC
+  tzset();
+  VT_CHECK_EQ(format_clock(epoch), std::string("06:00:00"));
+  if (saved.empty()) {
+    unsetenv("TZ");
+  } else {
+    setenv("TZ", saved.c_str(), 1);
+  }
+  tzset();
 }
 
 VT_TEST(formatting_is_locale_independent) {

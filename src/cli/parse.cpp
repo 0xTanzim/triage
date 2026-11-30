@@ -1,228 +1,110 @@
-#include "cli/options.hpp"
-#include "parsers/config.hpp"
-#include "render/dashboard.hpp"
-#include "render/theme.hpp"
+#include "cli/parse.hpp"
 
-#include <algorithm>
-#include <cctype>
 #include <charconv>
 #include <format>
 #include <string_view>
 
+#include "render/theme.hpp"
+
 namespace vt {
 namespace {
 
-std::vector<std::string_view> split_commas(std::string_view text) {
-  std::vector<std::string_view> out;
-  std::size_t start = 0;
-  while (start <= text.size()) {
-    const auto comma = text.find(',', start);
-    const auto piece = text.substr(start, comma == std::string_view::npos ? text.size() - start
-                                                                         : comma - start);
-    if (!piece.empty()) out.push_back(piece);
-    if (comma == std::string_view::npos) break;
-    start = comma + 1;
+constexpr std::int64_t kMinIntervalMs = 250;
+constexpr std::int64_t kMaxIntervalMs = 10'000;
+
+bool theme_known(std::string_view name) {
+  for (const auto known : kThemeNames) {
+    if (known == name) return true;
   }
-  return out;
+  // Accepted aliases are documented in the theme lookup.
+  return name == "default" || name == "ansi" || name == "high" || name == "high-contrast";
 }
 
-bool is_known_section(std::string_view name) {
-  for (const auto s : known_sections()) {
-    if (s == name) return true;
-  }
-  return false;
-}
-
-std::string join_sections() {
+std::string theme_list() {
   std::string out;
-  for (const auto s : known_sections()) {
-    if (!out.empty()) out.append(", ");
-    out.append(s);
+  for (const auto name : kThemeNames) {
+    if (!out.empty()) out += ", ";
+    out += name;
   }
   return out;
-}
-
-std::optional<std::int64_t> parse_count(std::string_view text) {
-  std::int64_t value = 0;
-  const auto result = std::from_chars(text.data(), text.data() + text.size(), value);
-  if (result.ec != std::errc{} || result.ptr != text.data() + text.size()) return std::nullopt;
-  if (value < 1 || value > 1'000'000) return std::nullopt;
-  return value;
 }
 
 }  // namespace
 
-const std::vector<std::string_view>& known_sections() {
-  static const std::vector<std::string_view> sections = {
-      kSectionSystem, kSectionCpu,         kSectionMemory, kSectionDisks,
-      kSectionNetwork, kSectionProcesses,  kSectionGpu,    kSectionSensors,
-      kSectionEnvironment};
-  return sections;
+std::optional<std::int64_t> parse_interval_ms(std::string_view text) {
+  if (text.empty()) return std::nullopt;
+  std::int64_t multiplier = 1;
+  if (text.size() > 2 && text.substr(text.size() - 2) == "ms") {
+    text.remove_suffix(2);
+  } else if (!text.empty() && text.back() == 's') {
+    multiplier = 1000;
+    text.remove_suffix(1);
+  }
+  if (text.empty()) return std::nullopt;
+  std::int64_t value = 0;
+  const auto result = std::from_chars(text.data(), text.data() + text.size(), value);
+  if (result.ec != std::errc{} || result.ptr != text.data() + text.size()) return std::nullopt;
+  value *= multiplier;
+  if (value < kMinIntervalMs || value > kMaxIntervalMs) return std::nullopt;
+  return value;
 }
 
 Parsed parse_args(int argc, char** argv, bool stdout_is_tty) {
   if (argc <= 1) {
-    if (stdout_is_tty) return Parsed{InfoCmd{}};
-    return Parsed{ParseError{"no subcommand and stdout is not a terminal; try 'vitals info'"}};
+    if (!stdout_is_tty) {
+      return Parsed{ParseError{"triage is a full-screen monitor and needs a terminal"}};
+    }
+    return Parsed{OptionsCmd{}};
   }
 
-  const std::string_view first = argv[1];
-  if (first == "--help" || first == "-h") return Parsed{HelpCmd{}};
-  if (first == "--version" || first == "-V") return Parsed{VersionCmd{}};
-
-  ParsedCommand command;
-  if (first == "info") {
-    command = InfoCmd{};
-  } else if (first == "monitor") {
-    command = MonitorCmd{};
-  } else {
-    return Parsed{ParseError{std::format("unknown subcommand '{}' (expected info or monitor)",
-                                         first)}};
-  }
-
-  for (int i = 2; i < argc; ++i) {
+  MonitorOptions options;
+  for (int i = 1; i < argc; ++i) {
     const std::string_view arg = argv[i];
     if (arg == "--help" || arg == "-h") return Parsed{HelpCmd{}};
     if (arg == "--version" || arg == "-V") return Parsed{VersionCmd{}};
-
-    if (auto* info = std::get_if<InfoCmd>(&command)) {
-      if (arg == "--json") { info->json = true; continue; }
-      if (arg == "--plain") { info->plain = true; continue; }
-      if (arg == "--explain") { info->explain = true; continue; }
-      if (arg == "--no-color") { info->no_color = true; continue; }
-      if (arg == "--only") {
-        if (i + 1 >= argc) {
-          return Parsed{ParseError{"--only requires a comma-separated list of sections"}};
-        }
-        const std::string_view value = argv[++i];
-        const auto parts = split_commas(value);
-        if (parts.empty()) {
-          return Parsed{ParseError{"--only requires at least one section"}};
-        }
-        for (const auto part : parts) {
-          if (!is_known_section(part)) {
-            return Parsed{ParseError{std::format("unknown section '{}'; valid sections: {}",
-                                                 part, join_sections())}};
-          }
-          if (std::find(info->sections.begin(), info->sections.end(), part) ==
-              info->sections.end()) {
-            info->sections.emplace_back(part);
-          }
-        }
-        continue;
+    if (arg == "--ascii") { options.ascii = true; continue; }
+    if (arg == "--no-color") { options.no_color = true; continue; }
+    if (arg == "--no-mouse") { options.mouse = false; continue; }
+    if (arg == "--rate" || arg == "--interval") {
+      if (i + 1 >= argc) {
+        return Parsed{ParseError{std::format("{} requires a value (e.g. 500ms, 2s)", arg)}};
       }
-      return Parsed{ParseError{std::format("unknown flag '{}' for info", arg)}};
+      const auto value = parse_interval_ms(argv[++i]);
+      if (!value) {
+        return Parsed{ParseError{"invalid interval; use 250ms..10s (e.g. 500ms, 2s)"}};
+      }
+      options.interval_ms = *value;
+      continue;
     }
-
-    if (auto* monitor = std::get_if<MonitorCmd>(&command)) {
-      if (arg == "--no-mouse") { monitor->mouse = false; continue; }
-      if (arg == "--no-color") { monitor->no_color = true; continue; }
-      if (arg == "--batch") { monitor->batch = true; continue; }
-      if (arg == "--json") { monitor->json = true; continue; }
-      if (arg == "--interval") {
-        if (i + 1 >= argc) return Parsed{ParseError{"--interval requires a value"}};
-        const auto value = parse_interval_ms(argv[++i]);
-        if (!value) {
-          return Parsed{ParseError{"invalid --interval; use 250ms..10s (e.g. 500ms, 2s)"}};
-        }
-        monitor->interval_ms = *value;
-        continue;
+    if (arg == "--theme") {
+      if (i + 1 >= argc) return Parsed{ParseError{"--theme requires a value"}};
+      const std::string_view value = argv[++i];
+      if (!theme_known(value)) {
+        return Parsed{ParseError{std::format("unknown theme '{}'; use {}", value, theme_list())}};
       }
-      if (arg == "--theme") {
-        if (i + 1 >= argc) return Parsed{ParseError{"--theme requires a value"}};
-        const std::string_view value = argv[++i];
-        const bool known = std::any_of(std::begin(kThemeNames), std::end(kThemeNames),
-                                       [&](std::string_view name) { return name == value; });
-        if (!known) {
-          std::string names;
-          for (const std::string_view name : kThemeNames) {
-            if (!names.empty()) names += ", ";
-            names += name;
-          }
-          return Parsed{ParseError{std::format("unknown theme; use {}", names)}};
-        }
-        monitor->theme = std::string(value);
-        continue;
-      }
-      if (arg == "--only") {
-        if (i + 1 >= argc) {
-          return Parsed{ParseError{"--only requires a comma-separated list of panels"}};
-        }
-        const std::string_view value = argv[++i];
-        const auto parts = split_commas(value);
-        if (parts.empty()) {
-          return Parsed{ParseError{"--only requires at least one panel"}};
-        }
-        std::vector<std::string> names;
-        for (const auto part : parts) {
-          if (std::find(names.begin(), names.end(), part) == names.end()) {
-            names.emplace_back(part);
-          }
-        }
-        if (auto problem = validate_panel_selection(names)) {
-          return Parsed{ParseError{*problem}};
-        }
-        monitor->only = std::move(names);
-        continue;
-      }
-      if (arg == "--preset") {
-        if (i + 1 >= argc) return Parsed{ParseError{"--preset requires a name"}};
-        monitor->preset = std::string(argv[++i]);
-        continue;
-      }
-      if (arg == "--config") {
-        if (i + 1 >= argc) return Parsed{ParseError{"--config requires a path"}};
-        monitor->config = std::string(argv[++i]);
-        continue;
-      }
-      if (arg == "--count") {
-        if (i + 1 >= argc) return Parsed{ParseError{"--count requires a number of samples"}};
-        const auto value = parse_count(argv[++i]);
-        if (!value) {
-          return Parsed{ParseError{"invalid --count; use a positive number of samples"}};
-        }
-        monitor->count = *value;
-        continue;
-      }
-      return Parsed{ParseError{std::format("unknown flag '{}' for monitor", arg)}};
+      options.theme = std::string(value);
+      continue;
     }
+    return Parsed{ParseError{std::format("unknown option '{}'", arg)}};
   }
-
-  if (auto* info = std::get_if<InfoCmd>(&command)) {
-    if (info->json && info->plain) {
-      return Parsed{ParseError{"--json and --plain are mutually exclusive"}};
-    }
-  }
-  if (auto* monitor = std::get_if<MonitorCmd>(&command)) {
-    if (monitor->count.has_value() && !monitor->batch) {
-      return Parsed{ParseError{"--count requires --batch"}};
-    }
-    if (monitor->json && !monitor->batch) {
-      return Parsed{ParseError{"--json requires --batch; the dashboard is visual output"}};
-    }
-  }
-  return Parsed{std::move(command)};
+  return Parsed{OptionsCmd{options}};
 }
 
 std::string usage_text() {
   return std::format(
-      "vitals — cross-platform system information and monitoring\n"
+      "triage — diagnostic-first terminal system monitor\n"
       "\n"
       "Usage:\n"
-      "  vitals info [--json | --plain] [--only <sections>] [--explain] [--no-color]\n"
-      "  vitals monitor [--interval <250ms..10s>] [--theme default|light|high-contrast]\n"
-      "                 [--no-mouse] [--no-color] [--only <panels>]\n"
-      "                 [--preset <name>] [--config <path>]\n"
-      "                 [--batch [--count N] [--json]]\n"
-      "  vitals --version | --help\n"
+      "  triage [--rate <250ms..10s>] [--theme <{}>]\n"
+      "         [--ascii] [--no-color] [--no-mouse]\n"
+      "  triage --version | --help\n"
       "\n"
-      "Sections: {}\n"
-      "Monitor options resolve from built-in defaults, then the config file\n"
-      "(~/.config/vitals/config or --config <path>), then the --preset, then flags.\n"
-      "Batch mode runs without a terminal: one plain-text sample per interval\n"
-      "(--json for one JSON document per line), --count bounds the run.\n"
-      "Exit codes: 0 success, 1 internal failure, 2 usage error, 3 no data available.\n",
-      join_sections());
+      "Keys:\n"
+      "  1-4 workspaces   Tab focus   j/k move   Enter zoom/inspect\n"
+      "  / filter         : palette   e explain  i inspect\n"
+      "  p replay         b baseline  t theme    ? help\n"
+      "  x signal         q quit\n",
+      theme_list());
 }
 
 }  // namespace vt

@@ -2,18 +2,18 @@
   "version": 6,
   "cmakeMinimumRequired": {
     "major": 3,
-    "minor": 28,
+    "minor": 30,
     "patch": 0
   },
   "configurePresets": [
     {
       "name": "dev",
-      "displayName": "Debug with tests",
+      "displayName": "Debug with tests (C++26)",
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/build/dev",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug",
-        "VITALS_BUILD_TESTS": "ON"
+        "TRIAGE_BUILD_TESTS": "ON"
       }
     },
     {
@@ -22,7 +22,7 @@
       "displayName": "Debug + full warning matrix + Werror",
       "binaryDir": "${sourceDir}/build/strict",
       "cacheVariables": {
-        "VITALS_STRICT": "ON"
+        "TRIAGE_STRICT": "ON"
       }
     },
     {
@@ -31,7 +31,7 @@
       "displayName": "Debug with every optional feature disabled",
       "binaryDir": "${sourceDir}/build/fallbacks",
       "cacheVariables": {
-        "VITALS_FORCE_FALLBACKS": "ON"
+        "TRIAGE_FORCE_FALLBACKS": "ON"
       }
     },
     {
@@ -41,7 +41,7 @@
       "binaryDir": "${sourceDir}/build/release",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
-        "VITALS_BUILD_TESTS": "OFF",
+        "TRIAGE_BUILD_TESTS": "OFF",
         "CMAKE_CXX_FLAGS_RELEASE": "-O2 -DNDEBUG"
       }
     },
@@ -51,7 +51,7 @@
       "displayName": "AddressSanitizer",
       "binaryDir": "${sourceDir}/build/asan",
       "cacheVariables": {
-        "VITALS_SANITIZE": "address"
+        "TRIAGE_SANITIZE": "address"
       }
     },
     {
@@ -60,7 +60,7 @@
       "displayName": "UndefinedBehaviorSanitizer",
       "binaryDir": "${sourceDir}/build/ubsan",
       "cacheVariables": {
-        "VITALS_SANITIZE": "undefined"
+        "TRIAGE_SANITIZE": "undefined"
       }
     },
     {
@@ -69,7 +69,7 @@
       "displayName": "ThreadSanitizer",
       "binaryDir": "${sourceDir}/build/tsan",
       "cacheVariables": {
-        "VITALS_SANITIZE": "thread"
+        "TRIAGE_SANITIZE": "thread"
       }
     },
     {
@@ -79,17 +79,8 @@
       "binaryDir": "${sourceDir}/build/musl",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
-        "VITALS_BUILD_TESTS": "ON",
+        "TRIAGE_BUILD_TESTS": "ON",
         "CMAKE_EXE_LINKER_FLAGS": "-static"
-      }
-    },
-    {
-      "name": "cxx26",
-      "inherits": "dev",
-      "displayName": "Debug with the opt-in C++26 standard (toolchain permitting)",
-      "binaryDir": "${sourceDir}/build/cxx26",
-      "cacheVariables": {
-        "VITALS_CXX_STANDARD": "26"
       }
     }
   ],
@@ -125,10 +116,6 @@
     {
       "name": "musl-static",
       "configurePreset": "musl-static"
-    },
-    {
-      "name": "cxx26",
-      "configurePreset": "cxx26"
     }
   ],
   "testPresets": [

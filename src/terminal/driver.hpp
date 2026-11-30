@@ -17,6 +17,11 @@ std::string render_frame(const Frame& frame, const Frame* previous, const Capabi
                          const Theme& theme);
 std::string cursor_home();
 
+// Wrap one flush in DEC Mode 2026 synchronized output. Terminals that do not
+// implement the mode ignore the sequence; those that do present the frame
+// atomically instead of tearing.
+std::string synchronized_output(std::string_view frame_bytes);
+
 // Returns false on EPIPE or another write failure; retries EINTR and partial
 // writes. Intended for the frame writer and the terminal guard.
 bool write_all(int fd, std::string_view data);

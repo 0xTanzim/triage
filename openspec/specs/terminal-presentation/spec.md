@@ -1,5 +1,8 @@
 # terminal-presentation Specification
 
+> **v1 specification (historical).** This describes the v1 product on `main` (info/monitor, batch, JSON, config). The v2 rebuild on `rebuild/v2` is a single full-screen `triage` cockpit; use `docs/blueprint-v3/`, `README.md` and `AGENTS.md` as the current contract. Do not implement against this file on v2.
+
+
 ## Purpose
 Makes every output correct and readable on whatever terminal vitals is attached to, from a monochrome 80×24 SSH session to a truecolor ultrawide display, by detecting capabilities and degrading deliberately instead of assuming a modern terminal.
 

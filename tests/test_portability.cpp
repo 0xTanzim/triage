@@ -80,5 +80,5 @@ VT_TEST(page_size_and_clock_ticks_can_be_injected_into_collection) {
   const auto second = collect(options, baselines);
   VT_CHECK(second.processes.available());
   // The collection ran with the injected constants without failing.
-  VT_CHECK(second.processes->total > 0);
+  VT_CHECK((*second.processes)->total > 0);
 }

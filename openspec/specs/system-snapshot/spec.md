@@ -1,5 +1,8 @@
 # system-snapshot Specification
 
+> **v1 specification (historical).** This describes the v1 product on `main` (info/monitor, batch, JSON, config). The v2 rebuild on `rebuild/v2` is a single full-screen `triage` cockpit; use `docs/blueprint-v3/`, `README.md` and `AGENTS.md` as the current contract. Do not implement against this file on v2.
+
+
 ## Purpose
 Gives users and scripts a single, verifiable, point-in-time description of the machine they are on — its identity, hardware, and current resource state — without elevated privileges or a long-running process.
 
