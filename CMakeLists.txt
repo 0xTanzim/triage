@@ -26,7 +26,7 @@ find_package(Threads REQUIRED)
 # recursive glob picked up every src/*.cpp, so a second platform directory
 # would have linked two adapters into one binary.
 set(TRIAGE_SOURCES "")
-foreach(dir app cli compat core collectors domain input parsers render sampling terminal)
+foreach(dir app cli compat core domain input parsers render sampling terminal)
   file(GLOB _sources CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/${dir}/*.cpp")
   list(APPEND TRIAGE_SOURCES ${_sources})
 endforeach()
@@ -60,21 +60,17 @@ if(TRIAGE_STRICT)
     -Wcast-align -Wdouble-promotion -Wuseless-cast)
 endif()
 
-target_compile_definitions(triage_core PRIVATE $<$<CONFIG:Debug>:VITALS_DEBUG_FAULTS=1>)
+target_compile_definitions(triage_core PRIVATE $<$<CONFIG:Debug>:TRIAGE_DEBUG_FAULTS=1>)
 target_compile_options(triage_core PRIVATE ${TRIAGE_WARNINGS})
-target_compile_definitions(triage PRIVATE $<$<CONFIG:Debug>:VITALS_DEBUG_FAULTS=1>)
+target_compile_definitions(triage PRIVATE $<$<CONFIG:Debug>:TRIAGE_DEBUG_FAULTS=1>)
 target_compile_options(triage PRIVATE ${TRIAGE_WARNINGS})
 
 if(TRIAGE_FORCE_FALLBACKS)
-  target_compile_definitions(triage_core PUBLIC VITALS_FORCE_FALLBACKS=1)
+  target_compile_definitions(triage_core PUBLIC TRIAGE_FORCE_FALLBACKS=1)
 endif()
 
-# Accept the v1 environment variable as well so the existing local sanitizer
-# workflow keeps working during the rebuild; the new name wins when both exist.
 if(DEFINED ENV{TRIAGE_SANITIZER_LIB_DIR})
   set(TRIAGE_SANITIZER_DIR "$ENV{TRIAGE_SANITIZER_LIB_DIR}")
-elseif(DEFINED ENV{VITALS_SANITIZER_LIB_DIR})
-  set(TRIAGE_SANITIZER_DIR "$ENV{VITALS_SANITIZER_LIB_DIR}")
 endif()
 if(TRIAGE_SANITIZER_DIR)
   target_link_directories(triage_core PUBLIC "${TRIAGE_SANITIZER_DIR}")
@@ -97,8 +93,7 @@ if(TRIAGE_BUILD_TESTS)
   target_include_directories(triage_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/tests")
   target_compile_definitions(triage_tests PRIVATE
     VT_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures"
-    VT_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/src"
-    VT_BINARY_PATH="$<TARGET_FILE:triage>")
+    VT_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/src")
   target_compile_options(triage_tests PRIVATE ${TRIAGE_WARNINGS})
   add_test(NAME unit COMMAND triage_tests)
 endif()

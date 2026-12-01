@@ -18,12 +18,7 @@ namespace vt {
 
 struct SystemInfo {
   std::string hostname;
-  std::string os_name;
-  std::string os_version;
-  std::string kernel;
-  std::string arch;
   std::optional<double> uptime_seconds;
-  std::optional<std::chrono::system_clock::time_point> boot_time;
 };
 
 // One logical CPU. The kernel index is carried explicitly: array position is
@@ -73,19 +68,14 @@ struct CpuSample {
   std::optional<double> sys_percent;
   std::optional<double> iow_percent;
   std::vector<CoreSample> cores;  // ascending kernel index
-  std::optional<int> sockets;
   std::optional<int> numa_nodes;
   bool cpuset_known{false};
-  std::optional<double> total_mhz;  // package/current average when known
-  FrequencySource frequency_source{FrequencySource::None};
   // Why frequency is absent: not exposed by the platform, or a source that
   // existed but could not be read this run. Never a zero.
   std::optional<Availability> frequency_why;
   // Absent when /proc/loadavg could not be read. A default zero here would be
   // an invented measurement, which the product rules forbid.
-  std::optional<double> load1, load5, load15;
-  std::optional<double> context_switches_per_sec;
-  std::uint64_t procs_running{0};
+  std::optional<double> load1;
 };
 
 struct MemSample {
@@ -105,7 +95,7 @@ struct DiskSample {
   // One row per backing device: mounts that share a st_dev (btrfs / and
   // /home, bind mounts) collapse into `mounts` instead of being reported as
   // separate filesystems.
-  std::string mount_point;  // primary mount, kept for the v1 writer
+  std::string mount_point;  // primary mount for this backing device
   std::vector<std::string> mounts;
   std::string device;
   std::string fstype;
@@ -131,12 +121,8 @@ struct NetSample {
   std::string name;
   std::string state;
   std::string ipv4;
-  std::string ipv6;
-  std::string mac;
   std::optional<double> rx_bps;
   std::optional<double> tx_bps;
-  std::uint64_t rx_errs{0};
-  std::uint64_t tx_errs{0};
   // veth/docker/bridge interfaces are real, but on a workstation they bury the
   // physical link. The cockpit hides them by default and names the count.
   bool is_virtual{false};
@@ -146,10 +132,8 @@ struct ProcessSample {
   Pid pid{};
   std::string name;
   std::string user;
-  std::string state;
   std::optional<double> cpu_percent;
   Bytes rss{};
-  std::uint64_t threads{0};
   // Workload-lens and inspect data. Each field is optional: /proc/<pid>/io
   // and /proc/<pid>/fd are permission-gated, so a missing value must stay
   // missing rather than become zero.
@@ -168,16 +152,9 @@ struct ProcessSample {
 
 struct ProcessSummary {
   std::uint64_t total{0};
-  std::uint64_t running{0};
-  std::uint64_t sleeping{0};
-  std::uint64_t zombie{0};
-  std::uint64_t stopped{0};
   std::uint64_t dropped{0};
-  // Complete, bounded list used by the dashboard for filtering and sorting.
-  // top_cpu/top_mem stay the default ranking and the JSON contract.
+  // Complete, bounded list; the cockpit filters, groups and sorts it.
   std::vector<ProcessSample> all;
-  std::vector<ProcessSample> top_cpu;
-  std::vector<ProcessSample> top_mem;
 };
 
 // A section that has failed often enough to be reported as down, with the wall
@@ -211,7 +188,6 @@ struct Snapshot {
   // instead of pretending it is as fresh as the tick.
   std::chrono::milliseconds processes_age{0};
   std::chrono::milliseconds sensors_age{0};
-  std::chrono::milliseconds details_age{0};  // fd/limits/cgroup/port tier
 };
 
 // Counts consecutive failures so a single transient read does not flash the UI.
@@ -304,7 +280,6 @@ struct Baselines {
   FrequencySource frequency_source{FrequencySource::None};
   std::optional<Availability> frequency_why;
   bool frequency_probed{false};
-  double frequency_probe_micros{0};
   std::optional<Metric<std::vector<GpuInfo>>> gpus;
   std::chrono::steady_clock::time_point gpus_at{};
   std::optional<EnvironmentInfo> environment;
@@ -328,7 +303,7 @@ struct Baselines {
       return a == b;
     }
   };
-  // Transparent lookup: note/down/health_of run every tick and must not
+  // Transparent lookup: note runs every tick and must not
   // allocate a std::string just to look up a section name.
   std::unordered_map<std::string, Health, StringHash, StringEqual> health;
 
@@ -349,15 +324,10 @@ struct Baselines {
     return it != health.end() && it->second.failures >= kFailureThreshold;
   }
 
-  [[nodiscard]] std::optional<Health> health_of(std::string_view name) const {
-    const auto it = health.find(std::string(name));
-    if (it == health.end()) return std::nullopt;
-    return it->second;
-  }
+
 };
 
 struct CollectOptions {
-  std::size_t top_processes{12};
   // Slow tiers. 0 disables tiering for that section (every tick).
   std::chrono::milliseconds process_period{4000};
   std::chrono::milliseconds vmstat_period{2000};

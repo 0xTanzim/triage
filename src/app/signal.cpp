@@ -56,29 +56,36 @@ std::expected<void, std::string> send_process_signal(Pid pid,
   if (pid.v == ::getpid()) {
     return std::unexpected(std::string("refusing to signal this monitor"));
   }
-  // The selection carries the start time from the snapshot. Verify it again
-  // immediately before signalling: the PID may have been recycled while the
-  // confirmation dialog was open.
-  const auto starttime = linux_sources::process_starttime(pid);
-  if (!starttime.available()) {
-    return std::unexpected(
-        std::string("cannot verify the process identity: ") +
-        std::string(to_string(starttime.why())));
-  }
-  if (*starttime != expected_starttime) {
-    return std::unexpected(std::string("process identity changed; reselect the target"));
-  }
-
   const int sig = signal_number(kind);
+  // Open the pidfd first: it pins the current struct pid, so the PID number
+  // cannot be recycled between verification and delivery. Reading starttime
+  // before opening the descriptor left a reuse window.
   const int fd = pidfd_open_syscall(pid.v);
   if (fd < 0) {
-    if (errno == ENOSYS) {
-      // Extremely old kernel: fall back to kill after the identity check
-      // above. The check narrows, but does not eliminate, the reuse race.
-      if (::kill(pid.v, sig) != 0) return std::unexpected(reason_from_errno(errno));
-      return {};
+    if (errno != ENOSYS) return std::unexpected(reason_from_errno(errno));
+    // Extremely old kernel: kill() is the only path and the identity check
+    // below necessarily has a smaller race window.
+    const auto starttime = linux_sources::process_starttime(pid);
+    if (!starttime.available()) {
+      return std::unexpected(std::string("cannot verify the process identity: ") +
+                             std::string(to_string(starttime.why())));
     }
-    return std::unexpected(reason_from_errno(errno));
+    if (*starttime != expected_starttime) {
+      return std::unexpected(std::string("process identity changed; reselect the target"));
+    }
+    if (::kill(pid.v, sig) != 0) return std::unexpected(reason_from_errno(errno));
+    return {};
+  }
+  // The descriptor now pins the process; verify the instance the dialog named.
+  const auto starttime = linux_sources::process_starttime(pid);
+  if (!starttime.available()) {
+    ::close(fd);
+    return std::unexpected(std::string("cannot verify the process identity: ") +
+                           std::string(to_string(starttime.why())));
+  }
+  if (*starttime != expected_starttime) {
+    ::close(fd);
+    return std::unexpected(std::string("process identity changed; reselect the target"));
   }
   const int rc = pidfd_send_signal_syscall(fd, sig);
   const int saved = errno;

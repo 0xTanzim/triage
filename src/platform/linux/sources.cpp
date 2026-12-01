@@ -30,7 +30,6 @@ constexpr SourceId kProcStat{"/proc/stat"};
 constexpr SourceId kMemInfo{"/proc/meminfo"};
 constexpr SourceId kLoadAvg{"/proc/loadavg"};
 constexpr SourceId kUptime{"/proc/uptime"};
-constexpr SourceId kOsRelease{"/etc/os-release"};
 constexpr SourceId kMountInfo{"/proc/self/mountinfo"};
 constexpr SourceId kDiskStats{"/proc/diskstats"};
 constexpr SourceId kNetDev{"/proc/net/dev"};
@@ -320,11 +319,6 @@ Metric<double> uptime_seconds() {
   return metric_from(parsers::parse_uptime_seconds(*text), kUptime);
 }
 
-Metric<OsRelease> os_release() {
-  const auto text = platform::read_file("/etc/os-release", kOsRelease);
-  if (!text.has_value()) return Metric<OsRelease>::absent(text.error().why, text.error().source);
-  return metric_from(parsers::parse_os_release(*text), kOsRelease);
-}
 
 Metric<MountTable> mounts() {
   const auto text = platform::read_file("/proc/self/mountinfo", kMountInfo);
@@ -388,24 +382,6 @@ std::optional<std::int32_t> process_uid(Pid pid) {
   struct stat dir_stat {};
   if (::fstatat(dir.get(), name.c_str(), &dir_stat, 0) != 0) return std::nullopt;
   return static_cast<std::int32_t>(dir_stat.st_uid);
-}
-
-Metric<ProcStatus> process_status(Pid pid) {
-  platform::UniqueFd dir = platform::open_proc_dir();
-  if (!dir.valid()) {
-    return Metric<ProcStatus>::absent(Availability::NotExposed, SourceId{"/proc"});
-  }
-  const std::string path = std::to_string(pid.v) + "/status";
-  const auto text =
-      platform::read_proc_entry(dir.get(), path, SourceId{"/proc/<pid>/status"});
-  if (!text.has_value()) {
-    return Metric<ProcStatus>::absent(text.error().why, text.error().source);
-  }
-  auto parsed = parsers::parse_proc_pid_status(*text);
-  if (!parsed.has_value()) {
-    return Metric<ProcStatus>::absent(parsed.error().why, parsed.error().source);
-  }
-  return Metric<ProcStatus>::ok(std::move(*parsed), SourceId{"/proc/<pid>/status"});
 }
 
 Metric<SensorSet> sensors() { return sensors_at("/sys"); }
@@ -565,8 +541,10 @@ Metric<EnvironmentInfo> environment() { return environment_at("/proc", "/sys"); 
 Metric<EnvironmentInfo> environment_at(std::string_view proc_root,
                                        std::string_view sys_root) {
   EnvironmentInfo info;
+  bool saw_evidence = false;
   const auto cgroup = read_text(join_path(proc_root, "/1/cgroup"));
   if (cgroup) {
+    saw_evidence = true;
     for (const std::string_view marker : {"docker", "kubepods", "containerd", "lxc", "podman"}) {
       if (cgroup->find(marker) != std::string::npos) {
         info.container = true;
@@ -581,12 +559,14 @@ Metric<EnvironmentInfo> environment_at(std::string_view proc_root,
   }
 
   const auto version = read_text(join_path(proc_root, "/version"));
+  if (version) saw_evidence = true;
   if (version && version->find("microsoft") != std::string::npos) {
     info.wsl = true;
     if (info.detail.empty()) info.detail = "wsl";
   }
 
   const std::string product = read_trimmed(join_path(sys_root, "/class/dmi/id/product_name"));
+  if (!product.empty()) saw_evidence = true;
   for (const std::string_view marker : {"KVM", "VirtualBox", "VMware", "QEMU", "Virtual Machine"}) {
     if (product.find(marker) != std::string::npos) {
       info.virtual_machine = true;
@@ -622,6 +602,11 @@ Metric<EnvironmentInfo> environment_at(std::string_view proc_root,
     }
   }
 
+  // "bare metal" is a conclusion, not a default. If the sources that would
+  // support it could not be read at all, say so instead of inventing it.
+  if (!saw_evidence) {
+    return Metric<EnvironmentInfo>::absent(Availability::TransientFailure, kEnvironment);
+  }
   if (info.detail.empty()) info.detail = "bare metal";
   return Metric<EnvironmentInfo>::ok(std::move(info), kEnvironment);
 }

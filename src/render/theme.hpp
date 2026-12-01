@@ -64,10 +64,6 @@ struct Theme {
 const Theme& dark_theme();
 const Theme& light_theme();
 const Theme& tty16_theme();
-// Compatibility names kept while the v1 surface is removed.
-const Theme& default_theme();
-const Theme& high_contrast_theme();
-const Theme* theme_by_name(std::string_view name);
 
 inline constexpr int kThemeCount = 3;
 inline constexpr std::string_view kThemeNames[kThemeCount] = {"dark", "light", "tty-16"};

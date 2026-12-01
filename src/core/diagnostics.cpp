@@ -53,6 +53,20 @@ Diagnosis nominal(const Snapshot& snapshot) {
 }  // namespace
 
 Diagnosis diagnose(const Snapshot& snapshot) {
+  // "NOMINAL" is a claim about the system. With no health-bearing source it
+  // would be a claim about nothing, so the verdict is explicitly Unknown.
+  const bool any_health_evidence =
+      snapshot.cpu.available() || snapshot.mem.available() || snapshot.pressure.available() ||
+      snapshot.processes.available() || snapshot.sensors.available();
+  if (!any_health_evidence) {
+    Diagnosis d;
+    d.level = HealthLevel::Unknown;
+    d.label = "\u25cf NO DATA";
+    d.reason = "None of the health-bearing sources (CPU, memory, PSI, processes, sensors) "
+               "could be read, so no health claim can be made.";
+    d.action = "Press e to see which sources were attempted and why they are absent.";
+    return d;
+  }
   const bool pressure_ok = snapshot.pressure.available();
   const auto memory_psi = pressure_ok ? snapshot.pressure->memory_full_avg10 : std::nullopt;
   const auto io_psi = pressure_ok ? snapshot.pressure->io_full_avg10 : std::nullopt;

@@ -22,10 +22,8 @@ inline ProcessSample process(int pid, std::string name, double cpu, std::uint64_
   p.name = std::move(name);
   p.user = "tester";
   p.state_char = state;
-  p.state = std::string(1, state);
   p.cpu_percent = cpu;
   p.rss = Bytes{rss_mb * 1024ULL * 1024ULL};
-  p.threads = 1;
   p.starttime = 1000;
   p.ppid = 1;
   p.fds = 20;
@@ -42,8 +40,6 @@ inline Snapshot fake_snapshot(int cores = 8, bool with_gpu = true) {
 
   SystemInfo system;
   system.hostname = "testhost";
-  system.os_name = "TestOS";
-  system.kernel = "6.0.0-test";
   system.uptime_seconds = 7200.0;
   s.system = Metric<SystemInfo>::ok(std::move(system), kFakeSource);
 
@@ -106,7 +102,6 @@ inline Snapshot fake_snapshot(int cores = 8, bool with_gpu = true) {
 
   auto processes = std::make_shared<ProcessSummary>();
   processes->total = 5;
-  processes->running = 1;
   processes->all = {
       process(101, "alpha", 12.5, 200, 'R'),
       process(102, "chrome", 4.0, 500),
@@ -174,7 +169,6 @@ inline CockpitState fake_state() {
   CockpitState state;
   state.selected_pid = Pid{101};
   state.clock = "12:34:56";
-  state.interval = "1s";
   return state;
 }
 

@@ -9,18 +9,6 @@ struct Bytes {
   std::uint64_t v{};
 };
 
-struct BytesPerSec {
-  double v{};
-};
-
-struct Hertz {
-  std::uint64_t v{};
-};
-
-struct Celsius {
-  double v{};
-};
-
 struct Pid {
   std::int32_t v{};
 };

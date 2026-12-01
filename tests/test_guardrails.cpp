@@ -137,14 +137,15 @@ VT_TEST(include_direction_respects_layer_order) {
   // table with a comment justifying it — never by weakening the scan.
   static constexpr std::string_view kLayerOrder[] = {
       "compat", "domain", "parsers", "platform", "sampling",
-      "render", "terminal", "app", "cli",
+      "core", "render", "terminal", "input", "app", "cli",
   };
   const auto layer_of = [](std::string_view dir) -> int {
     // Levels: compat/domain 0; parsers 1; platform 2 (it reuses the pure
-    // parsers); sampling 3; render 4; terminal 5; app/cli 6.
+    // parsers); sampling 3; core 4; render 5; terminal 6; input 7; app/cli 8.
+    // core and input were previously absent and therefore unchecked.
     for (std::size_t i = 0; i < std::size(kLayerOrder); ++i) {
       if (kLayerOrder[i] == dir) {
-        constexpr int kLevels[] = {0, 0, 1, 2, 3, 4, 5, 6, 6};
+        constexpr int kLevels[] = {0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 8};
         return kLevels[i];
       }
     }

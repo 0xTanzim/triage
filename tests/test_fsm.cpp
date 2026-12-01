@@ -148,7 +148,9 @@ VT_TEST(fsm_signal_confirmation_requires_a_second_key) {
   VT_CHECK_EQ(d.state.signal_target, std::string{"alpha (PID 101)"});
   const InputOutcome out = d.feed("t");
   VT_CHECK(out.signal.has_value());
-  VT_CHECK(*out.signal == SignalKind::Terminate);
+  VT_CHECK_EQ(out.signal->pid.v, 101);
+  VT_CHECK_EQ(out.signal->starttime, std::uint64_t{1000});
+  VT_CHECK(out.signal->kind == SignalKind::Terminate);
   VT_CHECK(!d.state.confirm);
   VT_CHECK(d.state.signal_target.empty());
 }
@@ -158,7 +160,8 @@ VT_TEST(fsm_signal_stop_resume_uses_the_process_state) {
   d.feed("x");
   const InputOutcome stop = d.feed("s");
   VT_CHECK(stop.signal.has_value());
-  VT_CHECK(*stop.signal == SignalKind::Stop);
+  VT_CHECK(stop.signal->kind == SignalKind::Stop);
+  VT_CHECK_EQ(stop.signal->pid.v, 101);
   // A stopped task gets SIGCONT instead.
   auto all = (*d.snapshot.processes)->all;
   for (auto& process : all) {
@@ -174,7 +177,43 @@ VT_TEST(fsm_signal_stop_resume_uses_the_process_state) {
   VT_CHECK(d.state.confirm);
   const InputOutcome resume = d.feed("s");
   VT_CHECK(resume.signal.has_value());
-  VT_CHECK(*resume.signal == SignalKind::Continue);
+  VT_CHECK(resume.signal->kind == SignalKind::Continue);
+}
+
+VT_TEST(fsm_confirmed_signal_cannot_drift_to_another_process) {
+  Driver d;
+  d.feed("x");
+  VT_CHECK(d.state.confirm);
+  VT_CHECK_EQ(d.state.signal_pid.v, 101);
+  // The confirmed process disappears while the dialog is open; selection moves
+  // to the first remaining row. The confirm key must not signal that new row.
+  auto all = (*d.snapshot.processes)->all;
+  all.erase(all.begin());  // 101 gone
+  auto summary = std::make_shared<ProcessSummary>();
+  summary->total = all.size();
+  summary->all = std::move(all);
+  d.snapshot.processes =
+      Metric<std::shared_ptr<const ProcessSummary>>::ok(summary, kFakeSource);
+  d.state.selected_pid = Pid{102};
+  const InputOutcome out = d.feed("t");
+  VT_CHECK(!out.signal.has_value());
+  VT_CHECK(!d.state.confirm);
+  VT_CHECK(d.state.toast.find("changed") != std::string::npos);
+}
+
+VT_TEST(fsm_recycled_pid_with_a_new_starttime_is_refused) {
+  Driver d;
+  d.feed("x");
+  auto all = (*d.snapshot.processes)->all;
+  all[0].starttime = 2000;  // same pid, different process
+  auto summary = std::make_shared<ProcessSummary>();
+  summary->total = all.size();
+  summary->all = std::move(all);
+  d.snapshot.processes =
+      Metric<std::shared_ptr<const ProcessSummary>>::ok(summary, kFakeSource);
+  const InputOutcome out = d.feed("t");
+  VT_CHECK(!out.signal.has_value());
+  VT_CHECK(!d.state.confirm);
 }
 
 VT_TEST(fsm_kernel_threads_are_not_signal_targets) {
@@ -423,4 +462,162 @@ VT_TEST(fsm_incomplete_escape_is_left_for_the_timeout) {
   VT_CHECK(flushed.redraw);
   VT_CHECK(!d.state.filter_prompt);
   VT_CHECK(lone.empty());
+}
+
+VT_TEST(fsm_core_selection_uses_kernel_indexes_not_array_positions) {
+  Driver d;
+  CpuSample cpu = *d.snapshot.cpu;
+  cpu.cores.resize(3);
+  cpu.cores[0].index = 0;
+  cpu.cores[1].index = 2;
+  cpu.cores[2].index = 3;
+  d.snapshot.cpu = Metric<CpuSample>::ok(std::move(cpu), kFakeSource);
+  d.state.focus = PanelId::Cpu;
+  d.state.selected_core = 0;
+  d.feed("l");
+  VT_CHECK_EQ(d.state.selected_core, 2);  // kernel index 2, not position 1
+  d.feed("l");
+  VT_CHECK_EQ(d.state.selected_core, 3);
+  d.feed("l");
+  VT_CHECK_EQ(d.state.selected_core, 0);  // wraps by position
+  d.feed("h");
+  VT_CHECK_EQ(d.state.selected_core, 3);
+  d.state.selected_core = 1;  // an offline CPU
+  ensure_core_selection(d.state, d.snapshot);
+  VT_CHECK_EQ(d.state.selected_core, 0);
+}
+
+VT_TEST(fsm_mouse_click_uses_the_rendered_viewport) {
+  Driver d;
+  std::vector<ProcessSample> all;
+  for (int i = 0; i < 30; ++i) {
+    all.push_back(process(200 + i, "p" + std::to_string(i), 30.0 - i, 10));
+  }
+  auto summary = std::make_shared<ProcessSummary>();
+  summary->total = all.size();
+  summary->all = std::move(all);
+  d.snapshot.processes =
+      Metric<std::shared_ptr<const ProcessSummary>>::ok(summary, kFakeSource);
+  d.state.selected_pid = Pid{229};  // last row: the list must have scrolled
+  const CockpitPlan plan = d.plan();
+  const PanelRegion* processes = nullptr;
+  for (const auto& region : plan.regions) {
+    if (region.panel == PanelId::Processes) processes = &region;
+  }
+  VT_CHECK(processes != nullptr);
+  const auto rows = build_process_rows(d.snapshot, d.state);
+  const ProcViewport view =
+      process_viewport(rows, d.state.selected_pid, processes->box.h - 2);
+  VT_CHECK(view.first > 0);
+  const int x = processes->box.x + 3;
+  const std::string click = "\x1b[<0;" + std::to_string(x + 1) + ";" +
+                            std::to_string(processes->box.y + 2 + 1) + "M";
+  d.feed(click);
+  VT_CHECK_EQ(d.state.selected_pid.v, rows[static_cast<std::size_t>(view.first)].pid.v);
+  VT_CHECK(d.state.selected_pid.v != rows.front().pid.v);
+}
+
+VT_TEST(fsm_port_navigation_stays_inside_the_filtered_panel) {
+  Driver d;
+  auto all = (*d.snapshot.processes)->all;
+  all[0].port = ":8080";
+  all[1].port = ":3000";
+  auto summary = std::make_shared<ProcessSummary>();
+  summary->total = all.size();
+  summary->all = std::move(all);
+  d.snapshot.processes =
+      Metric<std::shared_ptr<const ProcessSummary>>::ok(summary, kFakeSource);
+  d.state.workspace = 4;
+  d.state.focus = PanelId::Ports;
+  d.state.filter = "3000";
+  d.state.selected_pid = Pid{101};  // filtered out
+  d.feed("j");
+  VT_CHECK_EQ(d.state.selected_pid.v, 102);  // chrome owns :3000
+}
+
+VT_TEST(fsm_sigkill_requires_shift_and_is_not_a_movement_key) {
+  Driver d;
+  d.feed("x");
+  VT_CHECK(d.state.confirm);
+  const InputOutcome lower = d.feed("k");  // movement/sort context, not SIGKILL
+  VT_CHECK(!lower.signal.has_value());
+  VT_CHECK(d.state.confirm);  // dialog stays open
+  const InputOutcome upper = d.feed("K");
+  VT_CHECK(upper.signal.has_value());
+  VT_CHECK(upper.signal->kind == SignalKind::Kill);
+}
+
+VT_TEST(fsm_signal_refuses_a_selection_hidden_by_the_filter) {
+  Driver d;
+  d.state.focus = PanelId::Processes;
+  d.state.filter = "chrome";
+  d.state.selected_pid = Pid{101};  // alpha is filtered out
+  d.feed("x");
+  VT_CHECK(!d.state.confirm);
+  VT_CHECK(d.state.toast.find("visible") != std::string::npos);
+}
+
+VT_TEST(fsm_palette_arrows_move_the_visible_selection) {
+  Driver d;
+  d.feed(":");
+  d.feed("\x1b[B");
+  VT_CHECK_EQ(d.state.palette_index, 1);
+  d.feed("\r");
+  VT_CHECK(d.state.baseline);  // second command: Toggle baseline diff
+  Driver filtered;
+  filtered.feed(":");
+  filtered.feed("toggle");
+  filtered.feed("\x1b[B");
+  VT_CHECK_EQ(filtered.state.palette_index, 1);
+  filtered.feed("\r");
+  VT_CHECK(filtered.state.replay);  // Toggle time-travel replay
+}
+
+VT_TEST(fsm_palette_with_no_match_closes_without_running_anything) {
+  Driver d;
+  d.feed(":");
+  d.feed("zzzz");
+  d.feed("\r");
+  VT_CHECK(!d.state.palette);
+  VT_CHECK(!d.state.baseline);
+  VT_CHECK(!d.state.replay);
+}
+
+VT_TEST(fsm_unknown_csi_is_consumed_not_a_permanent_wedge) {
+  Driver d;
+  d.feed("\x1b[?1006;1$y");  // late DECRPM mouse reply
+  VT_CHECK(d.feed("q").quit);
+}
+
+VT_TEST(fsm_incomplete_csi_resyncs_after_the_escape_timeout) {
+  Driver d;
+  std::string buffer = "\x1b[";
+  const InputOutcome pending =
+      process_cockpit_input(d.state, buffer, &d.snapshot, d.plan(), true);
+  VT_CHECK(!pending.quit);
+  VT_CHECK_EQ(buffer.size(), std::size_t{2});  // waiting for a final byte
+  const InputOutcome flushed = process_cockpit_escape(d.state, buffer, &d.snapshot);
+  VT_CHECK(flushed.redraw);
+  VT_CHECK(buffer.empty());
+  VT_CHECK(d.feed("q").quit);  // the parser is usable again
+}
+
+VT_TEST(fsm_partial_mouse_sequence_does_not_wedge) {
+  Driver d;
+  d.feed("\x1b[<0;10;5");  // missing final byte
+  d.feed("M");
+  VT_CHECK(d.feed("?").redraw);
+  VT_CHECK(d.state.help);
+  d.esc();
+  VT_CHECK(!d.state.help);
+}
+
+VT_TEST(fsm_replay_arrows_scrub_by_sample) {
+  Driver d;
+  d.feed("p");
+  VT_CHECK(d.state.replay);
+  d.feed("\x1b[C");
+  VT_CHECK_EQ(d.state.replay_ago, 1);
+  d.feed("\x1b[D");
+  VT_CHECK_EQ(d.state.replay_ago, 0);
 }

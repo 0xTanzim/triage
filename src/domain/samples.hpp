@@ -11,8 +11,7 @@
 
 namespace vt {
 
-// Section identifiers, shared by the CLI, the collector and every renderer.
-inline constexpr std::string_view kSectionSystem = "system";
+// Section identifiers used by the collector's failure tracking.
 inline constexpr std::string_view kSectionCpu = "cpu";
 inline constexpr std::string_view kSectionMemory = "memory";
 inline constexpr std::string_view kSectionDisks = "disks";
@@ -20,7 +19,6 @@ inline constexpr std::string_view kSectionNetwork = "network";
 inline constexpr std::string_view kSectionProcesses = "processes";
 inline constexpr std::string_view kSectionGpu = "gpu";
 inline constexpr std::string_view kSectionSensors = "sensors";
-inline constexpr std::string_view kSectionEnvironment = "environment";
 
 inline constexpr std::size_t kMaxSourceBytes = 1U << 20;  // 1 MiB
 
@@ -67,12 +65,7 @@ struct LoadAvg {
   std::uint64_t running{0}, total{0};
 };
 
-struct OsRelease {
-  std::string id;
-  std::string version_id;
-  std::string pretty_name;
-  std::string name;
-};
+
 
 struct MountEntry {
   std::uint64_t mount_id{0};
@@ -167,12 +160,6 @@ struct TcpSocket {
 // /proc/<pid>/cgroup (cgroup v2 uses a single "0::<path>" line).
 struct CgroupPath {
   std::string path;
-};
-
-struct ProcStatus {
-  std::string name;
-  std::int32_t uid{-1};
-  std::uint64_t vm_rss_bytes{0};
 };
 
 // One processor block of /proc/cpuinfo. Every topology field is optional:

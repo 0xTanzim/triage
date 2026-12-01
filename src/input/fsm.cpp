@@ -125,35 +125,41 @@ void move_process_selection(CockpitState& state, const Snapshot* shown, int delt
 }
 
 void move_port_selection(CockpitState& state, const Snapshot* shown, int delta) {
-  if (shown == nullptr || !shown->processes.available()) return;
-  std::vector<std::pair<std::string, Pid>> ports;
-  for (const auto& process : (*shown->processes)->all) {
-    if (!process.port.empty()) ports.emplace_back(process.port, process.pid);
-  }
-  std::sort(ports.begin(), ports.end(),
-            [](const auto& a, const auto& b) { return a.first < b.first; });
-  if (ports.empty()) return;
+  if (shown == nullptr) return;
+  const auto rows = build_port_rows(*shown, state);
+  if (rows.empty()) return;
   int index = -1;
-  for (int i = 0; i < static_cast<int>(ports.size()); ++i) {
-    if (ports[static_cast<std::size_t>(i)].second.v == state.selected_pid.v) {
+  for (int i = 0; i < static_cast<int>(rows.size()); ++i) {
+    if (rows[static_cast<std::size_t>(i)].pid.v == state.selected_pid.v) {
       index = i;
       break;
     }
   }
   if (index < 0) {
-    state.selected_pid = ports.front().second;
+    state.selected_pid = rows.front().pid;
     return;
   }
-  index = std::clamp(index + delta, 0, static_cast<int>(ports.size()) - 1);
-  state.selected_pid = ports[static_cast<std::size_t>(index)].second;
+  index = std::clamp(index + delta, 0, static_cast<int>(rows.size()) - 1);
+  state.selected_pid = rows[static_cast<std::size_t>(index)].pid;
+}
+
+int core_position(const CpuSample& cpu, int index) {
+  for (int i = 0; i < static_cast<int>(cpu.cores.size()); ++i) {
+    if (cpu.cores[static_cast<std::size_t>(i)].index == index) return i;
+  }
+  return -1;
 }
 
 void move_core_selection(CockpitState& state, const Snapshot* shown, int delta) {
   if (shown == nullptr || !shown->cpu.available()) return;
   const int n = static_cast<int>(shown->cpu->cores.size());
   if (n <= 0) return;
-  state.selected_core = ((state.selected_core + delta) % n + n) % n;
+  int position = core_position(*shown->cpu, state.selected_core);
+  if (position < 0) position = 0;
+  position = ((position + delta) % n + n) % n;
+  state.selected_core = shown->cpu->cores[static_cast<std::size_t>(position)].index;
 }
+
 
 void move_vertical(CockpitState& state, const Snapshot* shown, int delta, int page) {
   switch (state.focus) {
@@ -184,8 +190,32 @@ void choose_sort(CockpitState& state, SortColumn column) {
   unlock_order(state);
 }
 
+bool critical_process_name(std::string_view name) {
+  std::string lowered(name);
+  std::transform(lowered.begin(), lowered.end(), lowered.begin(),
+                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  static constexpr std::string_view kCritical[] = {
+      "systemd", "init", "gnome-shell", "xorg", "xwayland",  "plasmashell",
+      "weston",  "sway", "hyprland",   "kwin", "kwin_wayland", "kwin_x11",
+      "xfce4-session", "mate-session", "lxsession", "dbus-daemon"};
+  for (const auto candidate : kCritical) {
+    if (lowered == candidate) return true;
+  }
+  return false;
+}
+
 void open_signal_confirm(CockpitState& state, const Snapshot* shown) {
   if (shown == nullptr || !shown->processes.available()) return;
+  // The signal must target a row the user can actually see in the active
+  // panel. A filtered-out or scrolled-away selection is not a valid target.
+  const auto visible = state.focus == PanelId::Ports ? build_port_rows(*shown, state)
+                                                     : build_process_rows(*shown, state);
+  if (std::none_of(visible.begin(), visible.end(), [&state](const ProcRow& row) {
+        return row.pid.v == state.selected_pid.v;
+      })) {
+    set_toast(state, "Select a visible process row first");
+    return;
+  }
   for (const auto& process : (*shown->processes)->all) {
     if (process.pid.v != state.selected_pid.v) continue;
     if (process.pid.v <= 2) {
@@ -197,9 +227,26 @@ void open_signal_confirm(CockpitState& state, const Snapshot* shown) {
       return;
     }
     state.confirm = true;
+    state.signal_pid = process.pid;
+    state.signal_starttime = process.starttime;
+    state.signal_critical = critical_process_name(process.name);
     state.signal_target = std::format("{} (PID {})", process.name, process.pid.v);
     return;
   }
+}
+
+// The dialog stays open only while the exact process it names is still in the
+// current snapshot. A recycled PID with a different start time is not the same
+// target and must not receive the signal.
+bool signal_target_present(const CockpitState& state, const Snapshot* shown) {
+  if (shown == nullptr || !shown->processes.available()) return false;
+  for (const auto& process : (*shown->processes)->all) {
+    if (process.pid.v == state.signal_pid.v &&
+        process.starttime == state.signal_starttime) {
+      return true;
+    }
+  }
+  return false;
 }
 
 void focus_culprit(CockpitState& state, const Snapshot* shown) {
@@ -272,6 +319,9 @@ void handle_escape(CockpitState& state, InputOutcome& result) {
   } else if (state.confirm) {
     state.confirm = false;
     state.signal_target.clear();
+    state.signal_pid = Pid{};
+    state.signal_starttime = 0;
+    state.signal_critical = false;
   } else if (state.palette) {
     state.palette = false;
   } else if (state.drawer != Drawer::None) {
@@ -347,26 +397,34 @@ void handle_char(CockpitState& state, char key, const Snapshot* shown, const Coc
   }
 
   if (state.confirm) {
+    if (!signal_target_present(state, shown)) {
+      state.confirm = false;
+      state.signal_target.clear();
+      set_toast(state, "Signal target changed or exited; reopen with x");
+      result.redraw = true;
+      return;
+    }
+    std::optional<SignalKind> kind;
     if (key == 't') {
-      result.signal = SignalKind::Terminate;
+      kind = SignalKind::Terminate;
     } else if (key == 's') {
       // Freeze a running process, resume a stopped one.
       bool stopped = false;
-      if (shown != nullptr && shown->processes.available()) {
-        for (const auto& process : (*shown->processes)->all) {
-          if (process.pid.v == state.selected_pid.v) {
-            stopped = process.state_char == 'T';
-            break;
-          }
+      for (const auto& process : (*shown->processes)->all) {
+        if (process.pid.v == state.signal_pid.v) {
+          stopped = process.state_char == 'T';
+          break;
         }
       }
-      result.signal = stopped ? SignalKind::Continue : SignalKind::Stop;
-    } else if (key == 'k') {
-      result.signal = SignalKind::Kill;
+      kind = stopped ? SignalKind::Continue : SignalKind::Stop;
+    } else if (key == 'K') {  // Shift+K: SIGKILL is never on a movement key
+      kind = SignalKind::Kill;
     }
-    if (result.signal.has_value()) {
+    if (kind.has_value()) {
+      result.signal = SignalRequest{state.signal_pid, state.signal_starttime, *kind};
       state.confirm = false;
       state.signal_target.clear();
+      state.signal_critical = false;
     }
     result.redraw = true;
     return;
@@ -547,13 +605,7 @@ void handle_char(CockpitState& state, char key, const Snapshot* shown, const Coc
       return;
     case ' ': {
       state.paused = !state.paused;
-      if (state.paused) {
-        state.paused_at = state.clock;
-        set_toast(state, "Paused");
-      } else {
-        state.paused_at.clear();
-        set_toast(state, "Resumed");
-      }
+      set_toast(state, state.paused ? "Paused" : "Resumed");
       result.redraw = true;
       return;
     }
@@ -570,6 +622,28 @@ void handle_char(CockpitState& state, char key, const Snapshot* shown, const Coc
 }
 
 void handle_arrow(CockpitState& state, const Snapshot* shown, char code, InputOutcome& result) {
+  if (state.palette) {
+    const int count = static_cast<int>(filtered_palette(state.palette_query).size());
+    if (code == 'A' && count > 0) {
+      state.palette_index = std::max(0, state.palette_index - 1);
+    } else if (code == 'B' && count > 0) {
+      state.palette_index = std::min(count - 1, state.palette_index + 1);
+    }
+    result.redraw = true;
+    return;
+  }
+  if (state.help) {
+    if (code == 'A') state.overlay_scroll = std::max(0, state.overlay_scroll - 1);
+    if (code == 'B') state.overlay_scroll += 1;
+    result.redraw = true;
+    return;
+  }
+  if (state.replay && (code == 'C' || code == 'D')) {
+    const int direction = code == 'C' ? 1 : -1;
+    state.replay_ago = std::clamp(state.replay_ago + direction, 0, 59);
+    result.redraw = true;
+    return;
+  }
   switch (code) {
     case 'A': move_vertical(state, shown, -1, 1); break;
     case 'B': move_vertical(state, shown, 1, 1); break;
@@ -634,8 +708,10 @@ void handle_mouse(CockpitState& state, std::string_view sequence, const Snapshot
     }
     const int content_y = region->box.y + 2;  // border + table header
     if (row >= content_y) {
-      const int index = row - content_y + state.scroll;
       const auto rows = rows_for(state, shown);
+      const ProcViewport viewport =
+          process_viewport(rows, state.selected_pid, region->box.h - 2);
+      const int index = row - content_y + viewport.first;
       if (index >= 0 && index < static_cast<int>(rows.size())) {
         freeze_order(state, shown);
         state.selected_pid = rows[static_cast<std::size_t>(index)].pid;
@@ -686,8 +762,9 @@ InputOutcome process_cockpit_input(CockpitState& state, std::string& buffer,
           i += 3;
           continue;
         }
-        const auto end = buffer.find_first_of("ABCDHF~", i + 2);
-        if (end == std::string::npos) break;
+        std::size_t end = i + 2;
+        while (end < buffer.size() && !(buffer[end] >= 0x40 && buffer[end] <= 0x7e)) ++end;
+        if (end >= buffer.size()) break;  // incomplete sequence; timeout resyncs
         const char code = buffer[end];
         if (code == '~') {
           if (end >= i + 3 && buffer[end - 1] == '5') {
@@ -696,9 +773,10 @@ InputOutcome process_cockpit_input(CockpitState& state, std::string& buffer,
             move_vertical(state, shown, 1, kPageRows);
           }
           result.redraw = true;
-        } else {
+        } else if (code == 'A' || code == 'B' || code == 'C' || code == 'D' ||
+                   code == 'H' || code == 'F') {
           handle_arrow(state, shown, code, result);
-        }
+        }  // any other final (DECRPM reply, focus event, ...) is consumed inertly
         i = end + 1;
         continue;
       }
@@ -719,21 +797,41 @@ InputOutcome process_cockpit_escape(CockpitState& state, std::string& buffer,
                                     const Snapshot* shown) {
   (void)shown;
   InputOutcome result;
-  if (buffer.empty() || buffer.back() != esc::kEscape) return result;
-  if (buffer.size() >= 2 && buffer[buffer.size() - 2] == '[') return result;
-  buffer.pop_back();
+  if (buffer.empty() || buffer.front() != esc::kEscape) return result;
+  if (buffer.size() == 1) {
+    buffer.clear();
+    handle_escape(state, result);
+    return result;
+  }
+  // An incomplete/unknown escape sequence sat past the ambiguity timeout. Treat
+  // the leading ESC as the key and drop the fragment so it can never wedge the
+  // parser. The alternative (waiting forever) made every later key unreachable.
+  buffer.clear();
   handle_escape(state, result);
   return result;
 }
 
 void ensure_selection(CockpitState& state, const Snapshot& snapshot) {
   if (!snapshot.processes.available()) return;
+  // Common case: the selected PID is still in the snapshot and no filter is
+  // hiding rows. Avoid building and sorting the whole table on every tick.
+  if (state.filter.empty() && (state.lens == Lens::Apps || state.lens == Lens::Tree)) {
+    for (const auto& process : (*snapshot.processes)->all) {
+      if (process.pid.v == state.selected_pid.v) return;
+    }
+  }
   const auto rows = build_process_rows(snapshot, state);
   if (rows.empty()) return;
   for (const auto& row : rows) {
     if (row.pid.v == state.selected_pid.v) return;
   }
   state.selected_pid = rows.front().pid;
+}
+
+void ensure_core_selection(CockpitState& state, const Snapshot& snapshot) {
+  if (!snapshot.cpu.available() || snapshot.cpu->cores.empty()) return;
+  if (core_position(*snapshot.cpu, state.selected_core) >= 0) return;
+  state.selected_core = snapshot.cpu->cores.front().index;
 }
 
 }  // namespace vt

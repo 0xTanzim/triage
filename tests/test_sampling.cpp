@@ -60,16 +60,6 @@ VT_TEST(second_collection_produces_rates) {
   VT_CHECK(s.window > 0ms);
 }
 
-VT_TEST(top_processes_are_bounded) {
-  Baselines baselines;
-  CollectOptions options;
-  options.top_processes = 5;
-  const auto s = collect(options, baselines);
-  VT_CHECK(s.processes.available());
-  VT_CHECK((*s.processes)->top_cpu.size() <= 5);
-  VT_CHECK((*s.processes)->top_mem.size() <= 5);
-}
-
 VT_TEST(sampler_publishes_snapshots) {
   Sampler sampler(SamplerOptions{20ms, 100ms, {}},
                   [](Baselines&) { return make_snapshot(1); });
@@ -153,7 +143,6 @@ VT_TEST(a_suspend_sized_gap_invalidates_rates) {
   const auto snapshot = collect(CollectOptions{}, baselines);
   VT_CHECK(snapshot.cpu.available());
   VT_CHECK(!snapshot.cpu->total_percent.has_value());
-  VT_CHECK(!snapshot.cpu->context_switches_per_sec.has_value());
   bool any_core_rate = false;
   for (const auto& core : snapshot.cpu->cores) {
     if (core.percent.has_value()) any_core_rate = true;

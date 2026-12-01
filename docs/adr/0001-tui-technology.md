@@ -43,7 +43,7 @@ wake-ups beyond the sampler's eventfd.
   and bracketed paste are handled in `src/terminal/` and covered by the pty
   smoke test, which is the contract for every future terminal feature.
 - The renderer stays pure and testable (`Snapshot + state -> Frame`); layout
-  policy lives in `plan_layout`, never in the driver.
+  policy lives in `plan_cockpit`, never in the driver.
 - A second platform (macOS) means a second backend behind the same
   `Capabilities`/driver seam, not a rewrite of render code.
 - Idle cost stays bounded by design: no framework event loop, no per-frame

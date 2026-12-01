@@ -1,8 +1,0 @@
-Name:	my (weird) proc
-Umask:	0022
-State:	S (sleeping)
-Tgid:	1234
-Pid:	1234
-Uid:	1000	1000	1000	1000
-VmRSS:	  1234 kB
-Threads:	8

@@ -9,7 +9,7 @@
 #include "compat/features.hpp"
 #include "domain/metric.hpp"
 
-#if VITALS_HAS_EXPECTED
+#if TRIAGE_HAS_EXPECTED
 #include <expected>
 #endif
 
@@ -22,7 +22,7 @@ struct Failure {
   int sys_error{0};  // errno, when the failure came from a syscall
 };
 
-#if VITALS_HAS_EXPECTED
+#if TRIAGE_HAS_EXPECTED
 
 template <class T>
 using Result = std::expected<T, Failure>;

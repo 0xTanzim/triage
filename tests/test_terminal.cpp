@@ -78,7 +78,7 @@ VT_TEST(unchanged_frame_renders_nothing) {
   const Frame frame = sample_frame();
   Frame copy = sample_frame();
   const std::string out = render_frame(frame, &copy, detect_capabilities(env_from({}), true, 6, 3),
-                                       default_theme());
+                                       dark_theme());
   VT_CHECK_EQ(out, std::string{});
 }
 
@@ -87,7 +87,7 @@ VT_TEST(changed_cell_renders_only_that_run) {
   Frame previous = sample_frame();
   previous.put_text(0, 0, "hallo", Style{ColorRole::Accent});
   const auto caps = detect_capabilities(env_from({{"TERM", "xterm-256color"}}), true, 6, 3);
-  const std::string out = render_frame(frame, &previous, caps, default_theme());
+  const std::string out = render_frame(frame, &previous, caps, dark_theme());
   VT_CHECK(out.find("\x1b[1;2H") != std::string::npos);  // column 2, row 1
   VT_CHECK(out.find("\x1b[1;1H") == std::string::npos);  // first cell unchanged
 }
@@ -99,19 +99,19 @@ VT_TEST(bottom_right_cell_is_never_written) {
   previous.fill(Style{});
   frame.put_text(1, 1, "X", Style{});
   const auto caps = detect_capabilities(env_from({{"TERM", "xterm"}}), true, 2, 2);
-  const std::string out = render_frame(frame, &previous, caps, default_theme());
+  const std::string out = render_frame(frame, &previous, caps, dark_theme());
   VT_CHECK_EQ(out, std::string{});
 }
 
 VT_TEST(style_encoding_respects_colour_depth) {
   const Style style{ColorRole::Critical};
   const auto none = detect_capabilities(env_from({{"TERM", "dumb"}}), true, 80, 24);
-  VT_CHECK_EQ(encode_style(default_theme(), none, style), std::string{});
+  VT_CHECK_EQ(encode_style(dark_theme(), none, style), std::string{});
   const auto ansi256 = detect_capabilities(env_from({{"TERM", "xterm-256color"}}), true, 80, 24);
-  VT_CHECK(encode_style(default_theme(), ansi256, style).find("38;5;") != std::string::npos);
+  VT_CHECK(encode_style(dark_theme(), ansi256, style).find("38;5;") != std::string::npos);
   const auto truecolor =
       detect_capabilities(env_from({{"COLORTERM", "truecolor"}, {"TERM", "xterm"}}), true, 80, 24);
-  VT_CHECK(encode_style(default_theme(), truecolor, style).find("38;2;") != std::string::npos);
+  VT_CHECK(encode_style(dark_theme(), truecolor, style).find("38;2;") != std::string::npos);
 }
 
 VT_TEST(guard_sequences_are_pre_rendered) {

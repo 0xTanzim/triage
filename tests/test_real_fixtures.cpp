@@ -75,10 +75,3 @@ VT_TEST(real_pid_stat_parses) {
   VT_CHECK(r->num_threads >= 1);
   VT_CHECK(r->starttime > 0);
 }
-
-VT_TEST(real_pid_status_parses) {
-  const auto r = parse_proc_pid_status(read_fixture("real_pid_status.txt"));
-  VT_CHECK(r.has_value());
-  VT_CHECK(!r->name.empty());
-  VT_CHECK(r->uid >= 0);
-}

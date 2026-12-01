@@ -52,11 +52,6 @@ void install_handlers() {
   for (const int sig : {SIGINT, SIGTERM, SIGHUP, SIGWINCH}) sigaction(sig, &action, nullptr);
 }
 
-std::string format_interval(std::int64_t milliseconds) {
-  if (milliseconds % 1000 == 0) return std::format("{}s", milliseconds / 1000);
-  return std::format("{}ms", milliseconds);
-}
-
 std::string signal_name(SignalKind kind) {
   switch (kind) {
     case SignalKind::Stop: return "SIGSTOP";
@@ -68,20 +63,24 @@ std::string signal_name(SignalKind kind) {
 }
 
 void execute_signal(CockpitState& state, const std::shared_ptr<const Snapshot>& shown,
-                    SignalKind kind) {
-  if (!shown || !shown->processes.available()) return;
-  for (const auto& process : (*shown->processes)->all) {
-    if (process.pid.v != state.selected_pid.v) continue;
-    const auto result = send_process_signal(process.pid, process.starttime, kind);
-    if (result.has_value()) {
-      state.toast = std::format("Sent {} to {} (PID {})", signal_name(kind), process.name,
-                                process.pid.v);
-    } else {
-      state.toast = std::format("Signal failed: {}", result.error());
+                    const SignalRequest& request) {
+  std::string name = "process";
+  if (shown && shown->processes.available()) {
+    for (const auto& process : (*shown->processes)->all) {
+      if (process.pid.v == request.pid.v && process.starttime == request.starttime) {
+        name = process.name;
+        break;
+      }
     }
-    return;
   }
-  state.toast = "Signal failed: selected process is no longer in the snapshot";
+  const auto result =
+      send_process_signal(request.pid, request.starttime, request.kind);
+  if (result.has_value()) {
+    state.toast = std::format("Sent {} to {} (PID {})", signal_name(request.kind), name,
+                              request.pid.v);
+  } else {
+    state.toast = std::format("Signal failed: {}", result.error());
+  }
 }
 
 std::string stale_age(std::optional<std::chrono::steady_clock::time_point>& since) {
@@ -98,7 +97,7 @@ std::string stale_age(std::optional<std::chrono::steady_clock::time_point>& sinc
 
 int run_monitor(const MonitorOptions& options) {
   Capabilities caps = detect_terminal(STDOUT_FILENO);
-  if (!caps.is_tty) {
+  if (!caps.is_tty || ::isatty(STDIN_FILENO) == 0) {
     std::fprintf(stderr, "triage is a full-screen monitor and needs a terminal\n");
     return 2;
   }
@@ -115,10 +114,10 @@ int run_monitor(const MonitorOptions& options) {
   if (mouse) guard.enable_mouse();
   caps.mouse = mouse;
 
-#ifdef VITALS_DEBUG_FAULTS
+#ifdef TRIAGE_DEBUG_FAULTS
   // Debug-only fault injection: proves the guard restores the terminal when
   // initialisation fails after the alternate screen is active.
-  if (std::getenv("VITALS_TEST_FAIL_AFTER_INIT") != nullptr) {
+  if (std::getenv("TRIAGE_TEST_FAIL_AFTER_INIT") != nullptr) {
     throw std::runtime_error("injected startup failure");
   }
 #endif
@@ -128,7 +127,6 @@ int run_monitor(const MonitorOptions& options) {
 
   CockpitState state;
   state.theme_index = theme_index_by_name(options.theme);
-  state.interval = format_interval(options.interval_ms);
   History cpu_history{60};
 
   // The replay ring keeps shared ownership of published snapshots; the
@@ -160,12 +158,17 @@ int run_monitor(const MonitorOptions& options) {
   fds[1].events = POLLIN;
 
   while (!g_quit.load()) {
-    const int ready = ::poll(fds, 2, 1000);
+    // When an incomplete escape sits in the buffer, wake at the ambiguity
+    // timeout instead of a full second; otherwise a following key can be
+    // swallowed into a bogus CSI before the flush runs.
+    const int timeout_ms = pending.empty() ? 1000 : 25;
+    const int ready = ::poll(fds, 2, timeout_ms);
     if (ready > 0 && (fds[1].revents & POLLIN) != 0) {
       std::uint64_t drained = 0;
       const ssize_t ignored = ::read(fds[1].fd, &drained, sizeof drained);
       (void)ignored;
     }
+    if (ready > 0 && (fds[0].revents & (POLLERR | POLLNVAL)) != 0) break;
     if (ready > 0 && (fds[0].revents & (POLLIN | POLLHUP)) != 0) {
       char buffer[256];
       const ssize_t n = ::read(STDIN_FILENO, buffer, sizeof buffer);
@@ -181,6 +184,8 @@ int run_monitor(const MonitorOptions& options) {
         redraw = true;
       } else if (n == 0) {
         break;
+      } else if (errno != EINTR && errno != EAGAIN) {
+        break;  // EIO/ENXIO after a tty hangup must not spin the loop
       }
     }
 
@@ -209,6 +214,7 @@ int run_monitor(const MonitorOptions& options) {
       if (!state.paused && !state.replay) {
         shown = live;
         ensure_selection(state, *shown);
+        ensure_core_selection(state, *shown);
       }
       if (live->cpu.available() && live->cpu->total_percent.has_value()) {
         cpu_history.push(std::clamp(*live->cpu->total_percent / 100.0, 0.0, 1.0));
@@ -226,6 +232,12 @@ int run_monitor(const MonitorOptions& options) {
       shown = live;
     }
     if (shown) ensure_selection(state, *shown);
+    if (state.replay && shown && live) {
+      state.replay_age_seconds =
+          std::chrono::duration<double>(live->at - shown->at).count();
+    } else {
+      state.replay_age_seconds = 0.0;
+    }
 
     // The inspect drawer reads the selected process's command line on demand:
     // scanning every cmdline on every detail tick was both expensive and a
@@ -283,6 +295,7 @@ int run_monitor(const MonitorOptions& options) {
 
     if (redraw) {
       const Snapshot& snapshot = shown ? *shown : empty_snapshot;
+      state.cpu_history = cpu_history.values();
       plan = plan_cockpit(caps.width, caps.height, snapshot, state);
       Frame frame = build_cockpit(caps.width, caps.height, snapshot, state, glyphs, plan,
                                   state.baseline ? baseline_snapshot.get() : nullptr);

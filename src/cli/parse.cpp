@@ -16,8 +16,7 @@ bool theme_known(std::string_view name) {
   for (const auto known : kThemeNames) {
     if (known == name) return true;
   }
-  // Accepted aliases are documented in the theme lookup.
-  return name == "default" || name == "ansi" || name == "high" || name == "high-contrast";
+  return false;
 }
 
 std::string theme_list() {
@@ -65,7 +64,7 @@ Parsed parse_args(int argc, char** argv, bool stdout_is_tty) {
     if (arg == "--ascii") { options.ascii = true; continue; }
     if (arg == "--no-color") { options.no_color = true; continue; }
     if (arg == "--no-mouse") { options.mouse = false; continue; }
-    if (arg == "--rate" || arg == "--interval") {
+    if (arg == "--rate") {
       if (i + 1 >= argc) {
         return Parsed{ParseError{std::format("{} requires a value (e.g. 500ms, 2s)", arg)}};
       }

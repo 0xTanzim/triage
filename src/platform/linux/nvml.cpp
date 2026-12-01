@@ -30,114 +30,121 @@ struct NvmlMemory {
 constexpr NvmlReturn kNvmlSuccess = 0;
 constexpr unsigned int kNvmlTemperatureGpu = 0;
 
-struct Library {
-  void* handle{nullptr};
-
-  ~Library() {
-    if (handle != nullptr) ::dlclose(handle);
-  }
-};
-
 template <class T>
 T symbol(void* library, const char* name) {
   return reinterpret_cast<T>(::dlsym(library, name));
 }
 
+// One library load for the whole process. The vendor library maps roughly
+// 20 MiB and, when unloaded and reloaded, leaks an eventfd per cycle (observed
+// on driver 580.196.07). Live NVML telemetry therefore requires an explicit
+// opt-in: default-off keeps the product's memory footprint and descriptor
+// table bounded, and the DRM/procfs sources still identify the adapter.
+struct Session {
+  void* handle{nullptr};
+  void (*shutdown)(){nullptr};
+  int (*device_count)(unsigned int*){nullptr};
+  int (*handle_by_index)(unsigned int, NvmlDevice*){nullptr};
+  int (*device_name)(NvmlDevice, char*, unsigned int){nullptr};
+  int (*utilization)(NvmlDevice, NvmlUtilization*){nullptr};
+  int (*memory_info)(NvmlDevice, NvmlMemory*){nullptr};
+  int (*temperature)(NvmlDevice, unsigned int, unsigned int*){nullptr};
+  int (*power_usage)(NvmlDevice, unsigned int*){nullptr};
+  bool ready{false};
+};
+
+Session& session() {
+  static Session loaded = [] {
+    Session s;
+    if (std::getenv("TRIAGE_ENABLE_NVML") == nullptr) return s;
+    for (const char* name : {"libnvidia-ml.so.1", "libnvidia-ml.so"}) {
+      s.handle = ::dlopen(name, RTLD_NOW | RTLD_LOCAL);
+      if (s.handle != nullptr) break;
+    }
+    if (s.handle == nullptr) return s;
+    using InitFn = NvmlReturn (*)();
+    const auto init = symbol<InitFn>(s.handle, "nvmlInit_v2");
+    s.shutdown = symbol<void (*)()>(s.handle, "nvmlShutdown");
+    s.device_count = symbol<int (*)(unsigned int*)>(s.handle, "nvmlDeviceGetCount_v2");
+    s.handle_by_index =
+        symbol<int (*)(unsigned int, NvmlDevice*)>(s.handle, "nvmlDeviceGetHandleByIndex_v2");
+    s.device_name = symbol<int (*)(NvmlDevice, char*, unsigned int)>(s.handle,
+                                                                     "nvmlDeviceGetName");
+    s.utilization = symbol<int (*)(NvmlDevice, NvmlUtilization*)>(
+        s.handle, "nvmlDeviceGetUtilizationRates");
+    s.memory_info =
+        symbol<int (*)(NvmlDevice, NvmlMemory*)>(s.handle, "nvmlDeviceGetMemoryInfo");
+    s.temperature = symbol<int (*)(NvmlDevice, unsigned int, unsigned int*)>(
+        s.handle, "nvmlDeviceGetTemperature");
+    s.power_usage =
+        symbol<int (*)(NvmlDevice, unsigned int*)>(s.handle, "nvmlDeviceGetPowerUsage");
+    if (init == nullptr || s.device_count == nullptr || s.handle_by_index == nullptr) {
+      return Session{};
+    }
+    if (init() != kNvmlSuccess) return Session{};
+    s.ready = true;
+    // Deliberately no shutdown/dlclose: unloading this library is what leaks
+    // the vendor eventfd. The process exit reclaims both mappings and fds.
+    return s;
+  }();
+  return loaded;
+}
+
 }  // namespace
 
 Metric<std::vector<GpuInfo>> nvml_gpus() {
-  constexpr SourceId kSource{"libnvidia-ml.so"};
-  if (std::getenv("TRIAGE_DISABLE_NVML") != nullptr) {
-    return Metric<std::vector<GpuInfo>>::absent(Availability::NotExposed, kSource);
-  }
-
-  // The vendor library maps roughly 20 MiB of code and data. Keeping it loaded
-  // for the whole session would dominate the product's memory budget, so each
-  // poll opens it, takes one immutable reading, and unloads it again. The last
-  // good reading stays in the snapshot cache between polls.
-  Library library;
-  for (const char* name : {"libnvidia-ml.so.1", "libnvidia-ml.so"}) {
-    library.handle = ::dlopen(name, RTLD_NOW | RTLD_LOCAL);
-    if (library.handle != nullptr) break;
-  }
-  if (library.handle == nullptr) {
-    return Metric<std::vector<GpuInfo>>::absent(Availability::NotExposed, kSource);
-  }
-
-  using InitFn = NvmlReturn (*)();
-  using ShutdownFn = NvmlReturn (*)();
-  using CountFn = NvmlReturn (*)(unsigned int*);
-  using HandleFn = NvmlReturn (*)(unsigned int, NvmlDevice*);
-  using NameFn = NvmlReturn (*)(NvmlDevice, char*, unsigned int);
-  using UtilizationFn = NvmlReturn (*)(NvmlDevice, NvmlUtilization*);
-  using MemoryFn = NvmlReturn (*)(NvmlDevice, NvmlMemory*);
-  using TemperatureFn = NvmlReturn (*)(NvmlDevice, unsigned int, unsigned int*);
-  using PowerFn = NvmlReturn (*)(NvmlDevice, unsigned int*);
-
-  const auto init = symbol<InitFn>(library.handle, "nvmlInit_v2");
-  const auto shutdown = symbol<ShutdownFn>(library.handle, "nvmlShutdown");
-  const auto device_count = symbol<CountFn>(library.handle, "nvmlDeviceGetCount_v2");
-  const auto handle_by_index = symbol<HandleFn>(library.handle, "nvmlDeviceGetHandleByIndex_v2");
-  const auto device_name = symbol<NameFn>(library.handle, "nvmlDeviceGetName");
-  const auto utilization = symbol<UtilizationFn>(library.handle, "nvmlDeviceGetUtilizationRates");
-  const auto memory_info = symbol<MemoryFn>(library.handle, "nvmlDeviceGetMemoryInfo");
-  const auto temperature = symbol<TemperatureFn>(library.handle, "nvmlDeviceGetTemperature");
-  const auto power_usage = symbol<PowerFn>(library.handle, "nvmlDeviceGetPowerUsage");
-  if (init == nullptr || device_count == nullptr || handle_by_index == nullptr) {
-    return Metric<std::vector<GpuInfo>>::absent(Availability::NotExposed, kSource);
-  }
-  if (init() != kNvmlSuccess) {
-    return Metric<std::vector<GpuInfo>>::absent(Availability::NotExposed, kSource);
-  }
+  static constexpr SourceId kSource{
+      "libnvidia-ml.so (set TRIAGE_ENABLE_NVML=1 for live NVIDIA telemetry)"};
+  Session& s = session();
+  if (!s.ready) return Metric<std::vector<GpuInfo>>::absent(Availability::NotExposed, kSource);
 
   unsigned int count = 0;
   std::vector<GpuInfo> out;
-  if (device_count(&count) == kNvmlSuccess) {
+  if (s.device_count(&count) == kNvmlSuccess) {
     out.reserve(count);
     for (unsigned int index = 0; index < count; ++index) {
       NvmlDevice device = nullptr;
-      if (handle_by_index(index, &device) != kNvmlSuccess || device == nullptr) continue;
+      if (s.handle_by_index(index, &device) != kNvmlSuccess || device == nullptr) continue;
       GpuInfo info;
       info.vendor = "NVIDIA";
       info.driver = "nvml";
-      if (device_name != nullptr) {
+      if (s.device_name != nullptr) {
         std::array<char, 96> name{};
-        if (device_name(device, name.data(), static_cast<unsigned int>(name.size())) ==
+        if (s.device_name(device, name.data(), static_cast<unsigned int>(name.size())) ==
                 kNvmlSuccess &&
             name[0] != '\0') {
           info.model = name.data();
           info.model_known = true;
         }
       }
-      if (utilization != nullptr) {
+      if (s.utilization != nullptr) {
         NvmlUtilization sample{};
-        if (utilization(device, &sample) == kNvmlSuccess) {
+        if (s.utilization(device, &sample) == kNvmlSuccess) {
           info.util_percent = static_cast<double>(sample.gpu);
         }
       }
-      if (memory_info != nullptr) {
+      if (s.memory_info != nullptr) {
         NvmlMemory memory{};
-        if (memory_info(device, &memory) == kNvmlSuccess) {
+        if (s.memory_info(device, &memory) == kNvmlSuccess) {
           info.vram_used_mb = static_cast<double>(memory.used) / (1024.0 * 1024.0);
           info.vram_total_mb = static_cast<double>(memory.total) / (1024.0 * 1024.0);
         }
       }
-      if (temperature != nullptr) {
+      if (s.temperature != nullptr) {
         unsigned int celsius = 0;
-        if (temperature(device, kNvmlTemperatureGpu, &celsius) == kNvmlSuccess) {
+        if (s.temperature(device, kNvmlTemperatureGpu, &celsius) == kNvmlSuccess) {
           info.temp_celsius = static_cast<double>(celsius);
         }
       }
-      if (power_usage != nullptr) {
+      if (s.power_usage != nullptr) {
         unsigned int milliwatts = 0;
-        if (power_usage(device, &milliwatts) == kNvmlSuccess) {
+        if (s.power_usage(device, &milliwatts) == kNvmlSuccess) {
           info.power_watts = static_cast<double>(milliwatts) / 1000.0;
         }
       }
       out.push_back(std::move(info));
     }
   }
-  if (shutdown != nullptr) shutdown();
 
   if (out.empty()) {
     return Metric<std::vector<GpuInfo>>::absent(Availability::NotExposed, kSource);

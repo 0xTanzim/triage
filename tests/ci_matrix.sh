@@ -11,8 +11,7 @@
 # Environment honoured:
 #   TRIAGE_SANITIZER_LIB_DIR  sanitizer runtime dir when not installed (see
 #                             docs/verification.md); without it the sanitizer
-#                             stage probes and skips loudly. VITALS_SANITIZER_LIB_DIR
-#                             is still accepted for local v1 setups.
+#                             stage probes and skips loudly.
 set -u
 
 cd "$(dirname "$0")/.." || exit 1
@@ -62,8 +61,6 @@ stage_smoke() {
 sanitizer_dir() {
   if [ -n "${TRIAGE_SANITIZER_LIB_DIR:-}" ]; then
     printf '%s' "$TRIAGE_SANITIZER_LIB_DIR"
-  elif [ -n "${VITALS_SANITIZER_LIB_DIR:-}" ]; then
-    printf '%s' "$VITALS_SANITIZER_LIB_DIR"
   fi
 }
 

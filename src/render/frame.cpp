@@ -59,9 +59,14 @@ void Frame::put_text(int x, int y, std::string_view text, Style style) {
   }
   if (plain) {
     int cursor = x;
-    for (const char c : text) {
+    for (const char raw : text) {
       if (cursor >= width_) break;
       if (cursor >= 0) {
+        const unsigned char byte = static_cast<unsigned char>(raw);
+        // Untrusted data (process comm, mount names, command lines) must never
+        // reach the terminal as a control byte. Defense in depth: even a caller
+        // that forgot to sanitize cannot move the cursor or change colours.
+        const char c = byte < 0x20 || byte == 0x7f ? '?' : raw;
         Cell& cell = at(cursor, y);
         cell.text.assign(1, c);
         cell.style = style;
@@ -95,7 +100,9 @@ void Frame::put_text(int x, int y, std::string_view text, Style style) {
     if (cursor + cell_width > width_) break;
 
     Cell& cell = at(cursor, y);
-    cell.text = unit.valid ? std::string(text.substr(i, bytes)) : "?";
+    const bool control = unit.valid && (unit.cp < 0x20 || (unit.cp >= 0x7f && unit.cp < 0xa0));
+    cell.text = unit.valid ? (control ? std::string{"?"} : std::string(text.substr(i, bytes)))
+                            : "?";
     cell.style = style;
     cell.width = static_cast<std::uint8_t>(cell_width);
     cell.continuation = false;
@@ -112,49 +119,7 @@ void Frame::put_text(int x, int y, std::string_view text, Style style) {
   }
 }
 
-void Frame::hline(int x, int y, int length, Style style, bool ascii, char ascii_char) {
-  const std::string_view glyph = ascii ? std::string_view{} : "\u2500";
-  for (int i = 0; i < length; ++i) {
-    if (x + i < 0 || x + i >= width_ || y < 0 || y >= height_) continue;
-    Cell& cell = at(x + i, y);
-    cell.text = ascii ? std::string(1, ascii_char) : std::string(glyph);
-    cell.style = style;
-    cell.width = 1;
-    cell.continuation = false;
-  }
-}
 
-void Frame::box(int x, int y, int w, int h, Style style, bool ascii) {
-  if (w < 2 || h < 2) return;
-  const std::string tl = ascii ? "+" : "\u250c";
-  const std::string tr = ascii ? "+" : "\u2510";
-  const std::string bl = ascii ? "+" : "\u2514";
-  const std::string br = ascii ? "+" : "\u2518";
-  const std::string hz = ascii ? "-" : "\u2500";
-  const std::string vt = ascii ? "|" : "\u2502";
-
-  for (int i = 1; i < w - 1; ++i) {
-    if (x + i >= 0 && x + i < width_) {
-      if (y >= 0 && y < height_) { at(x + i, y).text = hz; at(x + i, y).style = style; }
-      if (y + h - 1 >= 0 && y + h - 1 < height_) {
-        at(x + i, y + h - 1).text = hz;
-        at(x + i, y + h - 1).style = style;
-      }
-    }
-  }
-  for (int j = 1; j < h - 1; ++j) {
-    if (y + j < 0 || y + j >= height_) continue;
-    if (x >= 0 && x < width_) { at(x, y + j).text = vt; at(x, y + j).style = style; }
-    if (x + w - 1 >= 0 && x + w - 1 < width_) {
-      at(x + w - 1, y + j).text = vt;
-      at(x + w - 1, y + j).style = style;
-    }
-  }
-  put_text(x, y, tl, style);
-  put_text(x + w - 1, y, tr, style);
-  put_text(x, y + h - 1, bl, style);
-  put_text(x + w - 1, y + h - 1, br, style);
-}
 
 void Frame::bar(int x, int y, int length, double fraction, Style filled, Style empty,
                 bool ascii) {

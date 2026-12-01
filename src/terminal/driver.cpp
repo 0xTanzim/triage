@@ -53,8 +53,6 @@ std::string encode_style(const Theme& theme, const Capabilities& caps, Style sty
   return out;
 }
 
-std::string cursor_home() { return std::string{"\x1b[H"}; }
-
 std::string synchronized_output(std::string_view frame_bytes) {
   std::string out;
   out.reserve(frame_bytes.size() + 16);
@@ -64,16 +62,7 @@ std::string synchronized_output(std::string_view frame_bytes) {
   return out;
 }
 
-std::string color_sequence(const Theme& theme, const Capabilities& caps, ColorRole role) {
-  std::string out;
-  append_color(out, theme, caps, role, true);
-  return out;
-}
 
-std::string reset_sequence(const Capabilities& caps) {
-  if (caps.color == ColorDepth::None) return {};
-  return std::string{"\x1b[0m"};
-}
 
 std::string render_frame(const Frame& frame, const Frame* previous, const Capabilities& caps,
                          const Theme& theme) {

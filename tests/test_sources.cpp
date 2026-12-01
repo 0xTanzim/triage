@@ -42,12 +42,6 @@ VT_TEST(host_load_and_uptime_are_available) {
   VT_CHECK(*uptime_seconds() > 0.0);
 }
 
-VT_TEST(host_os_release_is_available) {
-  const auto m = os_release();
-  VT_CHECK(m.available());
-  VT_CHECK(!m->pretty_name.empty());
-}
-
 VT_TEST(host_mounts_and_disks_are_available) {
   const auto mounts_metric = mounts();
   VT_CHECK(mounts_metric.available());
@@ -85,7 +79,7 @@ VT_TEST(sensors_read_from_fixture_tree) {
 }
 
 VT_TEST(sensors_absent_when_tree_missing) {
-  const auto m = sensors_at("/nonexistent-vitals-root");
+  const auto m = sensors_at("/nonexistent-triage-root");
   VT_CHECK(!m.available());
   VT_CHECK_EQ(m.why(), Availability::NotExposed);
 }
@@ -130,7 +124,7 @@ VT_TEST(numa_single_node_and_absent_are_distinct) {
     (void)cpu;
     VT_CHECK_EQ(node, 0);
   }
-  const auto absent = numa_nodes_at("/nonexistent-vitals-sys");
+  const auto absent = numa_nodes_at("/nonexistent-triage-sys");
   VT_CHECK(!absent.available());
   VT_CHECK_EQ(absent.why(), Availability::NotExposed);
 }
@@ -146,7 +140,7 @@ VT_TEST(cpuset_reads_v2_effective_and_v1_paths) {
   const std::set<int> expected_v1{0, 1, 2};
   VT_CHECK(*v1 == expected_v1);
 
-  const auto absent = cpu_cpuset_at("/nonexistent-vitals-cgroup");
+  const auto absent = cpu_cpuset_at("/nonexistent-triage-cgroup");
   VT_CHECK(!absent.available());
   VT_CHECK_EQ(absent.why(), Availability::NotExposed);
 }
@@ -179,8 +173,14 @@ VT_TEST(cpu_frequencies_and_probe_read_the_fixture_tree) {
   VT_CHECK_NEAR(m->at(0), 2400.0, 1e-9);
   VT_CHECK_NEAR(m->at(1), 2600.0, 1e-9);  // cpu2 has no cpufreq and is skipped
 
-  const auto absent = cpu_frequencies_at("/nonexistent-vitals-sys");
+  const auto absent = cpu_frequencies_at("/nonexistent-triage-sys");
   VT_CHECK(!absent.available());
   VT_CHECK_EQ(absent.why(), Availability::NotExposed);
-  VT_CHECK(!probe_cpu_frequency_at("/nonexistent-vitals-sys").present);
+  VT_CHECK(!probe_cpu_frequency_at("/nonexistent-triage-sys").present);
+}
+
+VT_TEST(environment_without_readable_evidence_is_absent_not_bare_metal) {
+  const auto m = environment_at("/nonexistent-triage-proc", "/nonexistent-triage-sys");
+  VT_CHECK(!m.available());
+  VT_CHECK(m.why() == Availability::TransientFailure);
 }

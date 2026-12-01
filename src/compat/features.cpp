@@ -9,8 +9,8 @@ std::vector<Feature> feature_report() {
       // detected in compat/ but unused (std::print, ranges::to, std::stacktrace,
       // std::jthread, std::mdspan) are deliberately absent: they would be a
       // claim, not a fact.
-      {"std::expected", VITALS_HAS_EXPECTED != 0},
-      {"std::generator", VITALS_HAS_GENERATOR != 0},
+      {"std::expected", TRIAGE_HAS_EXPECTED != 0},
+      {"std::generator", TRIAGE_HAS_GENERATOR != 0},
       {"std::format", 1},
       {"std::span", 1},
   };

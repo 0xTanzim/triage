@@ -12,10 +12,8 @@ namespace vt {
 
 std::string encode_style(const Theme& theme, const Capabilities& caps, Style style);
 std::string color_sequence(const Theme& theme, const Capabilities& caps, ColorRole role);
-std::string reset_sequence(const Capabilities& caps);
 std::string render_frame(const Frame& frame, const Frame* previous, const Capabilities& caps,
                          const Theme& theme);
-std::string cursor_home();
 
 // Wrap one flush in DEC Mode 2026 synchronized output. Terminals that do not
 // implement the mode ignore the sequence; those that do present the frame

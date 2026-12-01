@@ -190,18 +190,6 @@ const Theme& tty16_theme() {
   return theme;
 }
 
-const Theme& default_theme() { return dark_theme(); }
-const Theme& high_contrast_theme() { return tty16_theme(); }
-
-const Theme* theme_by_name(std::string_view name) {
-  if (name.empty() || name == "dark" || name == "default") return &dark_theme();
-  if (name == "light") return &light_theme();
-  if (name == "tty-16" || name == "ansi" || name == "high" || name == "high-contrast") {
-    return &tty16_theme();
-  }
-  return nullptr;
-}
-
 const Theme& theme_at_index(int index) {
   switch (index) {
     case 1: return light_theme();
@@ -212,7 +200,7 @@ const Theme& theme_at_index(int index) {
 
 int theme_index_by_name(std::string_view name) {
   if (name == "light") return 1;
-  if (name == "tty-16" || name == "ansi" || name == "high" || name == "high-contrast") return 2;
+  if (name == "tty-16") return 2;
   return 0;
 }
 

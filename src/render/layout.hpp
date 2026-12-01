@@ -1,8 +1,5 @@
 #pragma once
-// Functional composite layout: an area is split into nested rows and columns.
-#include <span>
-#include <vector>
-
+// Shared rectangle type for pure layout and hit-testing.
 namespace vt {
 
 struct Box {
@@ -13,17 +10,5 @@ struct Box {
 
   friend bool operator==(const Box&, const Box&) = default;
 };
-
-// fixed >= 0 reserves an exact size; fixed < 0 distributes remaining space by
-// weight.
-struct SplitSpec {
-  int fixed{-1};
-  int weight{1};
-};
-
-std::vector<Box> split_rows(const Box& area, std::span<const SplitSpec> specs);
-std::vector<Box> split_cols(const Box& area, std::span<const SplitSpec> specs);
-
-Box inset(const Box& area, int margin);
 
 }  // namespace vt

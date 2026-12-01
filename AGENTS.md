@@ -77,8 +77,7 @@ including the user's session. Terminate the `triage` process by pid instead.
   when `cxx_std_26` is unavailable. Do not lower the standard to make a
   toolchain build.
 - **No third-party dependencies**, including test-only ones. The standard
-  library and POSIX only. NVML is an optional runtime `dlopen`, never a build
-  dependency.
+  library and POSIX only. NVML is an opt-in runtime `dlopen` (`TRIAGE_ENABLE_NVML=1`), never a build dependency.
 - **Read-only by construction.** The only mutating surface is the confirmed,
   verified signal in `src/app/signal.cpp`. No priority changes, mounts, sockets,
   or signals to other processes anywhere else. `tests/test_guardrails.cpp`
@@ -92,6 +91,6 @@ including the user's session. Terminate the `triage` process by pid instead.
 - **The renderer stays pure.** `src/render/cockpit.cpp` takes a snapshot and UI
   state and returns text/pixels; no clock, no I/O, no terminal calls. Keyboard
   behaviour lives in `src/input/fsm.cpp`, not in the renderer.
-- Sanitizers are wired through `TRIAGE_SANITIZER_LIB_DIR` (legacy
-  `VITALS_SANITIZER_LIB_DIR` is still read; see `docs/verification.md`). Run
-  ASan, UBSan and TSan before claiming a threading or memory change is safe.
+- Sanitizers are wired through `TRIAGE_SANITIZER_LIB_DIR` (see
+  `docs/verification.md`). Run ASan, UBSan and TSan before claiming a threading
+  or memory change is safe.

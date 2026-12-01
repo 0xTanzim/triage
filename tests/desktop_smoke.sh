@@ -14,7 +14,7 @@ set -euo pipefail
 BIN="${1:-build/release/triage}"
 BIN="$(cd "$(dirname "$BIN")" && pwd)/$(basename "$BIN")"
 TITLE="triage-desktop-smoke"
-TERMINAL="${VITALS_TERMINAL:-ptyxis}"
+TERMINAL="${TRIAGE_TERMINAL:-ptyxis}"
 
 skip() { echo "SKIP: $*"; exit 0; }
 fail() { echo "FAIL: $*"; exit 1; }

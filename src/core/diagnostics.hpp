@@ -9,7 +9,7 @@
 
 namespace vt {
 
-enum class HealthLevel : std::uint8_t { Nominal, Warning, Critical };
+enum class HealthLevel : std::uint8_t { Nominal, Warning, Critical, Unknown };
 
 struct Diagnosis {
   HealthLevel level{HealthLevel::Nominal};

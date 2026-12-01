@@ -51,7 +51,6 @@ struct CockpitState {
   Pid selected_pid{};
   SortColumn sort{SortColumn::Cpu};
   bool sort_descending{true};
-  int scroll{0};
   std::string filter;
   bool filter_prompt{false};
   bool go_pending{false};
@@ -64,6 +63,7 @@ struct CockpitState {
   bool paused{false};
   bool replay{false};
   int replay_ago{0};
+  double replay_age_seconds{0.0};  // actual age of the replayed snapshot
   bool baseline{false};
   bool order_locked{false};
   // When navigation starts, the current row order is frozen so rows cannot
@@ -72,12 +72,16 @@ struct CockpitState {
   bool show_kernel{false};
   bool show_hidden{false};
   int theme_index{0};
-  std::string interval{"1s"};
-  std::string paused_at;
   std::string stale;   // sampler age, when the worker is late
   std::string clock;   // local wall clock, supplied by the monitor
   std::string toast;
   std::string signal_target;  // "app (pid)" for the confirmation dialog
+  // The exact identity the confirmation dialog was opened for. The signal is
+  // sent to this captured pair, never to whatever is selected when the user
+  // presses the key.
+  Pid signal_pid{};
+  std::uint64_t signal_starttime{0};
+  bool signal_critical{false};
   Pid inspect_pid{};          // process whose command line is in inspect_command
   std::string inspect_command;
   int overlay_scroll{0};
@@ -103,6 +107,7 @@ struct CockpitPlan {
   bool has_bottom_bar{false};
   bool show_gpu{false};
   bool show_thermals{false};
+  Diagnosis diagnosis;  // computed once per plan/frame
   std::vector<PanelRegion> regions;
 };
 
@@ -113,7 +118,7 @@ struct ProcRow {
   std::string name;
   std::string user;
   char state{'?'};
-  double cpu{0.0};
+  std::optional<double> cpu;  // absent until the rate window exists
   Bytes mem{};
   std::optional<double> io_bps;
   std::optional<int> fds;
@@ -139,7 +144,21 @@ struct ProcRow {
 // layer so navigation and drawing always agree on what a "row" is.
 [[nodiscard]] std::vector<ProcRow> build_process_rows(const Snapshot& snapshot,
                                                       const CockpitState& state);
-[[nodiscard]] const ProcRow* selected_row(const std::vector<ProcRow>& rows, Pid selected);
+// Listening sockets owned by visible processes. Renderer and input share this
+// exact list, including the universal filter, so navigation cannot leave the
+// panel.
+[[nodiscard]] std::vector<ProcRow> build_port_rows(const Snapshot& snapshot,
+                                                   const CockpitState& state);
+// The viewport the renderer actually drew. Input uses the same result for
+// mouse hit-testing, so a click can never resolve a different row than the one
+// under the pointer.
+struct ProcViewport {
+  int first{0};
+  int rows{0};
+  int selected{-1};
+};
+[[nodiscard]] ProcViewport process_viewport(const std::vector<ProcRow>& rows, Pid selected,
+                                            int area_height);
 // Which column a click at `offset` cells into the table header hits.
 [[nodiscard]] std::optional<SortColumn> process_sort_column_at(int area_width, int offset,
                                                                     bool with_delta = false);
@@ -148,7 +167,6 @@ struct ProcRow {
 // Network, Processes, Thermals, limited to the panels the workspace shows.
 [[nodiscard]] std::vector<PanelId> focus_order(const CockpitPlan& plan);
 [[nodiscard]] bool panel_focusable(PanelId panel);
-[[nodiscard]] std::string_view panel_title(PanelId panel);
 
 // Mouse hit-testing.
 [[nodiscard]] const PanelRegion* region_at(const CockpitPlan& plan, int row, int column);

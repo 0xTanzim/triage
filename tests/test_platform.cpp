@@ -3,14 +3,11 @@
 #include <unistd.h>
 
 #include <cerrno>
-#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
-#include <thread>
 
 #include "harness.hpp"
-#include "platform/decorators.hpp"
 #include "platform/fd.hpp"
 #include "platform/procfs.hpp"
 
@@ -52,7 +49,7 @@ VT_TEST(permission_denied_maps_precisely) {
     std::printf("  skip: running as root\n");
     return;
   }
-  char path[] = "/tmp/vitals-test-XXXXXX";
+  char path[] = "/tmp/triage-test-XXXXXX";
   const int fd = ::mkstemp(path);
   VT_CHECK(fd >= 0);
   ::close(fd);
@@ -78,44 +75,4 @@ VT_TEST(pid_enumeration_includes_self) {
     if (p.v == self) found = true;
   }
   VT_CHECK(found);
-}
-
-VT_TEST(with_availability_refines_errno) {
-  auto missing = fail(Availability::TransientFailure, SourceId{}, "x", ENOENT);
-  const auto refined = decorate::with_availability(Result<int>(missing), SourceId{"/proc/x"},
-                                                   Availability::NotExposed);
-  VT_CHECK(!refined.has_value());
-  VT_CHECK_EQ(refined.error().why, Availability::NotExposed);
-  VT_CHECK_EQ(refined.error().source.path, std::string_view{"/proc/x"});
-
-  auto denied = decorate::with_availability(
-      Result<int>(fail(Availability::TransientFailure, SourceId{}, "x", EACCES)),
-      SourceId{"y"}, Availability::NotExposed);
-  VT_CHECK_EQ(denied.error().why, Availability::PermissionDenied);
-}
-
-VT_TEST(with_timing_records_without_changing_value) {
-  std::chrono::nanoseconds elapsed{0};
-  const auto r = decorate::with_timing(
-      []() -> Result<int> { return 7; }, elapsed);
-  VT_CHECK(r.has_value());
-  VT_CHECK_EQ(*r, 7);
-  VT_CHECK(elapsed.count() >= 0);
-}
-
-VT_TEST(with_deadline_detects_overrun) {
-  const auto slow = decorate::with_deadline(
-      []() -> Result<int> {
-        std::this_thread::sleep_for(std::chrono::milliseconds{20});
-        return 1;
-      },
-      std::chrono::milliseconds{1}, SourceId{"slow"});
-  VT_CHECK(!slow.has_value());
-  VT_CHECK_EQ(slow.error().why, Availability::TransientFailure);
-
-  const auto fast = decorate::with_deadline([]() -> Result<int> { return 2; },
-                                            std::chrono::milliseconds{1000},
-                                            SourceId{"fast"});
-  VT_CHECK(fast.has_value());
-  VT_CHECK_EQ(*fast, 2);
 }

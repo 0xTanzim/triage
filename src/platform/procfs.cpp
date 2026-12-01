@@ -40,32 +40,42 @@ Result<std::string> read_proc_entry(int dirfd, std::string_view name, SourceId i
   return read_all(guard.get(), kMaxSourceBytes, id);
 }
 
-#if VITALS_HAS_GENERATOR
+#if TRIAGE_HAS_GENERATOR
 std::generator<Pid> enumerate_pids() {
   UniqueFd dir(::open("/proc", O_RDONLY | O_DIRECTORY | O_CLOEXEC));
   if (!dir.valid()) co_return;
-  DIR* d = ::fdopendir(dir.release());
-  if (d == nullptr) co_return;
-  while (const dirent* ent = ::readdir(d)) {
+  // fdopendir does not close the descriptor on failure; keep the owner until
+  // it succeeds, then hand ownership to the DIR guard.
+  DIR* raw = ::fdopendir(dir.get());
+  if (raw == nullptr) co_return;
+  dir.release();
+  struct DirGuard {
+    DIR* d{nullptr};
+    ~DirGuard() { if (d != nullptr) ::closedir(d); }
+  } guard{raw};
+  while (const dirent* ent = ::readdir(guard.d)) {
     if (!numeric_name(ent->d_name)) continue;
     const long v = std::strtol(ent->d_name, nullptr, 10);
     if (v > 0) co_yield Pid{static_cast<std::int32_t>(v)};
   }
-  ::closedir(d);
 }
 #else
 std::vector<Pid> enumerate_pids() {
   std::vector<Pid> out;
   UniqueFd dir(::open("/proc", O_RDONLY | O_DIRECTORY | O_CLOEXEC));
   if (!dir.valid()) return out;
-  DIR* d = ::fdopendir(dir.release());
-  if (d == nullptr) return out;
-  while (const dirent* ent = ::readdir(d)) {
+  DIR* raw = ::fdopendir(dir.get());
+  if (raw == nullptr) return out;
+  dir.release();
+  struct DirGuard {
+    DIR* d{nullptr};
+    ~DirGuard() { if (d != nullptr) ::closedir(d); }
+  } guard{raw};
+  while (const dirent* ent = ::readdir(guard.d)) {
     if (!numeric_name(ent->d_name)) continue;
     const long v = std::strtol(ent->d_name, nullptr, 10);
     if (v > 0) out.push_back(Pid{static_cast<std::int32_t>(v)});
   }
-  ::closedir(d);
   return out;
 }
 #endif

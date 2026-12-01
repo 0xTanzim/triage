@@ -207,7 +207,8 @@ VT_TEST(cockpit_rows_group_apps_and_hide_kernel_threads) {
   VT_CHECK_EQ(rows[0].name, std::string{"alpha"});
   VT_CHECK_EQ(rows[1].name, std::string{"chrome"});
   VT_CHECK_EQ(rows[1].count, 2);
-  VT_CHECK_NEAR(rows[1].cpu, 6.0, 1e-9);
+  VT_CHECK(rows[1].cpu.has_value());
+  VT_CHECK_NEAR(*rows[1].cpu, 6.0, 1e-9);
   VT_CHECK_EQ(rows[1].mem.v, 800ULL * 1024 * 1024);
   // The kernel thread ("idle") is hidden until show_kernel.
   VT_CHECK(std::none_of(rows.begin(), rows.end(),
@@ -364,13 +365,101 @@ VT_TEST(cockpit_selected_row_and_ensure_selection_stay_valid) {
   const Snapshot s = fake_snapshot();
   CockpitState state = fake_state();
   const auto rows = build_process_rows(s, state);
-  const ProcRow* selected = selected_row(rows, Pid{101});
-  VT_CHECK(selected != nullptr);
+  const auto selected = std::find_if(rows.begin(), rows.end(),
+                                     [](const ProcRow& row) { return row.pid.v == 101; });
+  VT_CHECK(selected != rows.end());
   VT_CHECK_EQ(selected->name, std::string{"alpha"});
-  VT_CHECK(selected_row(rows, Pid{999}) == nullptr);
   state.selected_pid = Pid{999};
   ensure_selection(state, s);
   VT_CHECK(state.selected_pid.v == 101);
   ensure_selection(state, s);
   VT_CHECK(state.selected_pid.v == 101);  // a valid selection is not stolen
+}
+
+VT_TEST(cockpit_port_rows_share_the_filter_and_hide_kernel_threads) {
+  Snapshot s = fake_snapshot();
+  std::vector<ProcessSample> all = (*s.processes)->all;
+  all[0].port = ":8080";
+  all[1].port = ":3000";
+  ProcessSample kthread = process(104, "idle", 0.0, 10);
+  kthread.kernel_thread = true;
+  kthread.port = ":9999";
+  all.push_back(kthread);
+  auto summary = std::make_shared<ProcessSummary>();
+  summary->total = all.size();
+  summary->all = std::move(all);
+  s.processes = Metric<std::shared_ptr<const ProcessSummary>>::ok(summary, kFakeSource);
+  CockpitState state = fake_state();
+  auto rows = build_port_rows(s, state);
+  VT_CHECK_EQ(rows.size(), std::size_t{2});  // kernel thread hidden
+  VT_CHECK_EQ(rows[0].port, std::string{":3000"});  // sorted by port
+  state.filter = "8080";
+  rows = build_port_rows(s, state);
+  VT_CHECK_EQ(rows.size(), std::size_t{1});
+  VT_CHECK_EQ(rows[0].name, std::string{"alpha"});
+  state.filter.clear();
+  state.show_kernel = true;
+  VT_CHECK_EQ(build_port_rows(s, state).size(), std::size_t{3});
+}
+
+VT_TEST(cockpit_process_cpu_absence_is_not_zero) {
+  Snapshot s = fake_snapshot();
+  std::vector<ProcessSample> all = (*s.processes)->all;
+  all[0].cpu_percent.reset();
+  all[2].cpu_percent.reset();  // one member of the chrome group has no window
+  auto summary = std::make_shared<ProcessSummary>();
+  summary->total = all.size();
+  summary->all = std::move(all);
+  s.processes = Metric<std::shared_ptr<const ProcessSummary>>::ok(summary, kFakeSource);
+  CockpitState state = fake_state();
+  const auto rows = build_process_rows(s, state);
+  for (const auto& row : rows) {
+    if (row.name == "alpha" || row.name == "chrome") {
+      VT_CHECK(!row.cpu.has_value());
+    }
+  }
+}
+
+VT_TEST(cockpit_filter_tokens_match_port_and_container_semantics) {
+  Snapshot s = fake_snapshot();
+  std::vector<ProcessSample> all = (*s.processes)->all;
+  all[0].port = ":8080";
+  all[0].container = "/docker/alpha";
+  auto summary = std::make_shared<ProcessSummary>();
+  summary->total = all.size();
+  summary->all = std::move(all);
+  s.processes = Metric<std::shared_ptr<const ProcessSummary>>::ok(summary, kFakeSource);
+  CockpitState state = fake_state();
+  state.filter = "@docker";
+  auto rows = build_process_rows(s, state);
+  VT_CHECK_EQ(rows.size(), std::size_t{1});
+  VT_CHECK_EQ(rows[0].name, std::string{"alpha"});
+  state.filter = ":8080";
+  rows = build_process_rows(s, state);
+  VT_CHECK_EQ(rows.size(), std::size_t{1});
+  VT_CHECK_EQ(rows[0].name, std::string{"alpha"});
+}
+
+VT_TEST(cockpit_workloads_meta_names_the_active_lens) {
+  Snapshot s = fake_snapshot();
+  CockpitState state = fake_state();
+  state.workspace = 2;
+  std::string text = build_cockpit(180, 54, s, state, GlyphMode::Unicode).to_text();
+  VT_CHECK(text.find("lens Apps") != std::string::npos);
+  state.lens = Lens::Containers;
+  text = build_cockpit(180, 54, s, state, GlyphMode::Unicode).to_text();
+  VT_CHECK(text.find("lens Containers") != std::string::npos);
+}
+
+VT_TEST(cockpit_sensor_matrix_sheds_columns_before_clipping) {
+  Snapshot s = fake_snapshot();
+  CockpitState state = fake_state();
+  state.workspace = 3;
+  const std::string narrow =
+      build_cockpit(100, 30, s, state, GlyphMode::Unicode).to_text();
+  VT_CHECK(narrow.find("CURR") != std::string::npos);
+  VT_CHECK(narrow.find("STATUS") != std::string::npos);
+  VT_CHECK(narrow.find("CRIT") == std::string::npos);
+  const std::string wide = build_cockpit(180, 54, s, state, GlyphMode::Unicode).to_text();
+  VT_CHECK(wide.find("CRIT") != std::string::npos);
 }

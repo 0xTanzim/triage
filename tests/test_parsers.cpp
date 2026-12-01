@@ -67,19 +67,6 @@ VT_TEST(uptime_parses_seconds) {
   VT_CHECK_NEAR(*r, 12345.67, 1e-6);
 }
 
-VT_TEST(os_release_strips_quotes) {
-  const auto r = parse_os_release(read_fixture("os_release.txt"));
-  VT_CHECK(r.has_value());
-  VT_CHECK_EQ(r->id, std::string{"fedora"});
-  VT_CHECK_EQ(r->version_id, std::string{"44"});
-  VT_CHECK_EQ(r->pretty_name, std::string{"Fedora Linux 44 (Workstation Edition)"});
-}
-
-VT_TEST(os_release_empty_fails) {
-  const auto r = parse_os_release("# nothing here\n");
-  VT_CHECK(!r.has_value());
-}
-
 VT_TEST(mountinfo_unescapes_and_flags_read_only) {
   const auto r = parse_mountinfo(read_fixture("mountinfo.txt"));
   VT_CHECK(r.has_value());
@@ -146,14 +133,6 @@ VT_TEST(pid_stat_without_parens_fails) {
   VT_CHECK(!r.has_value());
 }
 
-VT_TEST(pid_status_reads_name_uid_and_rss) {
-  const auto r = parse_proc_pid_status(read_fixture("pid_status.txt"));
-  VT_CHECK(r.has_value());
-  VT_CHECK_EQ(r->name, std::string{"my (weird) proc"});
-  VT_CHECK_EQ(r->uid, 1000);
-  VT_CHECK_EQ(r->vm_rss_bytes, std::uint64_t{1234} * 1024);
-}
-
 VT_TEST(oversized_input_is_rejected) {
   std::string huge(kMaxSourceBytes + 1, 'x');
   VT_CHECK(!parse_proc_stat(huge).has_value());
@@ -161,7 +140,6 @@ VT_TEST(oversized_input_is_rejected) {
   VT_CHECK(!parse_mountinfo(huge).has_value());
   VT_CHECK(!parse_diskstats(huge).has_value());
   VT_CHECK(!parse_net_dev(huge).has_value());
-  VT_CHECK(!parse_proc_pid_status(huge).has_value());
 }
 
 VT_TEST(cpuinfo_two_sockets_reports_packages_and_physical_cores) {

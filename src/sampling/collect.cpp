@@ -121,17 +121,6 @@ std::string device_basename(std::string_view device) {
   return std::string(slash == std::string_view::npos ? device : device.substr(slash + 1));
 }
 
-std::string state_name(char state) {
-  switch (state) {
-    case 'R': return "running";
-    case 'S': return "sleeping";
-    case 'D': return "disk sleep";
-    case 'Z': return "zombie";
-    case 'T': return "stopped";
-    case 'I': return "idle";
-    default: return std::string(1, state);
-  }
-}
 
 // Resolves a uid once per session, not once per process per sample.
 const std::string& username_of(std::int32_t uid, std::unordered_map<std::int32_t, std::string>& cache) {
@@ -173,28 +162,12 @@ void collect_system(Snapshot& s) {
   char host[256]{};
   if (::gethostname(host, sizeof host) == 0) info.hostname = host;
 
-  struct utsname uts {};
-  if (::uname(&uts) == 0) {
-    info.kernel = uts.release;
-    info.arch = uts.machine;
-  }
-
-  const auto osr = linux_sources::os_release();
-  if (osr.available()) {
-    info.os_name = osr->pretty_name.empty() ? osr->name : osr->pretty_name;
-    info.os_version = osr->version_id;
-  }
-
   const auto up = linux_sources::uptime_seconds();
-  if (up.available()) {
-    info.uptime_seconds = *up;
-    info.boot_time = std::chrono::system_clock::now() -
-                     std::chrono::seconds(static_cast<std::int64_t>(*up));
-  }
+  if (up.available()) info.uptime_seconds = *up;
   s.system = Metric<SystemInfo>::ok(std::move(info), SourceId{"system"});
 }
 
-void collect_cpu(Snapshot& s, Baselines& baselines, double seconds) {
+void collect_cpu(Snapshot& s, Baselines& baselines) {
   const auto stat = linux_sources::cpu_stat();
   if (!stat.available()) {
     s.cpu = Metric<CpuSample>::absent(stat.why(), stat.source());
@@ -207,7 +180,6 @@ void collect_cpu(Snapshot& s, Baselines& baselines, double seconds) {
 
   CpuSample sample;
   sample.logical_cores = static_cast<int>(stat->cores.size());
-  sample.procs_running = stat->procs_running;
 
   if (!baselines.cpu_info || now - baselines.cpu_info_at >= kTopologyPeriod) {
     const auto info = linux_sources::cpu_info();
@@ -219,7 +191,6 @@ void collect_cpu(Snapshot& s, Baselines& baselines, double seconds) {
   if (baselines.cpu_info) {
     sample.model = baselines.cpu_info->model;
     sample.physical_cores = baselines.cpu_info->physical_cores;
-    sample.sockets = baselines.cpu_info->sockets;
   }
 
   if (!baselines.numa || now - baselines.numa_at >= kTopologyPeriod) {
@@ -244,7 +215,6 @@ void collect_cpu(Snapshot& s, Baselines& baselines, double seconds) {
     sample.usr_percent = split.usr;
     sample.sys_percent = split.sys;
     sample.iow_percent = split.iow;
-    sample.context_switches_per_sec = compute_rate(baselines.cpu->ctxt, stat->ctxt, seconds);
   }
   sample.cores = build_core_samples(*stat, baselines.valid && baselines.cpu ? &*baselines.cpu : nullptr,
                                     baselines.cpu_info ? &*baselines.cpu_info : nullptr,
@@ -257,7 +227,6 @@ void collect_cpu(Snapshot& s, Baselines& baselines, double seconds) {
   // is how a monitor turns into the stall it is meant to observe.
   if (!baselines.frequency_probed) {
     const auto probe = linux_sources::probe_cpu_frequency();
-    baselines.frequency_probe_micros = probe.micros;
     bool cpuinfo_mhz = false;
     if (baselines.cpu_info) {
       for (const auto& core : baselines.cpu_info->cores) {
@@ -304,21 +273,10 @@ void collect_cpu(Snapshot& s, Baselines& baselines, double seconds) {
       if (it != baselines.frequencies->end()) core.mhz = it->second;
     }
   }
-  sample.frequency_source = baselines.frequency_source;
-  double mhz_sum = 0;
-  int mhz_count = 0;
-  for (const auto& core : sample.cores) {
-    if (!core.mhz.has_value()) continue;
-    mhz_sum += *core.mhz;
-    ++mhz_count;
-  }
-  if (mhz_count > 0) {
-    sample.total_mhz = mhz_sum / static_cast<double>(mhz_count);
-  } else {
-    sample.frequency_source = FrequencySource::None;
-    if (!baselines.frequency_why.has_value()) {
-      baselines.frequency_why = Availability::NotExposed;
-    }
+  const bool any_mhz = std::any_of(sample.cores.begin(), sample.cores.end(),
+                                   [](const CoreSample& core) { return core.mhz.has_value(); });
+  if (!any_mhz && !baselines.frequency_why.has_value()) {
+    baselines.frequency_why = Availability::NotExposed;
   }
   sample.frequency_why = baselines.frequency_why;
 
@@ -338,8 +296,6 @@ void collect_cpu(Snapshot& s, Baselines& baselines, double seconds) {
   const auto la = linux_sources::loadavg();
   if (la.available()) {
     sample.load1 = la->one;
-    sample.load5 = la->five;
-    sample.load15 = la->fifteen;
   }
   s.cpu = Metric<CpuSample>::ok(std::move(sample), stat.source());
   baselines.cpu = *stat;
@@ -599,13 +555,9 @@ void collect_network(Snapshot& s, Baselines& baselines, const CollectOptions& op
     NetSample sample;
     sample.name = iface.name;
     sample.is_virtual = virtual_iface(iface.name);
-    sample.rx_errs = iface.rx_errs;
-    sample.tx_errs = iface.tx_errs;
     if (const auto it = baselines.net_identity.find(iface.name);
         it != baselines.net_identity.end()) {
       sample.ipv4 = it->second.ipv4;
-      sample.ipv6 = it->second.ipv6;
-      sample.mac = it->second.mac;
     }
     if (const auto it = baselines.net_states.find(iface.name); it != baselines.net_states.end()) {
       sample.state = it->second;
@@ -642,10 +594,6 @@ void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& 
       s.processes = *baselines.processes;
       s.processes_age =
           std::chrono::duration_cast<std::chrono::milliseconds>(now - baselines.processes_at);
-    }
-    if (baselines.process_details_at != std::chrono::steady_clock::time_point{}) {
-      s.details_age =
-          std::chrono::duration_cast<std::chrono::milliseconds>(now - baselines.process_details_at);
     }
     apply_last_tasks(s, baselines);
     return;
@@ -698,13 +646,6 @@ void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& 
 
   for (const auto& record : scan->records) {
     ++summary.total;
-    switch (record.stat.state) {
-      case 'R': ++summary.running; break;
-      case 'Z': ++summary.zombie; break;
-      case 'T': ++summary.stopped; break;
-      default: ++summary.sleeping; break;
-    }
-
     const auto key = process_key(record.stat);
     ticks_now[key] = record.stat.utime + record.stat.stime;
 
@@ -822,28 +763,6 @@ void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& 
 
   summary.all = std::move(all);
 
-  // Rank through pointers and copy only the winners: sorting two full copies
-  // of every process (with its strings) was the most expensive part of the
-  // scan after the /proc walk itself.
-  const auto top_by = [&](auto better) {
-    const std::size_t wanted = std::min(options.top_processes, summary.all.size());
-    std::vector<const ProcessSample*> order;
-    order.reserve(summary.all.size());
-    for (const auto& sample : summary.all) order.push_back(&sample);
-    std::partial_sort(order.begin(), order.begin() + static_cast<std::ptrdiff_t>(wanted),
-                      order.end(), better);
-    std::vector<ProcessSample> ranked;
-    ranked.reserve(wanted);
-    for (std::size_t i = 0; i < wanted; ++i) ranked.push_back(*order[i]);
-    return ranked;
-  };
-  summary.top_cpu = top_by([](const ProcessSample* a, const ProcessSample* b) {
-    return a->cpu_percent.value_or(-1.0) > b->cpu_percent.value_or(-1.0);
-  });
-  summary.top_mem = top_by([](const ProcessSample* a, const ProcessSample* b) {
-    return a->rss.v > b->rss.v;
-  });
-
   auto shared_summary = std::make_shared<const ProcessSummary>(std::move(summary));
   s.processes = Metric<std::shared_ptr<const ProcessSummary>>::ok(shared_summary, scan.source());
   s.processes_age = std::chrono::milliseconds{0};
@@ -864,11 +783,6 @@ void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& 
       it = baselines.process_details.erase(it);
     }
   }
-  s.details_age =
-      baselines.process_details_at == std::chrono::steady_clock::time_point{}
-          ? std::chrono::milliseconds{0}
-          : std::chrono::duration_cast<std::chrono::milliseconds>(now -
-                                                                  baselines.process_details_at);
   baselines.last_task_by_cpu.clear();
   for (const auto& [cpu, entry] : best_cpu_score) {
     const auto name = best_cpu_name.find(cpu);
@@ -982,8 +896,6 @@ ProcessSample make_process_sample(const ProcessRecord& record,
   ProcessSample sample;
   sample.pid = record.stat.pid;
   sample.name = record.stat.comm;
-  sample.state = state_name(record.stat.state);
-  sample.threads = record.stat.num_threads;
   if (record.stat.rss_pages > 0 && page_size > 0) {
     sample.rss = Bytes{static_cast<std::uint64_t>(record.stat.rss_pages) *
                        static_cast<std::uint64_t>(page_size)};
@@ -1036,7 +948,7 @@ Snapshot collect(const CollectOptions& options, Baselines& baselines) {
       now - baselines.process_details_at >= options.process_detail_period;
 
   collect_system(snapshot);
-  collect_cpu(snapshot, baselines, seconds);
+  collect_cpu(snapshot, baselines);
   collect_memory(snapshot, baselines, options, effective_page_size(options));
   collect_disks(snapshot, baselines, options, seconds);
   collect_network(snapshot, baselines, options, now, seconds);

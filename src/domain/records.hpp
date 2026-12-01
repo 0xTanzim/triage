@@ -11,12 +11,10 @@
 
 namespace vt {
 
-// One process as the platform scan saw it: the /proc-shaped stat/status pair
-// plus whether the status file was readable.
+// One process as the platform scan saw it: the /proc-shaped stat plus the
+// directory owner read from fstatat.
 struct ProcessRecord {
   ProcStat stat;
-  ProcStatus status;
-  bool status_available{false};
   std::int32_t uid{-1};
 };
 

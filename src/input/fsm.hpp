@@ -13,12 +13,19 @@ namespace vt {
 
 enum class SignalKind : std::uint8_t { Stop, Continue, Terminate, Kill };
 
+// A confirmed signal carries the identity the user saw in the dialog. The
+// monitor verifies this pair again before the syscall; it must never re-resolve
+// the target from mutable selection state.
+struct SignalRequest {
+  Pid pid{};
+  std::uint64_t starttime{0};
+  SignalKind kind{SignalKind::Terminate};
+};
+
 struct InputOutcome {
   bool quit{false};
   bool redraw{false};
-  // A confirmed signal request; the monitor is responsible for pid/starttime
-  // verification and the actual syscall.
-  std::optional<SignalKind> signal;
+  std::optional<SignalRequest> signal;
 };
 
 // Consumes every complete sequence in `buffer`, leaving an incomplete trailing
@@ -36,5 +43,6 @@ InputOutcome process_cockpit_escape(CockpitState& state, std::string& buffer,
 // Keeps the selected PID valid as processes come and go. Called by the monitor
 // after a new snapshot; it never steals a valid selection.
 void ensure_selection(CockpitState& state, const Snapshot& snapshot);
+void ensure_core_selection(CockpitState& state, const Snapshot& snapshot);
 
 }  // namespace vt

@@ -15,7 +15,6 @@ constexpr SourceId kProcStat{"/proc/stat"};
 constexpr SourceId kMemInfo{"/proc/meminfo"};
 constexpr SourceId kLoadAvg{"/proc/loadavg"};
 constexpr SourceId kUptime{"/proc/uptime"};
-constexpr SourceId kOsRelease{"/etc/os-release"};
 constexpr SourceId kMountInfo{"/proc/self/mountinfo"};
 constexpr SourceId kDiskStats{"/proc/diskstats"};
 constexpr SourceId kNetDev{"/proc/net/dev"};
@@ -190,26 +189,6 @@ Result<double> parse_uptime_seconds(std::string_view text) {
   return *v;
 }
 
-Result<OsRelease> parse_os_release(std::string_view text) {
-  if (too_large(text)) return fail(Availability::ParseFailure, kOsRelease, "input too large");
-  OsRelease out;
-  bool any = false;
-  for (const auto line : split_lines(text)) {
-    const auto eq = line.find('=');
-    if (eq == std::string_view::npos) continue;
-    const auto key = trim(line.substr(0, eq));
-    auto value = trim(line.substr(eq + 1));
-    if (value.size() >= 2 && value.front() == '"' && value.back() == '"') {
-      value = value.substr(1, value.size() - 2);
-    }
-    if (key == "ID") { out.id = std::string(value); any = true; }
-    else if (key == "VERSION_ID") { out.version_id = std::string(value); any = true; }
-    else if (key == "PRETTY_NAME") { out.pretty_name = std::string(value); any = true; }
-    else if (key == "NAME") { out.name = std::string(value); any = true; }
-  }
-  if (!any) return fail(Availability::ParseFailure, kOsRelease, "no recognised keys");
-  return out;
-}
 
 Result<MountTable> parse_mountinfo(std::string_view text) {
   if (too_large(text)) return fail(Availability::ParseFailure, kMountInfo, "input too large");
@@ -357,31 +336,6 @@ Result<ProcStat> parse_proc_pid_stat(Pid pid, std::string_view text) {
       out.processor = static_cast<int>(*processor);
     }
   }
-  return out;
-}
-
-Result<ProcStatus> parse_proc_pid_status(std::string_view text) {  if (too_large(text)) return fail(Availability::ParseFailure, kPidStatus, "input too large");
-  ProcStatus out;
-  bool any = false;
-  for (const auto line : split_lines(text)) {
-    const auto colon = line.find(':');
-    if (colon == std::string_view::npos) continue;
-    const auto key = trim(line.substr(0, colon));
-    const auto value = trim(line.substr(colon + 1));
-    if (key == "Name") { out.name = std::string(value); any = true; }
-    else if (key == "Uid") {
-      const auto t = split_ws(value);
-      if (!t.empty()) { out.uid = static_cast<std::int32_t>(parse_u64(t[0]).value_or(0)); any = true; }
-    } else if (key == "VmRSS") {
-      const auto t = split_ws(value);
-      if (!t.empty()) {
-        const auto kb = parse_u64(t[0]).value_or(0);
-        out.vm_rss_bytes = saturating_mul(kb, 1024);
-        any = true;
-      }
-    }
-  }
-  if (!any) return fail(Availability::ParseFailure, kPidStatus, "no recognised keys");
   return out;
 }
 

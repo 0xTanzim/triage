@@ -11,6 +11,7 @@ Exit status 0 means every assertion held.
 import fcntl
 import os
 import pty
+import re
 import select
 import signal
 import struct
@@ -271,11 +272,13 @@ def main():
     check("workspace 2 is the full workload table",
           "WORKLOADS" in text and "MEMORY" not in text and "STORAGE" not in text)
     check("workspace 2 marks itself active", "[2] Workloads" in text)
+    check("workloads names the active lens", "lens Apps" in text)
 
     session.send("3")
     session.read_for(0.6)
     text = session.text()
     check("workspace 3 is hardware", "FULL SENSOR MATRIX" in text)
+    check("workspace 3 keeps the sensor status readable", "STATUS" in text)
     check("workspace 3 shows the CPU card", "CPU" in text)
     session.send("4")
     session.read_for(0.6)
@@ -323,7 +326,9 @@ def main():
     text = session.text()
     check("help replaces the panels", "UNIFIED KEYMAP" in text and "WORKLOADS" not in text)
     check("help lists navigation", "NAVIGATION (ALL PANELS)" in text)
-    check("help lists the safe signal binding", "x" in text and "safe process signal" in text)
+    check("help lists the safe signal binding", "x then t/s/K" in text and "SIGTERM" in text)
+    check("help explains the Esc chain", "step back: modal, drawer" in text)
+    check("help is not clipped at 180", "q or Ctrl+C" in text and "quit when no modal" in text)
     session.send("\x1b")
     session.read_for(0.5)
     check("Esc restores the panels", "WORKLOADS" in session.text())
@@ -359,8 +364,9 @@ def main():
     session.send("x")
     session.read_for(0.5)
     text = session.text()
-    check("signal confirmation names the target and the action",
-          "SAFE PROCESS SIGNAL" in text and "SIGTERM" in text and "SIGKILL" in text)
+    check("signal confirmation names the target and every action",
+          "SAFE PROCESS SIGNAL" in text and "SIGTERM" in text and "SIGKILL" in text and
+          "[Esc] cancel" in text)
     session.send("\x1b")
     session.read_for(0.4)
     check("Esc cancels the signal", "SAFE PROCESS SIGNAL" not in session.text())
@@ -368,10 +374,13 @@ def main():
     session.send("p")
     session.read_for(0.6)
     text = session.text()
-    check("replay is visible", "REPLAY -0s" in text and "[/] scrub" in text)
+    check("replay is visible", "REPLAY -0.00s" in text and "[/] scrub" in text)
     session.send("[")
     session.read_for(0.5)
-    check("replay scrubs back", "REPLAY -1s" in session.text())
+    age = re.search(r"REPLAY -([0-9.]+)s", session.text())
+    check("replay scrubs back to an older real-time sample",
+          age is not None and float(age.group(1)) > 0.0,
+          session.text())
     session.send("p")
     session.read_for(0.4)
     check("replay returns to live", "REPLAY" not in session.text())
@@ -510,7 +519,7 @@ def main():
 
     # --- startup fault injection (debug builds only) -------------------------
     failing = Session(["--rate", "250ms", "--no-mouse"],
-                      {**truecolor, "VITALS_TEST_FAIL_AFTER_INIT": "1"})
+                      {**truecolor, "TRIAGE_TEST_FAIL_AFTER_INIT": "1"})
     failing.read_for(1.2)
     status = failing.wait(timeout=0.5)
     if status is None:

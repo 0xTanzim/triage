@@ -98,6 +98,16 @@ bool plain_ascii(std::string_view text) {
 void put(Frame& frame, int x, int y, int max_width, std::string_view text, Style style,
          bool ascii) {
   if (max_width <= 0 || y < 0 || y >= frame.height() || x < 0 || x >= frame.width()) return;
+  // Untrusted labels are sanitized before width/clipping math so an escape byte
+  // cannot distort measurement; Frame::put_text repeats the check defensively.
+  if (std::any_of(text.begin(), text.end(), [](char raw) {
+        const auto byte = static_cast<unsigned char>(raw);
+        return byte < 0x20 || byte == 0x7f;
+      })) {
+    const std::string cleaned = sanitize_for_display(text);
+    put(frame, x, y, max_width, cleaned, style, ascii);
+    return;
+  }
   if (plain_ascii(text) && static_cast<int>(text.size()) <= max_width) {
     frame.put_text(x, y, text, style);
     return;
@@ -278,6 +288,13 @@ std::string fmt_percent(std::optional<double> percent, bool ascii) {
   return std::format("{:.1f}%", *percent);
 }
 
+std::string fmt_replay_age(double seconds) {
+  const double clamped = seconds < 0.0 ? 0.0 : seconds;
+  if (clamped < 1.0) return std::format("{:.2f}s", clamped);
+  if (clamped < 10.0) return std::format("{:.1f}s", clamped);
+  return std::format("{:.0f}s", clamped);
+}
+
 std::string fmt_temp(std::optional<double> celsius, bool ascii) {
   if (!celsius.has_value()) return std::string(dash(ascii));
   return ascii ? std::format("{:.1f}C", *celsius) : std::format("{:.1f}\u00b0C", *celsius);
@@ -333,9 +350,7 @@ std::string pad_core(int index, int total) {
 }
 
 std::string proc_state(const ProcessSample& process) {
-  if (process.state_char != '?') return std::string(1, process.state_char);
-  if (!process.state.empty()) return std::string(1, process.state[0]);
-  return "?";
+  return process.state_char == '?' ? std::string{"?"} : std::string(1, process.state_char);
 }
 
 ColorRole state_color(char state) {
@@ -344,7 +359,7 @@ ColorRole state_color(char state) {
     case 'D': return ColorRole::Critical;
     case 'T': return ColorRole::Warn;
     case 'Z': return ColorRole::Critical;
-    default: return ColorRole::Ghost;
+    default: return ColorRole::Dim;
   }
 }
 
@@ -487,10 +502,11 @@ void draw_topbar(Frame& frame, const Box& box, const Snapshot& snapshot,
   const Style brand = make_style(ColorRole::Bright, ColorRole::Elevated, true);
   const Style sep = make_style(ColorRole::Ghost, ColorRole::Elevated);
   const Style muted = make_style(ColorRole::Dim, ColorRole::Elevated);
-  const Style ghost = make_style(ColorRole::Ghost, ColorRole::Elevated);
+  const Style ghost = make_style(ColorRole::Dim, ColorRole::Elevated);
   const ColorRole health = diagnosis.level == HealthLevel::Critical
                                ? ColorRole::Critical
                                : diagnosis.level == HealthLevel::Warning ? ColorRole::Warn
+                               : diagnosis.level == HealthLevel::Unknown ? ColorRole::Dim
                                                                          : ColorRole::Good;
   const Style health_style = make_style(health, ColorRole::Elevated, true);
 
@@ -503,12 +519,16 @@ void draw_topbar(Frame& frame, const Box& box, const Snapshot& snapshot,
   }
   left.add(diagnosis.label, health_style);
   if (diagnosis.level == HealthLevel::Nominal) {
-    left.add("  ", muted);
-    if (snapshot.cpu.available()) {
-      left.add(std::format("CPU {}  ", fmt_percent(snapshot.cpu->total_percent, ascii)), muted);
-    }
-    if (snapshot.mem.available()) {
-      left.add(std::format("MEM {:.0f}%", snapshot.mem->used_percent), muted);
+    // At narrow widths the verdict is the useful part; a clipped "CPU 9.0% M"
+    // is worse than omitting the optional figures.
+    if (box.w >= 100) {
+      left.add("  ", muted);
+      if (snapshot.cpu.available()) {
+        left.add(std::format("CPU {}  ", fmt_percent(snapshot.cpu->total_percent, ascii)), muted);
+      }
+      if (snapshot.mem.available()) {
+        left.add(std::format("MEM {:.0f}%", snapshot.mem->used_percent), muted);
+      }
     }
   }
   // Right side. Visual order is badges -> PSI -> uptime -> clock; drawing
@@ -530,7 +550,7 @@ void draw_topbar(Frame& frame, const Box& box, const Snapshot& snapshot,
     essential.push_back({"DIFF", make_style(ColorRole::Accent, ColorRole::Elevated, true)});
   }
   if (state.replay) {
-    essential.push_back({std::format("REPLAY -{}s", state.replay_ago),
+    essential.push_back({std::format("REPLAY -{}", fmt_replay_age(state.replay_age_seconds)),
                          make_style(ColorRole::Warn, ColorRole::Elevated, true)});
   }
   if (state.paused) {
@@ -547,7 +567,7 @@ void draw_topbar(Frame& frame, const Box& box, const Snapshot& snapshot,
       if (!value.has_value()) return;
       const ColorRole role = *value >= 15.0 ? (*value >= 30.0 ? ColorRole::Critical
                                                               : ColorRole::Warn)
-                                            : ColorRole::Ghost;
+                                            : ColorRole::Dim;
       optional.push_back({std::format("{}:{:.1f}%", label, *value),
                           make_style(role, ColorRole::Elevated)});
     };
@@ -599,8 +619,10 @@ void draw_topbar(Frame& frame, const Box& box, const Snapshot& snapshot,
 
 void draw_triage_bar(Frame& frame, const Box& box, const Diagnosis& diagnosis, bool ascii) {
   if (box.w < 20 || box.h <= 0) return;
-  const ColorRole role =
-      diagnosis.level == HealthLevel::Warning ? ColorRole::Warn : ColorRole::Critical;
+  const ColorRole role = diagnosis.level == HealthLevel::Warning ||
+                                 diagnosis.level == HealthLevel::Unknown
+                             ? ColorRole::Warn
+                             : ColorRole::Critical;
   frame.fill_rect(box.x, box.y, box.w, box.h, make_style(role, ColorRole::Elevated));
   const std::string actions = diagnosis.culprit.has_value()
                                   ? (box.w >= 100 ? "[f] focus culprit  [e] explain"
@@ -622,7 +644,7 @@ void draw_replay_bar(Frame& frame, const Box& box, const CockpitState& state, bo
   Pen pen(frame, box.x + 1, box.y, box.w - 2, ascii);
   pen.add(ascii ? "|| TIME-TRAVEL REPLAY" : "\u23f8 TIME-TRAVEL REPLAY",
           make_style(ColorRole::Warn, ColorRole::Elevated, true));
-  pen.add(std::format("  -{}s", state.replay_ago),
+  pen.add("  -" + fmt_replay_age(state.replay_age_seconds),
           make_style(ColorRole::Bright, ColorRole::Elevated));
   pen.add("  [/] scrub  [p] live", make_style(ColorRole::Dim, ColorRole::Elevated));
 }
@@ -632,9 +654,12 @@ void draw_footer(Frame& frame, const Box& box, const CockpitState& state, bool a
   frame.fill_rect(box.x, box.y, box.w, box.h, make_style(ColorRole::Default, ColorRole::Elevated));
   const Style muted = make_style(ColorRole::Dim, ColorRole::Elevated);
   const Style key = make_style(ColorRole::Accent, ColorRole::Elevated, true);
-  Pen tabs(frame, box.x + 1, box.y, std::min(box.w, 62), ascii);
-  const std::array<std::string_view, 4> names = {"Overview", "Workloads", "Hardware",
-                                                 "I/O & Net"};
+  const bool compact_tabs = box.w < 90;
+  Pen tabs(frame, box.x + 1, box.y, std::max(0, box.w - 2), ascii);
+  const std::array<std::string_view, 4> full_names = {"Overview", "Workloads", "Hardware",
+                                                      "I/O & Net"};
+  const std::array<std::string_view, 4> short_names = {"Ov", "Wk", "Hw", "I/O"};
+  const auto& names = compact_tabs ? short_names : full_names;
   for (int i = 0; i < 4; ++i) {
     const bool active = state.workspace == i + 1;
     tabs.add(" ", muted);
@@ -650,26 +675,34 @@ void draw_footer(Frame& frame, const Box& box, const CockpitState& state, bool a
     std::string_view label;
   };
   std::vector<Hint> hints;
-  switch (state.focus) {
+  const bool modal = state.help || state.palette || state.confirm || state.filter_prompt;
+  if (state.help) {
+    hints = {{"Esc", "close"}, {"j/k", "scroll"}};
+  } else if (state.palette) {
+    hints = {{"Enter", "run"}, {"Esc", "close"}};
+  } else if (state.confirm) {
+    hints = {{"t/s/K", "signal"}, {"Esc", "cancel"}};
+  } else if (state.filter_prompt) {
+    hints = {{"Enter", "apply"}, {"Esc", "clear"}};
+  } else switch (state.focus) {
     case PanelId::Cpu:
       hints = {{"Tab", "panel"}, {"h/j/k/l", "core"}, {"[/]", "view"}, {"z", "zoom"},
                {"e", "explain"}, {"/", "filter"}};
       break;
     case PanelId::Gpu:
-      hints = {{"Tab", "panel"}, {"j/k", "adapter"}, {"z", "zoom"}, {"e", "explain"}};
+      hints = {{"Tab", "panel"}, {"z", "zoom"}, {"e", "explain"}};
       break;
     case PanelId::Memory:
-      hints = {{"Tab", "panel"}, {"j/k", "row"}, {"z", "zoom"}, {"e", "explain"},
-               {"b", "diff"}};
+      hints = {{"Tab", "panel"}, {"z", "zoom"}, {"b", "diff"}, {"e", "explain"}};
       break;
     case PanelId::Disk:
-      hints = {{"Tab", "panel"}, {"j/k", "mount"}, {":all", "show all"}, {"z", "zoom"}};
+      hints = {{"Tab", "panel"}, {"z", "zoom"}, {"e", "explain"}};
       break;
     case PanelId::Network:
-      hints = {{"Tab", "panel"}, {"j/k", "iface"}, {":all", "show all"}, {"z", "zoom"}};
+      hints = {{"Tab", "panel"}, {"z", "zoom"}, {"e", "explain"}};
       break;
     case PanelId::Thermals:
-      hints = {{"Tab", "panel"}, {"j/k", "sensor"}, {"3", "all sensors"}, {"e", "explain"}};
+      hints = {{"Tab", "panel"}, {"3", "all sensors"}, {"z", "zoom"}, {"e", "explain"}};
       break;
     case PanelId::Ports:
       hints = {{"Tab", "panel"}, {"j/k", "port"}, {"x", "signal"}};
@@ -682,7 +715,7 @@ void draw_footer(Frame& frame, const Box& box, const CockpitState& state, bool a
   // The hint region starts after the four workspace tabs. Movement hints stay
   // pinned at its left edge and help/quit at its right edge; the rest yield.
   if (box.w < 60) return;
-  const int region_x = box.x + 64;
+  const int region_x = box.x + (compact_tabs ? 38 : 64);
   std::string primary;
   for (std::size_t i = 0; i < hints.size() && i < 2; ++i) {
     if (!primary.empty()) primary += "  ";
@@ -699,11 +732,12 @@ void draw_footer(Frame& frame, const Box& box, const CockpitState& state, bool a
     x -= 2;
     return true;
   };
-  draw_right("q quit");
-  draw_right("? help");
-  if (x > primary_end + 2) {
-    for (auto it = hints.rbegin(); it != hints.rend(); ++it) {
-      if (static_cast<std::size_t>(std::distance(hints.rbegin(), it)) < 2) break;
+  if (!modal) {
+    draw_right("q quit");
+    draw_right("? help");
+  }
+  if (!modal && hints.size() > 2 && x > primary_end + 2) {
+    for (auto it = hints.rbegin(); it != hints.rend() - 2; ++it) {
       const std::string text = std::format("{} {}", it->key, it->label);
       const int w = display_width(text);
       if (x - w < primary_end + 2) break;
@@ -747,6 +781,15 @@ void draw_xs_summary(Frame& frame, const Box& box, const Snapshot& snapshot, boo
 // Panels
 // ---------------------------------------------------------------------------
 
+// selected_core is a kernel CPU index, not an array position: CPU indexes can
+// be sparse after hotplug. Resolve the position at the point of use.
+int core_position(const CpuSample& cpu, int index) {
+  for (int i = 0; i < static_cast<int>(cpu.cores.size()); ++i) {
+    if (cpu.cores[static_cast<std::size_t>(i)].index == index) return i;
+  }
+  return -1;
+}
+
 int draw_core_grid(Frame& frame, const PanelContent& area, const CpuSample& cpu,
                    int selected_core, bool ascii) {
   const int n = static_cast<int>(cpu.cores.size());
@@ -777,7 +820,9 @@ int draw_core_grid(Frame& frame, const PanelContent& area, const CpuSample& cpu,
                ascii);
       pen.col += bar_w + 1;
     }
-    pen.add(std::format("{:.0f}%", pct), make_style(cpu_color(pct), bg, selected));
+    pen.add(fmt_percent(core.percent, ascii),
+            make_style(core.percent.has_value() ? cpu_color(pct) : ColorRole::Dim, bg,
+                       selected));
     drawn_rows = row + 1;
   }
   return drawn_rows;
@@ -830,11 +875,18 @@ void draw_heatmap(Frame& frame, const PanelContent& area, const CpuSample& cpu,
   for (const auto& [label, members] : groups) {
     if (y >= area.y + rows) break;
     int total = 0;
-    for (const auto* core : members) total += static_cast<int>(core->percent.value_or(0.0));
-    const int avg = members.empty() ? 0 : total / static_cast<int>(members.size());
+    int present = 0;
+    for (const auto* core : members) {
+      if (!core->percent.has_value()) continue;
+      total += static_cast<int>(*core->percent);
+      ++present;
+    }
+    const bool complete = present == static_cast<int>(members.size()) && present > 0;
+    const int avg = present > 0 ? total / present : 0;
     Pen pen(frame, area.x, y, label_w, ascii);
     pen.add(label, make_style(ColorRole::Dim));
-    pen.add(std::format("{:>3}%", avg), make_style(avg >= 75 ? ColorRole::Warn : ColorRole::Ghost));
+    pen.add(complete ? std::format("{:>3}%", avg) : std::string("   ") + std::string(dash(ascii)),
+            make_style(complete && avg >= 75 ? ColorRole::Warn : ColorRole::Dim));
     int x = area.x + label_w + 1;
     for (const auto* core : members) {
       if (x + 1 > area.x + left_w) break;
@@ -842,8 +894,10 @@ void draw_heatmap(Frame& frame, const PanelContent& area, const CpuSample& cpu,
       const ColorRole heat =
           static_cast<ColorRole>(std::to_underlying(ColorRole::Heat0) + heat_bucket(pct));
       const bool cursor = core->index == state.selected_core;
-      frame.at(x, y).style = Style{cursor ? ColorRole::Bright : ColorRole::Ghost, heat, cursor};
-      frame.at(x, y).text = cursor ? (ascii ? "#" : "\u258f") : " ";
+      frame.at(x, y).style = Style{cursor ? ColorRole::Bright : ColorRole::Dim, heat, cursor};
+      frame.at(x, y).text = !core->percent.has_value()
+                                ? std::string(dash(ascii))
+                                : (cursor ? (ascii ? "#" : "\u258f") : " ");
       frame.at(x, y).width = 1;
       frame.at(x, y).continuation = false;
       x += 2;  // one cell per core plus a gap
@@ -856,9 +910,9 @@ void draw_heatmap(Frame& frame, const PanelContent& area, const CpuSample& cpu,
   int pinned = 0;
   int idle = 0;
   for (const auto& core : cpu.cores) {
-    const double pct = core.percent.value_or(0.0);
-    if (pct >= 90.0) ++pinned;
-    if (pct <= 5.0) ++idle;
+    if (!core.percent.has_value()) continue;
+    if (*core.percent >= 90.0) ++pinned;
+    if (*core.percent <= 5.0) ++idle;
   }
   if (right_w > 8 && right_y < area.y + rows) {
     Pen pin(frame, right_x, right_y++, right_w, ascii);
@@ -867,7 +921,7 @@ void draw_heatmap(Frame& frame, const PanelContent& area, const CpuSample& cpu,
     pin.add("  IDLE: ", make_style(ColorRole::Dim));
     pin.add(std::to_string(idle), make_style(ColorRole::Default));
     Pen title(frame, right_x, right_y++, right_w, ascii);
-    title.add("TOP BUSY CORES", make_style(ColorRole::Ghost));
+    title.add("TOP BUSY CORES", make_style(ColorRole::Dim));
     std::vector<const CoreSample*> sorted;
     for (const auto& core : cpu.cores) sorted.push_back(&core);
     std::partial_sort(sorted.begin(),
@@ -875,7 +929,7 @@ void draw_heatmap(Frame& frame, const PanelContent& area, const CpuSample& cpu,
                           static_cast<std::ptrdiff_t>(std::min<std::size_t>(4, sorted.size())),
                       sorted.end(),
                       [](const CoreSample* a, const CoreSample* b) {
-                        return a->percent.value_or(0.0) > b->percent.value_or(0.0);
+                        return a->percent.value_or(-1.0) > b->percent.value_or(-1.0);
                       });
     for (std::size_t i = 0; i < std::min<std::size_t>(4, sorted.size()) &&
                             right_y < area.y + rows;
@@ -884,8 +938,8 @@ void draw_heatmap(Frame& frame, const PanelContent& area, const CpuSample& cpu,
       const double pct = core->percent.value_or(0.0);
       Pen row(frame, right_x, right_y++, right_w, ascii);
       row.add(pad_core(core->index, n), make_style(ColorRole::Default));
-      row.add(std::format(" {:>3}%", static_cast<int>(pct)),
-              make_style(cpu_color(pct)));
+      row.add(" " + fmt_percent(core->percent, ascii),
+              make_style(core->percent.has_value() ? cpu_color(pct) : ColorRole::Dim));
       row.add(" " + fmt_ghz(core->mhz, ascii), make_style(ColorRole::Dim));
       row.add(" " + fmt_temp(core->temp_celsius, ascii),
               make_style(core->temp_celsius.value_or(0.0) > 88.0 ? ColorRole::Critical
@@ -910,7 +964,12 @@ void draw_cpu_table(Frame& frame, const PanelContent& area, const CpuSample& cpu
     Pen row(frame, area.x, area.y + 1 + i, area.w, ascii);
     row.add(pad_core(core->index, n), make_style(ColorRole::Default));
     row.add(std::format("  N{}", core->numa_node.value_or(0)), make_style(ColorRole::Dim));
-    row.add(std::format("  {:>5.1}%", pct), make_style(cpu_color(pct)));
+    const std::string total_text = fmt_percent(core->percent, ascii);
+    const int total_pad = std::max(0, 5 - display_width(total_text));
+    std::string total_field(static_cast<std::size_t>(total_pad), ' ');
+    total_field += total_text;
+    row.add("  " + total_field,
+            make_style(core->percent.has_value() ? cpu_color(pct) : ColorRole::Dim));
     row.add("  " + fmt_percent(core->usr_percent, ascii), make_style(ColorRole::Dim));
     row.add("  " + fmt_percent(core->sys_percent, ascii), make_style(ColorRole::Dim));
     row.add("  " + fmt_percent(core->iow_percent, ascii), make_style(ColorRole::Dim));
@@ -980,7 +1039,7 @@ void render_cpu(Frame& frame, const Box& box, const Snapshot& snapshot, const Co
     row.add("  d ", make_style(ColorRole::Dim));
     row.add(std::format("{:+.1f}%", delta),
             make_style(delta > 0.0 ? ColorRole::Warn : delta < 0.0 ? ColorRole::Good
-                                                                  : ColorRole::Ghost));
+                                                                  : ColorRole::Dim));
   }
 
   if (!state.cpu_history.empty() && area.h >= 2) {
@@ -997,7 +1056,7 @@ void render_cpu(Frame& frame, const Box& box, const Snapshot& snapshot, const Co
       frame.sparkline(spark_x, area.y, spark_w, normalized, make_style(ColorRole::Accent), ascii);
       put_right(frame, area.x, area.y, area.w,
                 std::format("({:.0f}-{:.0f}%)", low * 100.0, high * 100.0),
-                make_style(ColorRole::Ghost), ascii);
+                make_style(ColorRole::Dim), ascii);
     }
   }
 
@@ -1013,8 +1072,9 @@ void render_cpu(Frame& frame, const Box& box, const Snapshot& snapshot, const Co
       draw_heatmap(frame, PanelContent{area.x, area.y + 1, area.w, body_rows - 1}, cpu, state,
                    body_rows - 1, ascii);
       // Telemetry strip for the selected core.
-      if (state.selected_core >= 0 && state.selected_core < n) {
-        const auto& core = cpu.cores[static_cast<std::size_t>(state.selected_core)];
+      const int position = core_position(cpu, state.selected_core);
+      if (position >= 0) {
+        const auto& core = cpu.cores[static_cast<std::size_t>(position)];
         const std::string line = std::format(
             "> Core {} (N{}): {:.0f}% (usr {} sys {} iow {}) \u00b7 {} \u00b7 {} \u00b7 last {}",
             core.index, core.numa_node.value_or(0),
@@ -1044,8 +1104,9 @@ void render_cpu(Frame& frame, const Box& box, const Snapshot& snapshot, const Co
   } else {
     const int used = draw_core_grid(frame, PanelContent{area.x, area.y + 1, area.w, body_rows},
                                     cpu, state.selected_core, ascii);
-    if (state.selected_core >= 0 && state.selected_core < n && used + 1 < body_rows) {
-      const auto& core = cpu.cores[static_cast<std::size_t>(state.selected_core)];
+    const int position = core_position(cpu, state.selected_core);
+    if (position >= 0 && used + 1 < body_rows) {
+      const auto& core = cpu.cores[static_cast<std::size_t>(position)];
       const std::string line = std::format(
           "> Core {} (N{}): {:.0f}% (usr {} sys {} iow {}) \u00b7 {} \u00b7 {} \u00b7 last {}",
           core.index, core.numa_node.value_or(0), core.percent.value_or(0.0),
@@ -1103,9 +1164,9 @@ void render_gpu(Frame& frame, const Box& box, const Snapshot& snapshot, const Co
                            *gpu.vram_total_mb / 1024.0),
                make_style(ColorRole::Default));
       util.add(std::format(" ({:.0f}%)", *gpu.vram_used_mb / *gpu.vram_total_mb * 100.0),
-               make_style(ColorRole::Ghost));
+               make_style(ColorRole::Dim));
     } else {
-      util.add(std::string(dash(ascii)), make_style(ColorRole::Ghost));
+      util.add(std::string(dash(ascii)), make_style(ColorRole::Dim));
     }
   }
 }
@@ -1161,7 +1222,7 @@ void render_memory(Frame& frame, const Box& box, const Snapshot& snapshot,
                           static_cast<double>(mem.swap_total.v) / (1024.0 * 1024.0 * 1024.0)),
               make_style(ColorRole::Default));
     } else {
-      row.add("disabled", make_style(ColorRole::Ghost));
+      row.add("disabled", make_style(ColorRole::Dim));
     }
   }
   if (area.h >= 3) {
@@ -1174,7 +1235,7 @@ void render_memory(Frame& frame, const Box& box, const Snapshot& snapshot,
     row.add("  SwIn ", make_style(ColorRole::Dim));
     const bool hot_swap = mem.swap_in_bps.value_or(0.0) > 10.0 * 1024.0 * 1024.0;
     row.add(fmt_rate(mem.swap_in_bps, ascii),
-            make_style(hot_swap ? ColorRole::Critical : ColorRole::Ghost));
+            make_style(hot_swap ? ColorRole::Critical : ColorRole::Dim));
   }
 }
 
@@ -1234,8 +1295,13 @@ void render_disk(Frame& frame, const Box& box, const Snapshot& snapshot,
   }
   int y = area.y;
   const bool two_lines = area.h >= static_cast<int>(visible.size()) * 2;
+  const bool overflow =
+      visible.size() > static_cast<std::size_t>(std::max(1, area.h / (two_lines ? 2 : 1)));
+  const int bottom = area.y + area.h - (overflow ? 1 : 0);
+  std::size_t drawn = 0;
   for (const auto* disk : visible) {
-    if (y >= area.y + area.h) break;
+    if (y >= bottom) break;
+    ++drawn;
     const int bar_w = std::max(8, area.w / 3);
     {
       Pen row(frame, area.x, y++, area.w, ascii);
@@ -1245,18 +1311,18 @@ void render_disk(Frame& frame, const Box& box, const Snapshot& snapshot,
                severity_role(disk->use_percent), ascii);
       row.col += bar_w + 1;
       row.add(std::format("{:.0f}%", disk->use_percent), make_style(ColorRole::Default));
-      if (!two_lines && y - 1 < area.y + area.h) {
+      if (!two_lines && y - 1 < bottom) {
         row.add("  ", make_style(ColorRole::Dim));
         row.add(fmt_rate(disk->read_bps, ascii), make_style(ColorRole::Dim));
         row.add(" ", make_style(ColorRole::Dim));
         row.add(fmt_rate(disk->write_bps, ascii), make_style(ColorRole::Dim));
       }
     }
-    if (two_lines && y < area.y + area.h) {
+    if (two_lines && y < bottom) {
       Pen row(frame, area.x, y++, area.w, ascii);
       row.add(std::format("{} \u00b7 {}", clip_text(disk->device, 18, ascii),
                           clip_text(disk->fstype, 12, ascii)),
-              make_style(ColorRole::Ghost));
+              make_style(ColorRole::Dim));
       row.add("  R:", make_style(ColorRole::Dim));
       row.add(fmt_rate(disk->read_bps, ascii), make_style(ColorRole::Dim));
       row.add(" W:", make_style(ColorRole::Dim));
@@ -1267,10 +1333,10 @@ void render_disk(Frame& frame, const Box& box, const Snapshot& snapshot,
       }
     }
   }
-  if (visible.size() > static_cast<std::size_t>(std::max(0, area.h))) {
+  if (overflow && drawn < visible.size()) {
     put(frame, area.x, area.y + area.h - 1, area.w,
-        std::format("+{} more", visible.size() - static_cast<std::size_t>(area.h)),
-        make_style(ColorRole::Ghost), ascii);
+        std::format("+{} more (all: : hidden)", visible.size() - drawn),
+        make_style(ColorRole::Dim), ascii);
   }
 }
 
@@ -1326,9 +1392,9 @@ void render_network(Frame& frame, const Box& box, const Snapshot& snapshot,
     Pen row(frame, area.x, y++, area.w, ascii);
     const bool up = iface->state == "up";
     row.add(std::string(bullet(ascii)) + " ",
-            make_style(up ? ColorRole::Good : ColorRole::Ghost));
+            make_style(up ? ColorRole::Good : ColorRole::Dim));
     row.add(clip_text(iface->name, 14, ascii), make_style(ColorRole::Default));
-    row.add(" ", make_style(ColorRole::Default));
+    row.add(up ? " up " : " down ", make_style(up ? ColorRole::Good : ColorRole::Warn));
     row.add(iface->ipv4.empty() ? std::string(dash(ascii)) : iface->ipv4,
             make_style(ColorRole::Dim));
     row.right(std::format("{} {} {} {}", arrow_down(ascii), fmt_rate(iface->rx_bps, ascii),
@@ -1409,49 +1475,20 @@ void render_processes(Frame& frame, const Box& box, const Snapshot& snapshot,
                       const CockpitState& state, bool ascii, bool ports_panel,
                       const Snapshot* baseline) {
   const bool focused = state.focus == (ports_panel ? PanelId::Ports : PanelId::Processes);
-  std::vector<ProcRow> rows;
-  std::string query = state.filter;
-  std::transform(query.begin(), query.end(), query.begin(),
-                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-  const auto has_query = [&query](std::string_view value) {
-    if (query.empty()) return true;
-    std::string lowered(value);
-    std::transform(lowered.begin(), lowered.end(), lowered.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return lowered.find(query) != std::string::npos;
-  };
-  if (ports_panel) {
-    if (snapshot.processes.available()) {
-      for (const auto& process : (*snapshot.processes)->all) {
-        if (process.port.empty()) continue;
-        if (!has_query(process.port) && !has_query(process.name) &&
-            !has_query(process.container)) {
-          continue;
-        }
-        ProcRow row;
-        row.pid = process.pid;
-        row.name = process.name;
-        row.user = process.user;
-        row.state = process.state_char;
-        row.cpu = process.cpu_percent.value_or(0.0);
-        row.mem = process.rss;
-        row.port = process.port;
-        row.container = process.container;
-        rows.push_back(std::move(row));
-      }
-    }
-    std::sort(rows.begin(), rows.end(), [](const ProcRow& a, const ProcRow& b) {
-      return a.port < b.port;
-    });
-  } else {
-    rows = build_process_rows(snapshot, state);
-  }
+  const std::vector<ProcRow> rows =
+      ports_panel ? build_port_rows(snapshot, state) : build_process_rows(snapshot, state);
 
   std::string meta;
   if (ports_panel) {
+    const int capacity = std::max(0, box.h - 3);
     meta = std::format("{} listening", rows.size());
+    if (rows.size() > static_cast<std::size_t>(capacity)) {
+      meta += std::format(" \u00b7 +{} more", rows.size() - static_cast<std::size_t>(capacity));
+    }
   } else {
-    meta = std::format("{} shown", rows.size());
+    static constexpr std::string_view kLensNames[] = {"Apps", "Containers", "Ports", "Tree"};
+    meta = std::format("{} shown \u00b7 lens {}", rows.size(),
+                       kLensNames[static_cast<std::size_t>(state.lens)]);
     if (!state.filter.empty()) meta += std::format(" \u00b7 filter \"{}\"", state.filter);
     if (state.order_locked) meta += " \u00b7 ORDER LOCKED";
   }
@@ -1472,7 +1509,7 @@ void render_processes(Frame& frame, const Box& box, const Snapshot& snapshot,
     if (rows.empty()) {
       put(frame, area.x, area.y + 1, area.w,
           "no listening sockets owned by visible processes (permission-gated)",
-          make_style(ColorRole::Ghost), ascii);
+          make_style(ColorRole::Dim), ascii);
       return;
     }
     for (int i = 0; i < area.h - 1 && i < static_cast<int>(rows.size()); ++i) {
@@ -1499,7 +1536,9 @@ void render_processes(Frame& frame, const Box& box, const Snapshot& snapshot,
   const bool show_fds = columns.show_fds;
   const int name_width = columns.name_width;
   const auto sort_label = [&](std::string_view label, SortColumn column) {
-    if (state.sort != column) return std::string(label);
+    if (state.sort != column || state.order_locked || column == SortColumn::State) {
+      return std::string(label);
+    }
     return std::string(label) + (state.sort_descending ? "\u25bc" : "\u25b2");
   };
   const auto header_line = [&] {
@@ -1521,25 +1560,14 @@ void render_processes(Frame& frame, const Box& box, const Snapshot& snapshot,
         state.filter.empty()
             ? "no processes match the current lens"
             : std::format("no workloads match \"{}\" (Esc clears)", state.filter);
-    put(frame, area.x, area.y + 1, area.w, message, make_style(ColorRole::Ghost), ascii);
+    put(frame, area.x, area.y + 1, area.w, message, make_style(ColorRole::Dim), ascii);
     return;
   }
 
-  const int list_rows = std::max(0, area.h - 1);
-  int selected_index = -1;
-  for (int i = 0; i < static_cast<int>(rows.size()); ++i) {
-    if (rows[static_cast<std::size_t>(i)].pid.v == state.selected_pid.v) {
-      selected_index = i;
-      break;
-    }
-  }
-  if (selected_index < 0 && !rows.empty() && state.selected_pid.v == 0) selected_index = 0;
-  int first = std::max(0, state.scroll);
-  if (selected_index >= 0) {
-    if (selected_index < first) first = selected_index;
-    if (selected_index >= first + list_rows) first = selected_index - list_rows + 1;
-  }
-  first = clamp_int(first, 0, std::max(0, static_cast<int>(rows.size()) - list_rows));
+  const ProcViewport viewport = process_viewport(rows, state.selected_pid, area.h);
+  const int list_rows = viewport.rows;
+  const int selected_index = viewport.selected;
+  const int first = viewport.first;
   for (int i = 0; i < list_rows && first + i < static_cast<int>(rows.size()); ++i) {
     const int index = first + i;
     const auto& row = rows[static_cast<std::size_t>(index)];
@@ -1553,10 +1581,14 @@ void render_processes(Frame& frame, const Box& box, const Snapshot& snapshot,
     }
     const ColorRole row_bg = selected ? ColorRole::Selected : ColorRole::Panel;
     std::string name_prefix;
-    if (state.lens == Lens::Tree) name_prefix.assign(static_cast<std::size_t>(row.depth) * 2, ' ');
+    if (selected) name_prefix = ascii ? "> " : "\u25b8 ";
+    if (state.lens == Lens::Tree) {
+      name_prefix.append(static_cast<std::size_t>(row.depth) * 2, ' ');
+    }
     std::string base_name = name_prefix + row.name;
     if (row.count > 1) base_name += std::format(" ({})", row.count);
-    line.add(std::format("{:>7}  ", row.pid.v), make_style(ColorRole::Dim, row_bg));
+    line.add(std::format("{:>7}  ", row.pid.v),
+             make_style(selected ? ColorRole::Bright : ColorRole::Dim, row_bg));
     const int port_width = row.port.empty() ? 0 : display_width(row.port) + 1;
     if (port_width > 0 && display_width(base_name) + port_width <= name_width) {
       line.add(clip_text(base_name, name_width - port_width, ascii),
@@ -1576,7 +1608,12 @@ void render_processes(Frame& frame, const Box& box, const Snapshot& snapshot,
     }
     line.add(std::format("  {:>2}", cpu_state_text(row.state, ascii)),
              make_style(state_color(row.state), row_bg));
-    line.add(std::format(" {:>7.1f}", row.cpu), make_style(cpu_color(row.cpu), row_bg));
+    std::string cpu_field = fmt_percent(row.cpu, ascii);
+    if (const int width = display_width(cpu_field); width < 7) {
+      cpu_field.insert(0, static_cast<std::size_t>(7 - width), ' ');
+    }
+    line.add(" " + cpu_field,
+             make_style(cpu_color(row.cpu.value_or(0.0)), row_bg));
     line.add(std::format(" {:>7}", fmt_compact_bytes(row.mem.v)),
              make_style(ColorRole::Default, row_bg));
     if (show_delta) {
@@ -1605,7 +1642,7 @@ void render_processes(Frame& frame, const Box& box, const Snapshot& snapshot,
       }
       if (!delta.has_value()) {
         line.add(std::format(" {:>8}", std::string(dot(ascii))),
-                 make_style(ColorRole::Ghost, row_bg));
+                 make_style(selected ? ColorRole::Default : ColorRole::Dim, row_bg));
       } else {
         const long long magnitude = *delta < 0 ? -*delta : *delta;
         const std::string text = std::format("{}{}{}", *delta > 0 ? "+" : *delta < 0 ? "-" : " ",
@@ -1613,19 +1650,21 @@ void render_processes(Frame& frame, const Box& box, const Snapshot& snapshot,
                                              fmt_compact_bytes(static_cast<std::uint64_t>(magnitude)));
         line.add(std::format(" {:>8}", text),
                  make_style(*delta > 0 ? ColorRole::Warn
-                                       : *delta < 0 ? ColorRole::Good : ColorRole::Ghost,
+                                       : *delta < 0 ? ColorRole::Good : ColorRole::Dim,
                             row_bg));
       }
     }
     if (show_io) {
       line.add(std::format(" {:>10}", fmt_rate(row.io_bps, ascii)),
-               make_style(ColorRole::Dim, row_bg));
+               make_style(selected ? ColorRole::Default : ColorRole::Dim, row_bg));
     }
     if (show_fds) {
       const bool tight = row.fd_limit.has_value() && row.fds.has_value() &&
                          *row.fd_limit > 0 && *row.fds * 4 > *row.fd_limit * 3;
       line.add(std::format(" {:>11}", fmt_fd_ratio(row.fds, row.fd_limit, ascii)),
-               make_style(tight ? ColorRole::Warn : ColorRole::Dim, row_bg));
+               make_style(tight ? ColorRole::Warn : selected ? ColorRole::Default
+                                                             : ColorRole::Dim,
+                          row_bg));
     }
   }
 }
@@ -1664,9 +1703,9 @@ void render_topology(Frame& frame, const Box& box, const Snapshot& snapshot, boo
 
 void render_sensor_matrix(Frame& frame, const Box& box, const Snapshot& snapshot,
                           const CockpitState& state, bool ascii) {
-  const PanelContent area = draw_panel(frame, box, "FULL SENSOR MATRIX",
-                                       "/ filter (nvme, fan, hot)", state.focus == PanelId::Thermals,
-                                       ascii);
+  const std::string_view meta = box.w >= 70 ? "/ filter (nvme, fan, hot)" : "hwmon";
+  const PanelContent area =
+      draw_panel(frame, box, "FULL SENSOR MATRIX", meta, state.focus == PanelId::Thermals, ascii);
   if (!snapshot.sensors.available()) {
     put(frame, area.x, area.y, area.w,
         std::format("sensors {} ({})", to_string(snapshot.sensors.why()),
@@ -1713,21 +1752,38 @@ void render_sensor_matrix(Frame& frame, const Box& box, const Snapshot& snapshot
     if (a.warn != b.warn) return a.warn;
     return a.group < b.group;
   });
+  if (rows.empty()) {
+    put(frame, area.x, area.y, area.w,
+        state.filter.empty() ? "no sensors reported by this host"
+                             : std::format("no sensors match \"{}\" (Esc clears)", state.filter),
+        make_style(ColorRole::Dim), ascii);
+    return;
+  }
+  const bool show_max = area.w >= 72;
+  const bool show_crit = area.w >= 64;
+  const int group_w = std::clamp(area.w / 8, 6, 10);
+  // group + gap + name + gap + current + optional max/crit + "  STATUS"
+  const int fixed = group_w + 1 + 8 + 1 + (show_max ? 9 : 0) + (show_crit ? 9 : 0) + 8;
+  const int name_w = std::max(8, area.w - fixed);
+  std::string heading = std::format("{:<{}} {:<{}} {:>8}", "GROUP", group_w, "SENSOR", name_w,
+                                     "CURR");
+  if (show_max) heading += std::format(" {:>8}", "MAX");
+  if (show_crit) heading += std::format(" {:>8}", "CRIT");
+  heading += "  STATUS";
   Pen header(frame, area.x, area.y, area.w, ascii);
-  header.add(std::format("{:<10} {:<22} {:>8} {:>8} {:>8}  STATUS", "GROUP", "SENSOR", "CURR",
-                         "MAX", "CRIT"),
-             make_style(ColorRole::Dim));
+  header.add(heading, make_style(ColorRole::Dim));
   for (int i = 0; i < area.h - 1 && i < static_cast<int>(rows.size()); ++i) {
     const auto& row = rows[static_cast<std::size_t>(i)];
     Pen line(frame, area.x, area.y + 1 + i, area.w, ascii);
-    line.add(std::format("{:<10} ", clip_text(row.group, 10, ascii)),
+    line.add(std::format("{:<{}} ", clip_text(row.group, group_w, ascii), group_w),
              make_style(ColorRole::Dim));
-    line.add(std::format("{:<22} ", clip_text(row.name, 22, ascii)),
+    line.add(std::format("{:<{}} ", clip_text(row.name, name_w, ascii), name_w),
              make_style(row.hot ? ColorRole::Bright : ColorRole::Default));
     line.add(std::format("{:>8} ", row.current),
              make_style(row.hot ? ColorRole::Critical : row.warn ? ColorRole::Warn
                                                                   : ColorRole::Default));
-    line.add(std::format("{:>8} {:>8}  ", row.max, row.crit), make_style(ColorRole::Dim));
+    if (show_max) line.add(std::format("{:>8} ", row.max), make_style(ColorRole::Dim));
+    if (show_crit) line.add(std::format("{:>8} ", row.crit), make_style(ColorRole::Dim));
     line.add(row.hot ? "ALERT" : row.warn ? "WARN" : "OK",
              make_style(row.hot ? ColorRole::Critical : row.warn ? ColorRole::Warn
                                                                   : ColorRole::Good));
@@ -1750,63 +1806,36 @@ Box centered_box(const Box& area, int width, int height) {
 
 void draw_help(Frame& frame, const Box& area, const CockpitState& state, bool ascii) {
   draw_overlay_base(frame, area);
-  const Box box = centered_box(area, 104, 30);
-  const PanelContent content = draw_panel(frame, box, "UNIFIED KEYMAP", "zero-conflict", true, ascii);
+  const Box box = centered_box(area, 140, 34);
+  const PanelContent content =
+      draw_panel(frame, box, "UNIFIED KEYMAP", "j/k scroll", true, ascii);
   const std::string help = cockpit_help_text();
-  // Two columns: navigation on the left, triage/actions on the right. A blank
-  // line separates the groups in the generated text.
-  const auto split = help.find("\n\n");
-  const std::string left = split == std::string::npos ? help : help.substr(0, split);
-  const std::string right =
-      split == std::string::npos ? std::string{} : help.substr(split + 2);
-  const auto draw_column = [&](std::string_view text, int x, int y, int width) {
-    int row = y;
-    std::size_t pos = 0;
-    while (pos <= text.size() && row < y + content.h - 1) {
-      const auto nl = text.find('\n', pos);
-      const auto line = text.substr(pos, nl == std::string::npos ? text.size() - pos : nl - pos);
-      if (!line.empty()) {
-        const bool heading = line.starts_with("# ");
-        const auto shown = heading ? line.substr(2) : line;
-        put(frame, x, row, width, shown,
-            make_style(heading ? ColorRole::Accent : ColorRole::Default, ColorRole::Panel,
-                       heading),
-            ascii);
-      }
-      ++row;
-      if (nl == std::string::npos) break;
-      pos = nl + 1;
-    }
-  };
-  if (box.w >= 78) {
-    const int col_w = (content.w - 2) / 2;
-    draw_column(left, content.x, content.y, col_w);
-    draw_column(right, content.x + col_w + 2, content.y, col_w);
-  } else {
-    // Single column, scrollable.
-    std::string combined = left;
-    if (!right.empty()) combined += "\n\n" + right;
-    int row = content.y;
-    std::size_t pos = 0;
-    int line_no = 0;
-    while (pos <= combined.size() && row < content.y + content.h - 1) {
-      const auto nl = combined.find('\n', pos);
-      const auto line = combined.substr(pos, nl == std::string::npos ? combined.size() - pos
-                                                                    : nl - pos);
-      if (line_no >= state.overlay_scroll && !line.empty()) {
+  // Single column: the key column needs its alignment more than the overlay
+  // needs two panes, and a full-width line stops the descriptions from being
+  // clipped mid-word at 80 columns.
+  int row = content.y;
+  int line_no = 0;
+  std::size_t pos = 0;
+  while (pos <= help.size() && row < content.y + content.h - 1) {
+    const auto nl = help.find('\n', pos);
+    const auto line = help.substr(pos, nl == std::string::npos ? help.size() - pos : nl - pos);
+    if (line_no >= state.overlay_scroll) {
+      if (line.empty()) {
+        ++row;
+      } else {
         const bool heading = line.starts_with("# ");
         put(frame, content.x, row++, content.w, heading ? line.substr(2) : line,
             make_style(heading ? ColorRole::Accent : ColorRole::Default, ColorRole::Panel,
                        heading),
             ascii);
       }
-      ++line_no;
-      if (nl == std::string::npos) break;
-      pos = nl + 1;
     }
+    ++line_no;
+    if (nl == std::string::npos) break;
+    pos = nl + 1;
   }
-  put(frame, content.x, content.y + content.h - 1, content.w, "[Esc / ?] close",
-      make_style(ColorRole::Dim), ascii);
+  put(frame, content.x, content.y + content.h - 1, content.w,
+      "[Esc / ?] close   [j/k] scroll", make_style(ColorRole::Dim), ascii);
 }
 
 void draw_palette(Frame& frame, const Box& area, const CockpitState& state, bool ascii) {
@@ -1817,50 +1846,71 @@ void draw_palette(Frame& frame, const Box& area, const CockpitState& state, bool
   query.add(": ", make_style(ColorRole::Accent, ColorRole::Panel, true));
   query.add(state.palette_query.empty() ? std::string("type a command")
                                         : state.palette_query,
-            make_style(state.palette_query.empty() ? ColorRole::Ghost : ColorRole::Bright));
+            make_style(state.palette_query.empty() ? ColorRole::Dim : ColorRole::Bright));
   query.add("_", make_style(ColorRole::Accent));
   const auto commands = palette_commands();
   std::string filter = state.palette_query;
   std::transform(filter.begin(), filter.end(), filter.begin(),
                  [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-  int row = content.y + 1;
-  int shown = 0;
-  for (std::size_t i = 0; i < commands.size() && row < content.y + content.h; ++i) {
-    std::string label(commands[i].label);
-    std::string haystack = label;
-    std::transform(haystack.begin(), haystack.end(), haystack.begin(),
+  std::vector<const PaletteCommand*> matches;
+  for (const auto& command : commands) {
+    std::string label(command.label);
+    std::transform(label.begin(), label.end(), label.begin(),
                    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    if (!filter.empty() && haystack.find(filter) == std::string::npos) continue;
-    const bool selected = shown == state.palette_index;
+    if (filter.empty() || label.find(filter) != std::string::npos) matches.push_back(&command);
+  }
+  const int list_rows = std::max(0, content.h - 2);  // query row + hint row
+  const int first = std::clamp(
+      state.palette_index - list_rows + 1, 0,
+      std::max(0, static_cast<int>(matches.size()) - list_rows));
+  if (matches.empty()) {
+    put(frame, content.x, content.y + 1, content.w, "no commands match this query",
+        make_style(ColorRole::Dim), ascii);
+  }
+  int row = content.y + 1;
+  for (int i = first; i < static_cast<int>(matches.size()) && row < content.y + content.h - 1;
+       ++i) {
+    const bool selected = i == state.palette_index;
     if (selected) frame.fill_rect(content.x, row, content.w, 1,
                                   make_style(ColorRole::Default, ColorRole::Selected));
     Pen line(frame, content.x, row++, content.w, ascii);
-    line.add(std::format(" {}", label),
+    line.add(std::format(" {}", matches[static_cast<std::size_t>(i)]->label),
              make_style(selected ? ColorRole::Bright : ColorRole::Default,
                         selected ? ColorRole::Selected : ColorRole::Panel, selected));
-    line.right(std::string(commands[i].hint) + " ",
-               make_style(ColorRole::Dim, selected ? ColorRole::Selected : ColorRole::Panel));
-    ++shown;
+    line.right(std::string(matches[static_cast<std::size_t>(i)]->hint) + " ",
+               make_style(selected ? ColorRole::Default : ColorRole::Dim,
+                          selected ? ColorRole::Selected : ColorRole::Panel));
   }
   put(frame, content.x, content.y + content.h - 1, content.w,
-      "Up/Down select · Enter run · Esc close", make_style(ColorRole::Ghost), ascii);
+      "Up/Down select · Enter run · Esc close", make_style(ColorRole::Dim), ascii);
 }
 
 void draw_confirm(Frame& frame, const Box& area, const CockpitState& state, bool ascii) {
   draw_overlay_base(frame, area);
-  const Box box = centered_box(area, 72, 10);
+  const Box box = centered_box(area, 80, 11);
   const PanelContent content =
       draw_panel(frame, box, "SAFE PROCESS SIGNAL", state.signal_target, true, ascii);
   put(frame, content.x, content.y, content.w,
-      "This sends a real signal to the selected process. Verify the target.", 
+      "This sends a real signal. Verify the target before acting.",
       make_style(ColorRole::Warn), ascii);
   if (!state.signal_target.empty()) {
     put(frame, content.x, content.y + 1, content.w, state.signal_target,
         make_style(ColorRole::Bright, ColorRole::Panel, true), ascii);
   }
+  if (state.signal_critical) {
+    put(frame, content.x, content.y + 2, content.w,
+        "! Critical system/desktop process: this can end your session.",
+        make_style(ColorRole::Critical, ColorRole::Panel, true), ascii);
+  }
+  // Reserve separate rows so every action and cancel stay visible at 50x10.
   put(frame, content.x, content.y + 3, content.w,
-      "[t] SIGTERM   [s] freeze/resume (SIGSTOP/SIGCONT)   [k] SIGKILL   [Esc] cancel",
+      "[t] SIGTERM   [s] freeze/resume (SIGSTOP/SIGCONT)",
       make_style(ColorRole::Dim), ascii);
+  put(frame, content.x, content.y + 4, content.w,
+      "[K] SIGKILL (destructive, cannot be caught)",
+      make_style(ColorRole::Critical), ascii);
+  put(frame, content.x, content.y + content.h - 1, content.w, "[Esc] cancel",
+      make_style(ColorRole::Accent), ascii);
 }
 
 void draw_explain(Frame& frame, const Box& box, const Snapshot& snapshot, const Diagnosis& diagnosis,
@@ -1870,16 +1920,18 @@ void draw_explain(Frame& frame, const Box& box, const Snapshot& snapshot, const 
   const PanelContent content = draw_panel(frame, drawer, "EXPLAIN", "offline", true, ascii);
   int y = content.y;
   const auto line = [&](std::string_view text, Style style) {
-    if (y >= content.y + content.h) return;
+    if (y >= content.y + content.h - 1) return;
     for (const auto& wrapped : wrap_text(text, content.w)) {
-      if (y >= content.y + content.h) return;
+      if (y >= content.y + content.h - 1) return;
       put(frame, content.x, y++, content.w, wrapped, style, ascii);
     }
   };
   const ColorRole level = diagnosis.level == HealthLevel::Critical
                               ? ColorRole::Critical
-                              : diagnosis.level == HealthLevel::Warning ? ColorRole::Warn
-                                                                        : ColorRole::Good;
+                              : diagnosis.level == HealthLevel::Warning
+                                    ? ColorRole::Warn
+                                    : diagnosis.level == HealthLevel::Unknown ? ColorRole::Dim
+                                                                              : ColorRole::Good;
   line(diagnosis.label, make_style(level, ColorRole::Panel, true));
   line(diagnosis.reason, make_style(ColorRole::Default));
   if (!diagnosis.action.empty()) line("\u2192 " + diagnosis.action, make_style(ColorRole::Accent));
@@ -1887,18 +1939,18 @@ void draw_explain(Frame& frame, const Box& box, const Snapshot& snapshot, const 
   line("EVIDENCE", make_style(ColorRole::Accent, ColorRole::Panel, true));
   const std::string evidence = cockpit_explain_text(snapshot, ascii);
   std::size_t pos = 0;
-  while (pos <= evidence.size() && y < content.y + content.h) {
+  while (pos <= evidence.size() && y < content.y + content.h - 1) {
     const auto nl = evidence.find('\n', pos);
     const auto row = evidence.substr(pos, nl == std::string::npos ? evidence.size() - pos
                                                                   : nl - pos);
-    if (y >= content.y + content.h) break;
+    if (y >= content.y + content.h - 1) break;
     put(frame, content.x, y++, content.w, row, make_style(ColorRole::Dim), ascii);
     if (nl == std::string::npos) break;
     pos = nl + 1;
   }
   (void)state;
   put(frame, content.x, content.y + content.h - 1, content.w, "[Esc] close",
-      make_style(ColorRole::Ghost), ascii);
+      make_style(ColorRole::Dim), ascii);
 }
 
 void draw_inspect(Frame& frame, const Box& box, const Snapshot& snapshot,
@@ -1922,7 +1974,7 @@ void draw_inspect(Frame& frame, const Box& box, const Snapshot& snapshot,
   }
   int y = content.y;
   const auto kv = [&](std::string_view key, std::string value, ColorRole role = ColorRole::Default) {
-    if (y >= content.y + content.h) return;
+    if (y >= content.y + content.h - 1) return;
     Pen row(frame, content.x, y++, content.w, ascii);
     row.add(std::format("{:<12} ", key), make_style(ColorRole::Dim));
     row.add(clip_text(value, std::max(4, content.w - 14), ascii), make_style(role));
@@ -1940,7 +1992,7 @@ void draw_inspect(Frame& frame, const Box& box, const Snapshot& snapshot,
          ? ColorRole::Warn
          : ColorRole::Default);
   kv("Listening Port", selected->port.empty() ? "none" : selected->port,
-     selected->port.empty() ? ColorRole::Ghost : ColorRole::Accent);
+     selected->port.empty() ? ColorRole::Dim : ColorRole::Accent);
   kv("cgroup", selected->container.empty() ? (selected->cgroup.empty() ? std::string(dash(ascii))
                                                                        : selected->cgroup)
                                             : selected->container);
@@ -1955,7 +2007,7 @@ void draw_inspect(Frame& frame, const Box& box, const Snapshot& snapshot,
       state.inspect_pid.v == selected->pid.v ? state.inspect_command : std::string{};
   if (command.empty()) {
     put(frame, content.x, y++, content.w, "— (permission denied or unavailable)",
-        make_style(ColorRole::Ghost), ascii);
+        make_style(ColorRole::Dim), ascii);
   } else {
     for (const auto& wrapped : wrap_text(command, content.w)) {
       if (y >= content.y + content.h - 1) break;
@@ -1963,7 +2015,7 @@ void draw_inspect(Frame& frame, const Box& box, const Snapshot& snapshot,
     }
   }
   put(frame, content.x, content.y + content.h - 1, content.w, "[x] signal  [Esc] close",
-      make_style(ColorRole::Ghost), ascii);
+      make_style(ColorRole::Dim), ascii);
 }
 
 void draw_toast(Frame& frame, const Box& area, const CockpitState& state, bool ascii) {
@@ -1991,20 +2043,6 @@ Breakpoint breakpoint_for(int width, int height) {
 
 bool panel_focusable(PanelId panel) { return panel_focus_index(panel) >= 0; }
 
-std::string_view panel_title(PanelId panel) {
-  switch (panel) {
-    case PanelId::Cpu: return "CPU";
-    case PanelId::Gpu: return "GPU";
-    case PanelId::Memory: return "MEMORY";
-    case PanelId::Disk: return "STORAGE";
-    case PanelId::Network: return "NETWORK";
-    case PanelId::Processes: return "WORKLOADS";
-    case PanelId::Thermals: return "THERMALS & POWER";
-    case PanelId::Ports: return "LISTENING PORTS";
-    case PanelId::Topology: return "TOPOLOGY & POWER";
-    default: return "";
-  }
-}
 
 std::vector<PanelId> focus_order(const CockpitPlan& plan) {
   std::vector<PanelId> order;
@@ -2044,8 +2082,8 @@ CockpitPlan plan_cockpit(int width, int height, const Snapshot& snapshot,
       snapshot.sensors.available() &&
       (!snapshot.sensors->temps.empty() || snapshot.sensors->battery.has_value());
 
-  const Diagnosis diagnosis = diagnose(snapshot);
-  plan.has_triage = diagnosis.level != HealthLevel::Nominal;
+  plan.diagnosis = diagnose(snapshot);
+  plan.has_triage = plan.diagnosis.level != HealthLevel::Nominal;
   plan.has_replay = state.replay;
 
   int y = 0;
@@ -2097,7 +2135,7 @@ CockpitPlan plan_cockpit(int width, int height, const Snapshot& snapshot,
       const auto cols = split_columns(ws, {50, 50});
       add(PanelId::Disk, cols[0]);
       add(PanelId::Ports, cols[1]);
-    } else if (ws.h >= 12) {
+    } else if (ws.h >= 8) {
       const auto rows = split_stacked(ws, {ws.h / 2, ws.h - ws.h / 2});
       add(PanelId::Disk, rows[0]);
       add(PanelId::Ports, rows[1]);
@@ -2153,9 +2191,10 @@ CockpitPlan plan_cockpit(int width, int height, const Snapshot& snapshot,
     add(PanelId::Memory, mid_cols[0]);
     add(PanelId::Disk, mid_cols[1]);
     const int y2 = ws.y + cpu_h + mid_h;
-    if (rest >= 10) {
-      add(PanelId::Network, Box{ws.x, y2, ws.w, 5});
-      add(PanelId::Processes, Box{ws.x, y2 + 5, ws.w, rest - 5});
+    if (rest >= 7) {
+      const int net_h = std::min(5, std::max(3, rest / 2));
+      add(PanelId::Network, Box{ws.x, y2, ws.w, net_h});
+      add(PanelId::Processes, Box{ws.x, y2 + net_h, ws.w, rest - net_h});
     } else {
       add(PanelId::Processes, Box{ws.x, y2, ws.w, rest});
     }
@@ -2186,23 +2225,84 @@ CockpitPlan plan_cockpit(int width, int height, const Snapshot& snapshot,
   return plan;
 }
 
+ProcViewport process_viewport(const std::vector<ProcRow>& rows, Pid selected,
+                              int area_height) {
+  ProcViewport view;
+  view.rows = std::max(0, area_height - 1);
+  for (int i = 0; i < static_cast<int>(rows.size()); ++i) {
+    if (rows[static_cast<std::size_t>(i)].pid.v == selected.v) {
+      view.selected = i;
+      break;
+    }
+  }
+  if (view.selected < 0 && !rows.empty() && selected.v == 0) view.selected = 0;
+  int first = 0;
+  if (view.selected >= 0) {
+    if (view.selected < first) first = view.selected;
+    if (view.selected >= first + view.rows) first = view.selected - view.rows + 1;
+  }
+  view.first = std::clamp(first, 0, std::max(0, static_cast<int>(rows.size()) - view.rows));
+  return view;
+}
+
+namespace {
+bool contains_lowered(std::string_view value, std::string_view lowered_query) {
+  std::string lowered(value);
+  std::transform(lowered.begin(), lowered.end(), lowered.begin(),
+                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  return lowered.find(lowered_query) != std::string::npos;
+}
+
+bool process_matches(const ProcessSample& process, std::string_view query) {
+  if (query.empty()) return true;
+  std::string lowered(query);
+  std::transform(lowered.begin(), lowered.end(), lowered.begin(),
+                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  // PRD token semantics: ":port" matches the owned listening port, "@name"
+  // matches the container/cgroup; everything else is a general substring.
+  if (lowered.front() == ':') {
+    return contains_lowered(process.port, lowered);
+  }
+  if (lowered.front() == '@') {
+    return contains_lowered(process.container, lowered.substr(1));
+  }
+  return contains_lowered(process.name, lowered) ||
+         contains_lowered(std::to_string(process.pid.v), lowered) ||
+         contains_lowered(process.user, lowered) || contains_lowered(process.port, lowered) ||
+         contains_lowered(process.container, lowered);
+}
+}  // namespace
+
+std::vector<ProcRow> build_port_rows(const Snapshot& snapshot, const CockpitState& state) {
+  std::vector<ProcRow> rows;
+  if (!snapshot.processes.available()) return rows;
+  for (const auto& process : (*snapshot.processes)->all) {
+    if (process.kernel_thread && !state.show_kernel) continue;
+    if (process.port.empty()) continue;
+    if (!process_matches(process, state.filter)) continue;
+    ProcRow row;
+    row.pid = process.pid;
+    row.name = process.name;
+    row.user = process.user;
+    row.state = process.state_char;
+    row.cpu = process.cpu_percent.value_or(0.0);
+    row.mem = process.rss;
+    row.port = process.port;
+    row.container = process.container;
+    rows.push_back(std::move(row));
+  }
+  std::sort(rows.begin(), rows.end(), [](const ProcRow& a, const ProcRow& b) {
+    return a.port < b.port;
+  });
+  return rows;
+}
+
 std::vector<ProcRow> build_process_rows(const Snapshot& snapshot, const CockpitState& state) {
   std::vector<ProcRow> rows;
   if (!snapshot.processes.available()) return rows;
   const ProcessSummary& processes = **snapshot.processes;
-  std::string query = state.filter;
-  std::transform(query.begin(), query.end(), query.begin(),
-                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-  const auto matches = [&query](const ProcessSample& process) {
-    if (query.empty()) return true;
-    const auto has = [&query](std::string_view value) {
-      std::string lowered(value);
-      std::transform(lowered.begin(), lowered.end(), lowered.begin(),
-                     [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-      return lowered.find(query) != std::string::npos;
-    };
-    return has(process.name) || has(std::to_string(process.pid.v)) || has(process.user) ||
-           has(process.port) || has(process.container);
+  const auto matches = [&state](const ProcessSample& process) {
+    return process_matches(process, state.filter);
   };
   const auto allowed = [&state](const ProcessSample& process) {
     return state.show_kernel || !process.kernel_thread;
@@ -2223,7 +2323,7 @@ std::vector<ProcRow> build_process_rows(const Snapshot& snapshot, const CockpitS
         row.name = process.name;
         row.user = process.user;
         row.state = process.state_char;
-        row.cpu = process.cpu_percent.value_or(0.0);
+        row.cpu = process.cpu_percent;
         row.mem = process.rss;
         row.io_bps = process.io_bps;
         row.fds = process.fds;
@@ -2234,7 +2334,13 @@ std::vector<ProcRow> build_process_rows(const Snapshot& snapshot, const CockpitS
         groups.push_back(Group{std::move(row), groups.size()});
       } else {
         auto& row = groups[found_it->second].row;
-        row.cpu += process.cpu_percent.value_or(0.0);
+        // A group total is only meaningful if every member has a rate. A new
+        // process without a window must not silently read as zero.
+        if (row.cpu.has_value() && process.cpu_percent.has_value()) {
+          *row.cpu += *process.cpu_percent;
+        } else {
+          row.cpu.reset();
+        }
         row.mem.v += process.rss.v;
         if (process.io_bps.has_value()) {
           row.io_bps = row.io_bps.value_or(0.0) + *process.io_bps;
@@ -2260,7 +2366,7 @@ std::vector<ProcRow> build_process_rows(const Snapshot& snapshot, const CockpitS
       row.name = process.name;
       row.user = process.user;
       row.state = process.state_char;
-      row.cpu = process.cpu_percent.value_or(0.0);
+      row.cpu = process.cpu_percent;
       row.mem = process.rss;
       row.io_bps = process.io_bps;
       row.fds = process.fds;
@@ -2332,9 +2438,12 @@ std::vector<ProcRow> build_process_rows(const Snapshot& snapshot, const CockpitS
     const auto compare = [&](const ProcRow& a, const ProcRow& b) {
       int cmp = 0;
       switch (state.sort) {
-        case SortColumn::Cpu:
-          cmp = a.cpu < b.cpu ? -1 : a.cpu > b.cpu ? 1 : 0;
+        case SortColumn::Cpu: {
+          const double cpu_a = a.cpu.value_or(-1.0);
+          const double cpu_b = b.cpu.value_or(-1.0);
+          cmp = cpu_a < cpu_b ? -1 : cpu_a > cpu_b ? 1 : 0;
           break;
+        }
         case SortColumn::Memory:
           cmp = a.mem.v < b.mem.v ? -1 : a.mem.v > b.mem.v ? 1 : 0;
           break;
@@ -2392,12 +2501,6 @@ std::vector<ProcRow> build_process_rows(const Snapshot& snapshot, const CockpitS
   return rows;
 }
 
-const ProcRow* selected_row(const std::vector<ProcRow>& rows, Pid selected) {
-  for (const auto& row : rows) {
-    if (row.pid.v == selected.v) return &row;
-  }
-  return nullptr;
-}
 
 std::optional<SortColumn> process_sort_column_at(int area_width, int offset, bool with_delta) {
   const ProcColumnLayout columns = proc_columns(area_width, with_delta);
@@ -2425,10 +2528,11 @@ std::string cockpit_help_text() {
       "# NAVIGATION (ALL PANELS)\n"
       "Tab / Shift+Tab       cycle panel focus\n"
       "g + c/u/m/s/n/p/t     jump to a panel\n"
-      "Up/Down or j/k        move cursor\n"
-      "Left/Right or h/l     expand or move core\n"
-      "[ / ]                 cycle lens or CPU view\n"
-      "Enter or z            zoom focused panel\n"
+      "Up/Down or j/k        move in a core/process/port list\n"
+      "Left/Right or h/l     move the selected core\n"
+      "[ / ]                 cycle lens, CPU view, or replay offset\n"
+      "z                     zoom the focused panel (Esc restores)\n"
+      "Enter                 zoom; workloads/ports: open Inspect\n"
       "1-4                   switch workspace\n"
       "Esc                   step back: modal, drawer, filter, lock, zoom\n"
       "\n"
@@ -2436,10 +2540,12 @@ std::string cockpit_help_text() {
       "/ or Ctrl+F           universal filter\n"
       ": or Ctrl+P           command palette\n"
       "e / i                 explain / inspect drawer\n"
-      "x                     safe process signal\n"
+      "x then t/s/K          SIGTERM / stop-or-resume / SIGKILL\n"
       "p                     time-travel replay\n"
       "b / t / ?             baseline / theme / help\n"
-      "q or Ctrl+C           quit\n";
+      "Space                 pause or resume\n"
+      "s                     next sort column (workloads)\n"
+      "q or Ctrl+C           quit when no modal is open\n";
 }
 
 std::span<const PaletteCommand> palette_commands() {
@@ -2565,7 +2671,7 @@ Frame build_cockpit(int width, int height, const Snapshot& snapshot, const Cockp
         ascii);
     return frame;
   }
-  const Diagnosis diagnosis = diagnose(snapshot);
+  const Diagnosis& diagnosis = plan.diagnosis;
   draw_topbar(frame, plan.topbar, snapshot, state, diagnosis, ascii);
   if (plan.has_triage) draw_triage_bar(frame, plan.triage, diagnosis, ascii);
   if (plan.has_replay) draw_replay_bar(frame, plan.replay, state, ascii);
@@ -2595,7 +2701,8 @@ Frame build_cockpit(int width, int height, const Snapshot& snapshot, const Cockp
     }
   }
 
-  if (plan.bp == Breakpoint::XS && state.workspace == 1 && plan.workspace.h >= 2) {
+  if (plan.bp == Breakpoint::XS && state.workspace == 1 && state.zoom == PanelId::Canvas &&
+      plan.workspace.h >= 2) {
     draw_xs_summary(frame, Box{plan.workspace.x, plan.workspace.y, plan.workspace.w, 1},
                     snapshot, ascii);
   }
@@ -2608,10 +2715,11 @@ Frame build_cockpit(int width, int height, const Snapshot& snapshot, const Cockp
       line.add("/ ", make_style(ColorRole::Accent, ColorRole::Elevated, true));
       line.add(state.filter.empty() ? std::string("filter the active workspace (e.g. :3000, @ctr, nvme, core 12)")
                                     : state.filter,
-               make_style(state.filter.empty() ? ColorRole::Ghost : ColorRole::Bright,
+               make_style(state.filter.empty() ? ColorRole::Dim : ColorRole::Bright,
                           ColorRole::Elevated));
       line.add("_", make_style(ColorRole::Accent, ColorRole::Elevated));
-      line.right("Enter apply \u00b7 Esc clear", make_style(ColorRole::Dim, ColorRole::Elevated));
+      line.right(plan.bottom_bar.w >= 80 ? "Enter apply \u00b7 Esc clear" : "Enter/Esc",
+                 make_style(ColorRole::Dim, ColorRole::Elevated));
     } else {
       frame.fill_rect(plan.bottom_bar.x, plan.bottom_bar.y, plan.bottom_bar.w, 1,
                       make_style(ColorRole::Default, ColorRole::Elevated));
@@ -2623,7 +2731,7 @@ Frame build_cockpit(int width, int height, const Snapshot& snapshot, const Cockp
       for (const auto& [key, label] : jumps) {
         line.add(std::format(" {} {} ", key, label), make_style(ColorRole::Dim, ColorRole::Elevated));
       }
-      line.add(" Esc cancel", make_style(ColorRole::Ghost, ColorRole::Elevated));
+      line.add(" Esc cancel", make_style(ColorRole::Dim, ColorRole::Elevated));
     }
   }
   draw_footer(frame, plan.footer, state, ascii);

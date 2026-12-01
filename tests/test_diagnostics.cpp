@@ -172,3 +172,12 @@ VT_TEST(diagnose_thermal_uses_hot_flag_not_only_temperature) {
   s.sensors = Metric<SensorSet>::ok(std::move(sensors), kFakeSource);
   VT_CHECK(diagnose(s).level == HealthLevel::Nominal);
 }
+
+VT_TEST(diagnose_with_no_evidence_is_unknown_not_nominal) {
+  const Snapshot empty;
+  const Diagnosis d = diagnose(empty);
+  VT_CHECK(d.level == HealthLevel::Unknown);
+  VT_CHECK_EQ(d.label, std::string{"● NO DATA"});
+  VT_CHECK(d.reason.find("no health claim") != std::string::npos);
+  VT_CHECK(!d.culprit.has_value());
+}

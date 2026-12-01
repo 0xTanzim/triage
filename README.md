@@ -5,7 +5,7 @@ declarative health verdict with a named culprit, and evidence you can inspect.
 Zero third-party dependencies, C++26, Linux, no root required.
 
 `triage` is read-only by construction. The single exception is a signal the
-operator explicitly confirms for one selected process (`x` → `t`/`s`/`k`,
+operator explicitly confirms for one selected process (`x` → `t`/`s`/`K`,
 with pid + start-time verification); the monitor never changes priorities,
 mounts anything, opens sockets, or writes to another process on its own.
 
@@ -14,8 +14,8 @@ mounts anything, opens sockets, or writes to another process on its own.
 | Area | State |
 |---|---|
 | Linux x86_64 (glibc) | **verified**: Fedora 44, GCC 16.2.1, CMake 4.3.0 — dev, strict, fallbacks, ASan/UBSan/TSan |
-| Linux x86_64 (musl, static) | **verified**: Alpine edge, GCC 15.2 — 221 tests, static-pie, runs on the host |
-| NVIDIA telemetry | optional: NVML is opened per poll with `dlopen`; absent library means the GPU card simply reports why |
+| Linux x86_64 (musl, static) | **verified**: Alpine edge, GCC 15.2 — 222 tests, static-pie, runs on the host |
+| NVIDIA telemetry | opt-in: `TRIAGE_ENABLE_NVML=1` loads NVML once at runtime for live util/VRAM/temp/power; default-off keeps RSS in budget and avoids a vendor descriptor leak |
 | macOS / other platforms | **not implemented** — no adapter exists and none is claimed |
 | Remote CI | workflow is ready (`.github/workflows/ci.yml`), but this repository has no remote, so no remote run has happened |
 
@@ -43,7 +43,7 @@ Release:
 
 ```sh
 cmake --preset release && cmake --build --preset release
-# build/release/triage is ~1.02 MiB; stripped ~0.93 MiB
+# build/release/triage is ~0.97 MiB; stripped ~0.86 MiB
 ```
 
 ## Usage
@@ -93,7 +93,7 @@ the minimum size.
 | `e` | explain drawer: why the current verdict, with measured evidence |
 | `i` | inspect drawer: selected process details and command line |
 | `f` | focus the diagnosed culprit |
-| `x` then `t`/`s`/`k` | confirmed SIGTERM / SIGSTOP-or-SIGCONT / SIGKILL |
+| `x` then `t`/`s`/`K` | confirmed SIGTERM / SIGSTOP-or-SIGCONT / SIGKILL |
 | `p`, `[`/`]` | time-travel replay over the last 60 snapshots |
 | `b` | baseline diff (CPU, memory, per-process RSS) |
 | `s` | next sort column (click the active header to flip direction) |
@@ -151,9 +151,10 @@ src/terminal     the only module that emits escape sequences
   starttime)`, refuses PID 1/2 and itself, and uses `pidfd_open` +
   `pidfd_send_signal` so a recycled PID cannot be hit. It falls back to `kill`
   only when pidfd syscalls are unavailable (`ENOSYS`).
-- **Optional vendor telemetry.** NVML is loaded at runtime, queried once, then
-  unloaded; `TRIAGE_DISABLE_NVML=1` opts out. No vendor headers or build-time
-  dependency.
+- **Optional vendor telemetry.** `TRIAGE_ENABLE_NVML=1` loads NVML once per
+  process and queries it on the GPU tier. Unloading/reloading driver 580 leaked
+  an eventfd per poll, so the default is off; DRM/procfs still identify the
+  adapter. No vendor headers or build-time dependency.
 
 ## Performance (measured, not claimed)
 
@@ -162,24 +163,24 @@ Release binary, 140×40 pty, 1 s sampling, 30 s window, on this Fedora 44 host
 
 | Configuration | CPU (one core) | RSS |
 |---|---|---|
-| NVML enabled (per-poll load/unload) | **0.60%** | 10.5 → 12.3 MiB |
-| `TRIAGE_DISABLE_NVML=1` | **0.50%** | 6.4 → 8.25 MiB |
+| default (no NVML) | **0.63–0.83%** | 6.4 → 8.1 MiB |
+| `TRIAGE_ENABLE_NVML=1` (load once) | measured separately: ~1.0% under exercise | 25 → 29 MiB, constant fds |
 
-The PRD target is <0.5% of one core. It is met without vendor telemetry and is
-0.1 point above it with NVML on this busy host. The dominant cost is the
-mandatory `/proc` sweep (438 processes every 5 s), not rendering (~0.4 ms per
-frame). Memory stays under the 15 MiB budget in both cases; the per-poll NVML
-unload is what keeps it there (keeping the library resident measured ~27 MiB).
-These are host-specific measurements, not a portable guarantee.
+The PRD target is <0.5% of one core. Default mode is ~0.13 points above it on
+this busy 438-process host; the dominant cost is the mandatory `/proc` sweep,
+not rendering. NVML is opt-in because loading it adds ~20 MiB RSS, which breaks
+the 15 MiB budget; with it enabled the descriptor table stays flat (the
+previous per-poll load/unload leaked one eventfd every 15 s). These are
+host-specific measurements, not a portable guarantee.
 
 ## Verification
 
-- **221 unit tests** on dev, strict (`-Werror`), fallbacks, ASan, UBSan and TSan.
-- **79 pty checks** on dev, strict, fallbacks, release and ASan: workspaces,
+- **222 unit tests** on dev, strict (`-Werror`), fallbacks, ASan, UBSan and TSan.
+- **83 pty checks** on dev, strict, fallbacks, release and ASan: workspaces,
   filter, sort, overlays, replay, baseline, zoom, themes, mouse probe/click,
   four breakpoints including below-minimum, ASCII purity, signal-safe terminal
   restore, and startup-fault restoration.
-- **musl-static**: 221 tests inside Alpine edge, static-pie artifact verified on
+- **musl-static**: 222 tests inside Alpine edge, static-pie artifact verified on
   the host, `--version` reports C++26.
 - Guardrails fail on planted violations: parser purity, escape confinement,
   layer direction, no environment reads, no privileged operations (the single
@@ -204,5 +205,4 @@ results, and the defects this process caught.
 The product and interaction reference is the v3 blueprint bundle:
 [PRD](docs/blueprint-v3/specs/PRD.md),
 [UX spec](docs/blueprint-v3/specs/UX_ARCHITECTURE_SPEC.md),
-[interactive prototype](docs/blueprint-v3/prototype/index.html), and
-[handoff](docs/blueprint-v3/AGENT_HANDOFF.md).
+[interactive prototype](docs/blueprint-v3/prototype/index.html).

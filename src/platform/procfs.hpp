@@ -10,7 +10,7 @@
 #include "domain/samples.hpp"
 #include "platform/fd.hpp"
 
-#if VITALS_HAS_GENERATOR
+#if TRIAGE_HAS_GENERATOR
 #include <generator>
 #endif
 
@@ -20,7 +20,7 @@ UniqueFd open_proc_dir();
 
 Result<std::string> read_proc_entry(int dirfd, std::string_view name, SourceId id);
 
-#if VITALS_HAS_GENERATOR
+#if TRIAGE_HAS_GENERATOR
 std::generator<Pid> enumerate_pids();
 #else
 std::vector<Pid> enumerate_pids();
