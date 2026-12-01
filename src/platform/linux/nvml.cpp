@@ -1,6 +1,7 @@
 #include "platform/linux/nvml.hpp"
 
 #include <dlfcn.h>
+#include <unistd.h>
 
 #include <array>
 #include <cstdint>
@@ -37,9 +38,9 @@ T symbol(void* library, const char* name) {
 
 // One library load for the whole process. The vendor library maps roughly
 // 20 MiB and, when unloaded and reloaded, leaks an eventfd per cycle (observed
-// on driver 580.196.07). Live NVML telemetry therefore requires an explicit
-// opt-in: default-off keeps the product's memory footprint and descriptor
-// table bounded, and the DRM/procfs sources still identify the adapter.
+// on driver 580.196.07). It is therefore loaded once and deliberately never
+// unloaded; a host that needs the smallest possible footprint can set
+// TRIAGE_DISABLE_NVML=1 and keep the DRM/procfs identity-only path.
 struct Session {
   void* handle{nullptr};
   void (*shutdown)(){nullptr};
@@ -56,7 +57,11 @@ struct Session {
 Session& session() {
   static Session loaded = [] {
     Session s;
-    if (std::getenv("TRIAGE_ENABLE_NVML") == nullptr) return s;
+    if (std::getenv("TRIAGE_DISABLE_NVML") != nullptr) return s;
+    // A leftover vendor library on an Intel-only host must not map ~20 MiB
+    // for nothing. The NVIDIA kernel interface creates this node when a GPU
+    // is actually usable.
+    if (::access("/dev/nvidiactl", F_OK) != 0) return s;
     for (const char* name : {"libnvidia-ml.so.1", "libnvidia-ml.so"}) {
       s.handle = ::dlopen(name, RTLD_NOW | RTLD_LOCAL);
       if (s.handle != nullptr) break;
@@ -94,7 +99,7 @@ Session& session() {
 
 Metric<std::vector<GpuInfo>> nvml_gpus() {
   static constexpr SourceId kSource{
-      "libnvidia-ml.so (set TRIAGE_ENABLE_NVML=1 for live NVIDIA telemetry)"};
+      "libnvidia-ml.so (set TRIAGE_DISABLE_NVML=1 to skip the vendor library)"};
   Session& s = session();
   if (!s.ready) return Metric<std::vector<GpuInfo>>::absent(Availability::NotExposed, kSource);
 

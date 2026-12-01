@@ -3,10 +3,49 @@
 #include <unistd.h>
 
 #include <cerrno>
+#include <cstddef>
 #include <format>
+#include <string>
+#include <string_view>
 
 namespace vt {
 namespace {
+
+// OSC 52 requires the payload in base64. The alphabet and padding are fixed by
+// RFC 4648; keeping the encoder here avoids a dependency for the one explicit
+// copy action in the product.
+std::string base64_encode(std::string_view text) {
+  static constexpr char kAlphabet[] =
+      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  std::string out;
+  out.reserve((text.size() + 2) / 3 * 4);
+  std::size_t i = 0;
+  while (i + 3 <= text.size()) {
+    const int a = static_cast<unsigned char>(text[i]);
+    const int b = static_cast<unsigned char>(text[i + 1]);
+    const int c = static_cast<unsigned char>(text[i + 2]);
+    out.push_back(kAlphabet[a >> 2]);
+    out.push_back(kAlphabet[((a & 0x03) << 4) | (b >> 4)]);
+    out.push_back(kAlphabet[((b & 0x0F) << 2) | (c >> 6)]);
+    out.push_back(kAlphabet[c & 0x3F]);
+    i += 3;
+  }
+  const std::size_t remaining = text.size() - i;
+  if (remaining == 1) {
+    const int a = static_cast<unsigned char>(text[i]);
+    out.push_back(kAlphabet[a >> 2]);
+    out.push_back(kAlphabet[(a & 0x03) << 4]);
+    out.append("==");
+  } else if (remaining == 2) {
+    const int a = static_cast<unsigned char>(text[i]);
+    const int b = static_cast<unsigned char>(text[i + 1]);
+    out.push_back(kAlphabet[a >> 2]);
+    out.push_back(kAlphabet[((a & 0x03) << 4) | (b >> 4)]);
+    out.push_back(kAlphabet[(b & 0x0F) << 2]);
+    out.push_back('=');
+  }
+  return out;
+}
 
 void append_cup(std::string& out, int x, int y) {
   out.append(std::format("\x1b[{};{}H", y + 1, x + 1));
@@ -126,6 +165,16 @@ bool write_all(int fd, std::string_view data) {
     written += static_cast<std::size_t>(n);
   }
   return true;
+}
+
+bool copy_to_clipboard(int fd, std::string_view text) {
+  if (text.empty()) return true;
+  std::string sequence;
+  sequence.reserve(text.size() * 4 / 3 + 8);
+  sequence.append("\x1b]52;c;");
+  sequence.append(base64_encode(text));
+  sequence.push_back('\a');  // BEL terminates the OSC string; terminals accept it
+  return write_all(fd, sequence);
 }
 
 }  // namespace vt

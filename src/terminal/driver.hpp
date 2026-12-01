@@ -24,4 +24,8 @@ std::string synchronized_output(std::string_view frame_bytes);
 // writes. Intended for the frame writer and the terminal guard.
 bool write_all(int fd, std::string_view data);
 
+// Explicit user-requested copy (managed-service stop command). Emits OSC 52
+// with a base64 payload; terminals that disable clipboard writes ignore it.
+bool copy_to_clipboard(int fd, std::string_view text);
+
 }  // namespace vt

@@ -32,6 +32,20 @@ inline ProcessSample process(int pid, std::string name, double cpu, std::uint64_
   return p;
 }
 
+inline PortSample port_sample(std::uint16_t port, Pid pid, std::uint64_t starttime,
+                              std::string process, std::string user, bool udp = false,
+                              bool mapped = true) {
+  PortSample sample;
+  sample.port = port;
+  sample.pid = pid;
+  sample.starttime = starttime;
+  sample.process = std::move(process);
+  sample.user = std::move(user);
+  sample.udp = udp;
+  sample.mapped = mapped;
+  return sample;
+}
+
 inline Snapshot fake_snapshot(int cores = 8, bool with_gpu = true) {
   Snapshot s;
   s.at = std::chrono::steady_clock::now();
@@ -89,8 +103,22 @@ inline Snapshot fake_snapshot(int cores = 8, bool with_gpu = true) {
   disk.use_percent = 50.0;
   disk.read_bps = 1024.0 * 1024.0;
   disk.write_bps = 2048.0 * 1024.0;
+  disk.iops = 120.0;
   disk.latency_ms = 0.5;
   s.disks = Metric<std::vector<DiskSample>>::ok({disk}, kFakeSource);
+
+  DeviceSample device;
+  device.name = "nvme0n1";
+  device.model = "Test NVMe";
+  device.type = "disk";
+  device.size = Bytes{256ULL * 1024 * 1024 * 1024};
+  device.read_bps = 1024.0 * 1024.0;
+  device.write_bps = 2048.0 * 1024.0;
+  device.iops = 120.0;
+  device.latency_ms = 0.5;
+  device.util_percent = 12.0;
+  device.temp_celsius = 42.0;
+  s.devices = Metric<std::vector<DeviceSample>>::ok({device}, kFakeSource);
 
   NetSample net;
   net.name = "enp1s0";
@@ -109,7 +137,7 @@ inline Snapshot fake_snapshot(int cores = 8, bool with_gpu = true) {
       process(104, "idle", 0.0, 10),
       process(105, "zzsentinel", 0.0, 5),
   };
-  processes->all[0].port = ":8080";
+  processes->all[0].ports = {":8080"};
   processes->all[3].kernel_thread = true;
   processes->all[3].ppid = 2;
   s.processes = Metric<std::shared_ptr<const ProcessSummary>>::ok(processes, kFakeSource);
@@ -135,6 +163,7 @@ inline Snapshot fake_snapshot(int cores = 8, bool with_gpu = true) {
   battery.name = "BAT0";
   battery.percent = 80;
   battery.state = "Discharging";
+  battery.power_watts = 12.5;
   sensors.battery = battery;
   s.sensors = Metric<SensorSet>::ok(std::move(sensors), kFakeSource);
 

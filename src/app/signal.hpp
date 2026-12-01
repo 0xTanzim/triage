@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <expected>
 #include <string>
+#include <vector>
 
 #include "domain/units.hpp"
 #include "input/fsm.hpp"
@@ -16,5 +17,11 @@ namespace vt {
 std::expected<void, std::string> send_process_signal(Pid pid,
                                                      std::uint64_t expected_starttime,
                                                      SignalKind kind);
+
+// Smart Free Port: delivers `kind` to every verified target. Each pidfd is
+// opened and its starttime checked individually; failures are collected rather
+// than allowing one vanished child to abort the rest of the tree.
+std::expected<void, std::string> send_process_signals(const std::vector<ProcTarget>& targets,
+                                                      SignalKind kind);
 
 }  // namespace vt

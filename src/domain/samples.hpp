@@ -148,12 +148,31 @@ struct ProcessFds {
   std::vector<std::uint64_t> socket_inodes;
 };
 
+enum class SocketState : std::uint8_t {
+  Listening,
+  Established,
+  TimeWait,
+  CloseWait,
+  Other,
+};
+
 // One listening or connected socket from /proc/net/{tcp,tcp6,udp,udp6}.
 struct TcpSocket {
   std::string local_address;
+  // Presentation address filled by the platform adapter ("127.0.0.1",
+  // "0.0.0.0", "::1", "::", "192.168.1.5"). Parsing the kernel's hex form is
+  // done without byte-order helpers, so this stays testable and portable.
+  std::string local_ip;
   std::uint16_t local_port{0};
   std::uint64_t inode{0};
+  // Owning uid as recorded by the kernel. It lets the port table name the
+  // owner when the process fd table is unreadable (typically root-owned
+  // sockets for an unprivileged monitor).
+  std::uint32_t uid{0};
+  SocketState state{SocketState::Other};
   bool listening{false};
+  bool bind_any{false};
+  bool bind_loopback{false};
   bool udp{false};
 };
 

@@ -272,7 +272,37 @@ def main():
     check("workspace 2 is the full workload table",
           "WORKLOADS" in text and "MEMORY" not in text and "STORAGE" not in text)
     check("workspace 2 marks itself active", "[2] Workloads" in text)
-    check("workloads names the active lens", "lens Apps" in text)
+    check("workloads shows the lens tab bar",
+          "WORKLOADS" in text and "Apps" in text and "Containers" in text and
+          "Ports" in text and "Tree" in text and "lens Apps" not in text)
+    check("focused workloads shows the lens brackets", "[\u25c0 Apps" in text)
+
+    # Lens navigation: ] cycles Apps -> Containers -> Ports -> Tree -> Apps.
+    session.send("]")
+    session.read_for(0.5)
+    text = session.text()
+    check("] selects the containers lens",
+          "CONTAINER" in text and "PROCESS / APP" not in text)
+    session.send("]")
+    session.read_for(0.5)
+    text = session.text()
+    check("] selects the ports lens",
+          "PORT" in text and "BIND" in text and "APP / PROJECT" in text)
+    session.send("]")
+    session.read_for(0.5)
+    text = session.text()
+    check("] selects the tree lens", "PROCESS / APP" in text)
+    session.send("]")
+    session.read_for(0.5)
+    session.send("H")
+    session.read_for(0.5)
+    check("Shift+H cycles the lens back to Tree", "PROCESS / APP" in session.text())
+    session.send("L")
+    session.read_for(0.5)
+    check("Shift+L returns to Apps", "CONTAINER" not in session.text())
+
+    # Apps expansion is exercised deterministically in test_cockpit.cpp (the
+    # selected row on a live host is whatever the user last navigated to).
 
     session.send("3")
     session.read_for(0.6)
@@ -284,7 +314,28 @@ def main():
     session.read_for(0.6)
     text = session.text()
     check("workspace 4 is I/O and network",
-          "STORAGE" in text and "LISTENING PORTS" in text)
+          "STORAGE" in text and "PORTS & NET" in text)
+    check("workspace 4 shows the port lens strip",
+          "Dev" in text and "Exposed" in text and "All" in text and "Ifaces" in text)
+    check("workspace 4 names socket ownership",
+          "BIND" in text and "APP / PROJECT" in text and "OWNER / PARENT" in text)
+    check("workspace 4 shows devices and live I/O",
+          "DEVICE" in text and "IOPS" in text and "LAT" in text and "TEMP" in text)
+    check("workspace 4 accounts for active disk I/O",
+          "ACTIVE DISK I/O" in text)
+    check("unreadable FDs render a dot, not -/limit", "-/1024" not in text)
+    # Lens chords inside [4] stay local: ] reaches Ifaces and back to Dev
+    # without leaving the I/O workspace or moving the selection row.
+    session.send("\t")
+    session.read_for(0.4)
+    session.send("]]]")
+    session.read_for(0.5)
+    text = session.text()
+    check("] cycles the [4] port lenses to Ifaces",
+          "IFACE" in text and "RX/s" in text and "TX/s" in text)
+    session.send("]")
+    session.read_for(0.5)
+    check("] wraps the [4] lens back to Dev", "PORTS & NET" in session.text())
     session.send("1")
     session.read_for(0.5)
 
@@ -450,6 +501,8 @@ def main():
     session.resize(10, 50)
     session.read_for(0.8)
     check("the minimum size still renders", "WORKLOADS" in session.text())
+    check("the lens strip survives the minimum width",
+          "Apps" in session.text() and "Tree" in session.text())
     session.resize(8, 40)
     session.read_for(0.8)
     text = session.text()

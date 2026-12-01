@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "render/cockpit.hpp"
 
@@ -14,18 +15,23 @@ namespace vt {
 enum class SignalKind : std::uint8_t { Stop, Continue, Terminate, Kill };
 
 // A confirmed signal carries the identity the user saw in the dialog. The
-// monitor verifies this pair again before the syscall; it must never re-resolve
-// the target from mutable selection state.
+// monitor verifies every pair again before the syscall; it must never
+// re-resolve targets from mutable selection state.
 struct SignalRequest {
-  Pid pid{};
-  std::uint64_t starttime{0};
+  std::vector<ProcTarget> targets;
   SignalKind kind{SignalKind::Terminate};
+  std::uint16_t free_port{0};  // nonzero when this is a Smart Free action
+  bool tree{false};
+  bool free_udp{false};
 };
 
 struct InputOutcome {
   bool quit{false};
   bool redraw{false};
   std::optional<SignalRequest> signal;
+  // An explicit copy request (managed-service stop command). The monitor emits
+  // it through the terminal layer; the FSM never writes escapes.
+  std::string copy_text;
 };
 
 // Consumes every complete sequence in `buffer`, leaving an incomplete trailing

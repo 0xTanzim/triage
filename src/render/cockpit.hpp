@@ -33,7 +33,18 @@ enum class PanelId : std::uint8_t {
 
 enum class Breakpoint : std::uint8_t { XL, MD, SM, XS };
 enum class Lens : std::uint8_t { Apps, Containers, Ports, Tree };
+// [4] I/O & Net right panel. Dev is the default: OS plumbing and ephemeral
+// IDE/IPC sockets are hidden until the operator asks for them.
+enum class PortLens : std::uint8_t { Dev, Exposed, All, Ifaces };
 enum class CpuView : std::uint8_t { Heatmap, Grid, Table };
+
+// One captured signal target. Identity is frozen when the confirmation opens;
+// the monitor re-verifies every pair before delivering.
+struct ProcTarget {
+  Pid pid{};
+  std::uint64_t starttime{0};
+  std::string name;
+};
 enum class Drawer : std::uint8_t { None, Explain, Inspect };
 enum class GlyphMode : std::uint8_t { Unicode, Ascii };
 
@@ -49,6 +60,16 @@ struct CockpitState {
   CpuView cpu_view{CpuView::Heatmap};
   int selected_core{0};
   Pid selected_pid{};
+  // A process can own several listening sockets. The port number distinguishes
+  // two rows with the same PID so navigation cannot stick on the first one.
+  std::uint16_t selected_port{0};
+  bool selected_udp{false};
+  PortLens port_lens{PortLens::Dev};
+  // [4] storage panel: active-I/O culprit cursor and Ifaces cursor.
+  Pid selected_io_pid{};
+  int selected_iface{0};
+  // Apps lens: group names whose child PIDs are expanded.
+  std::vector<std::string> expanded_apps;
   SortColumn sort{SortColumn::Cpu};
   bool sort_descending{true};
   std::string filter;
@@ -82,8 +103,31 @@ struct CockpitState {
   Pid signal_pid{};
   std::uint64_t signal_starttime{0};
   bool signal_critical{false};
+  // Smart Free Port dialog. The tree is the recommended target set; the owner
+  // pair is kept so "kill PID only" can be offered without rebuilding it.
+  bool signal_free_port{false};
+  bool signal_managed{false};
+  bool signal_override_only{false};
+  std::vector<ProcTarget> signal_tree;
+  Pid signal_owner_pid{};
+  std::uint64_t signal_owner_starttime{0};
+  std::string signal_owner;
+  std::string signal_parent;
+  std::string signal_project;
+  std::string signal_stop_command;
+  int signal_children{0};
+  // The port identity captured when the Smart Free dialog opened. The request
+  // must name the socket the user confirmed, not whatever is selected later.
+  std::uint16_t signal_port{0};
+  bool signal_udp{false};
+  // Set after a Smart Free action; the monitor re-checks the port on the next
+  // snapshots and clears it with an honest freed/still-held toast.
+  std::uint16_t pending_free_port{0};
+  bool pending_free_udp{false};
   Pid inspect_pid{};          // process whose command line is in inspect_command
+  std::uint64_t inspect_starttime{0};  // distinguishes a recycled PID
   std::string inspect_command;
+  std::string inspect_cwd;
   int overlay_scroll{0};
   std::span<const double> cpu_history{};
 };
@@ -123,11 +167,39 @@ struct ProcRow {
   std::optional<double> io_bps;
   std::optional<int> fds;
   std::optional<int> fd_limit;
-  std::string port;
+  std::string port;            // primary listening port tag (":3000")
+  std::uint16_t port_number{0};  // 0 for process rows
+  bool udp{false};             // port rows only
+  // Port table context. Empty on process rows.
+  std::string bind;            // "local", "0.0.0.0 *", or a LAN address
+  std::string cwd;             // owner project directory, already ~-shortened
+  std::string parent;          // owner/parent label ("← npm run dev (+2)")
+  std::string service;         // systemd unit / container label
+  int sockets{1};              // identical sockets merged into this row
+  int established{0};
+  int time_wait{0};
+  int close_wait{0};
+  bool bind_any{false};
+  bool hidden_default{false};  // Dev lens hides it unless a/all/search
+  std::uint64_t starttime{0};
   std::string container;
   int count{1};
   int depth{0};
+  // Apps lens: a group row with children, whether it is expanded, and a child
+  // row under it. Tree lens: the connector shape is derived from these.
+  bool has_children{false};
+  bool expanded{false};
+  bool child{false};
+  bool last_child{false};
+  std::uint32_t ancestor_last_mask{0};
+  // Containers lens: cgroup memory.current / memory.max and CPU throttling.
+  std::optional<double> limit_percent;
+  std::optional<double> throttle_percent;
+  bool container_row{false};
 };
+
+[[nodiscard]] std::string_view lens_name(Lens lens);
+[[nodiscard]] std::string_view port_lens_name(PortLens lens);
 
 [[nodiscard]] Breakpoint breakpoint_for(int width, int height);
 [[nodiscard]] CockpitPlan plan_cockpit(int width, int height, const Snapshot& snapshot,
@@ -149,6 +221,13 @@ struct ProcRow {
 // panel.
 [[nodiscard]] std::vector<ProcRow> build_port_rows(const Snapshot& snapshot,
                                                    const CockpitState& state);
+// [4] Ifaces lens and the Disk I/O culprit table. Both are shared by the
+// renderer and the input layer so a click/key cannot resolve a different row
+// than the one under the cursor.
+[[nodiscard]] std::vector<const NetSample*> visible_interfaces(const Snapshot& snapshot,
+                                                               const CockpitState& state);
+[[nodiscard]] std::vector<const ProcessSample*> build_io_culprits(
+    const Snapshot& snapshot, const CockpitState& state);
 // The viewport the renderer actually drew. Input uses the same result for
 // mouse hit-testing, so a click can never resolve a different row than the one
 // under the pointer.

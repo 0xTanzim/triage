@@ -1,4 +1,5 @@
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "harness.hpp"
@@ -9,6 +10,7 @@
 #include "terminal/probe.hpp"
 
 #include <fcntl.h>
+#include <signal.h>
 #include <unistd.h>
 
 using namespace vt;
@@ -29,6 +31,30 @@ Frame sample_frame() {
   frame.fill(Style{});
   frame.put_text(0, 0, "hello", Style{ColorRole::Accent});
   return frame;
+}
+
+std::string drain(int fd) {
+  std::string out;
+  char buffer[512];
+  for (;;) {
+    const ssize_t n = ::read(fd, buffer, sizeof buffer);
+    if (n <= 0) break;
+    out.append(buffer, static_cast<std::size_t>(n));
+  }
+  return out;
+}
+
+// Runs the explicit copy through a pipe and returns the exact bytes the
+// terminal would receive.
+std::string clipboard_bytes(std::string_view text) {
+  int fds[2];
+  VT_CHECK(::pipe(fds) == 0);
+  const bool written = copy_to_clipboard(fds[1], text);
+  ::close(fds[1]);
+  const std::string bytes = drain(fds[0]);
+  ::close(fds[0]);
+  VT_CHECK(written);
+  return bytes;
 }
 
 }  // namespace
@@ -155,4 +181,35 @@ VT_TEST(mouse_probe_gives_up_without_a_reply) {
   ::close(sink);
   ::close(fds[0]);
   ::close(fds[1]);
+}
+
+VT_TEST(clipboard_writes_osc52_with_base64_payload) {
+  // "abc" encodes to "YWJj"; the whole sequence is compared, so the prefix,
+  // the payload and the BEL terminator are all pinned at once.
+  VT_CHECK_EQ(clipboard_bytes("abc"), std::string("\x1b]52;c;YWJj\x07"));
+}
+
+VT_TEST(clipboard_base64_pads_partial_groups) {
+  VT_CHECK_EQ(clipboard_bytes("a"), std::string("\x1b]52;c;YQ==\x07"));
+  VT_CHECK_EQ(clipboard_bytes("ab"), std::string("\x1b]52;c;YWI=\x07"));
+  VT_CHECK_EQ(clipboard_bytes("abcd"), std::string("\x1b]52;c;YWJjZA==\x07"));
+}
+
+VT_TEST(clipboard_empty_text_writes_nothing) {
+  VT_CHECK_EQ(clipboard_bytes(""), std::string{});
+}
+
+VT_TEST(clipboard_write_failure_returns_false) {
+  int fds[2];
+  VT_CHECK(::pipe(fds) == 0);
+  ::close(fds[0]);  // no reader: the write fails with EPIPE
+  struct sigaction ignore {};
+  ignore.sa_handler = SIG_IGN;
+  VT_CHECK(::sigemptyset(&ignore.sa_mask) == 0);
+  struct sigaction previous {};
+  VT_CHECK(::sigaction(SIGPIPE, &ignore, &previous) == 0);
+  const bool written = copy_to_clipboard(fds[1], "abc");
+  VT_CHECK(::sigaction(SIGPIPE, &previous, nullptr) == 0);
+  ::close(fds[1]);
+  VT_CHECK(!written);
 }

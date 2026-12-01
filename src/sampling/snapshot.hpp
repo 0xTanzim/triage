@@ -110,11 +110,10 @@ struct DiskSample {
   bool hidden_default{false};
   std::optional<double> read_bps;
   std::optional<double> write_bps;
+  // Completed read+write operations per second over the rate window.
+  std::optional<double> iops;
   // Average service time of completed I/Os over the rate window.
   std::optional<double> latency_ms;
-  // SMART is not readable unprivileged on most hosts; empty means "not
-  // exposed", never "healthy".
-  std::string smart;
 };
 
 struct NetSample {
@@ -123,6 +122,12 @@ struct NetSample {
   std::string ipv4;
   std::optional<double> rx_bps;
   std::optional<double> tx_bps;
+  // Ifaces lens diagnostics. Absent speed means the driver does not expose it.
+  std::optional<int> speed_mbps;
+  std::uint64_t rx_drop{0};
+  std::uint64_t tx_drop{0};
+  std::uint64_t rx_errs{0};
+  std::uint64_t tx_errs{0};
   // veth/docker/bridge interfaces are real, but on a workstation they bury the
   // physical link. The cockpit hides them by default and names the count.
   bool is_virtual{false};
@@ -142,12 +147,78 @@ struct ProcessSample {
   char state_char{'?'};
   bool kernel_thread{false};
   std::optional<double> io_bps;
+  // Split rates for the [4] disk-I/O culprit table. Both are optional for the
+  // same reason: an unreadable /proc/<pid>/io is not zero.
+  std::optional<double> io_read_bps;
+  std::optional<double> io_write_bps;
   std::optional<int> fds;
   std::optional<int> fd_limit;
-  std::string port;       // ":3000" when this process owns a listening socket
+  // Every listening socket this process owns (":3000", ascending). A process
+  // can listen on several ports; collapsing them to one hid rows from the
+  // ownership table.
+  std::vector<std::string> ports;
   std::string cgroup;     // cgroup v2 path ("" when unreadable)
   std::string container;  // cgroup leaf, the human-facing name
+  // cgroup v2 memory.current / memory.max, and the share of CPU periods that
+  // were throttled. Each is optional: unreadable stays absent.
+  std::optional<Bytes> cgroup_memory_current;
   std::optional<Bytes> cgroup_mem_limit;
+  std::optional<double> cgroup_throttle_percent;
+};
+
+// One listening socket and, when readable, its owning process. The row exists
+// even when ownership cannot be resolved: the kernel records the owning uid,
+// so an unprivileged cockpit can still name `root (perm)` instead of dropping
+// the port from the table.
+struct PortSample {
+  std::uint16_t port{0};
+  std::uint64_t inode{0};
+  Pid pid{};
+  std::uint64_t starttime{0};
+  std::string process;
+  std::string user;
+  std::string container;
+  bool mapped{false};
+  bool udp{false};
+  // Exposure and developer context. These are resolved on the slow context
+  // tier and cached with the socket owner, never guessed by the renderer.
+  std::string bind_address;  // "127.0.0.1", "0.0.0.0", "::", "192.168.1.5"
+  bool bind_any{false};
+  bool bind_loopback{false};
+  std::string app;      // executable/script name from cmdline, fallback comm
+  std::string cwd;      // /proc/<pid>/cwd (already ~-shortened)
+  std::string cmdline;  // full argv joined by spaces, clipped by the source
+  std::string parent;   // "← npm run dev (+2)", "systemd (mysqld)", ...
+  std::string service;  // systemd unit or container name/ID
+  std::string stop_command;  // exact command for a managed service
+  int child_count{0};   // descendants of the owner (tree-free context)
+  int sockets{1};       // identical (proto, port, owner) sockets merged
+  int established{0};
+  int time_wait{0};
+  int close_wait{0};
+  bool hidden_default{false};   // Dev lens hides this unless a/all/search
+  bool container_managed{false};
+  bool system_service{false};
+};
+
+// One disk or partition with the counters that make it diagnostic: throughput,
+// IOPS, latency and the share of the window the device was busy.
+struct DeviceSample {
+  std::string name;
+  std::string model;
+  std::string type;    // "disk" or "part"
+  std::string parent;  // partition parent, "" for a whole disk
+  Bytes size{};
+  bool rotational{false};
+  std::optional<double> read_bps;
+  std::optional<double> write_bps;
+  std::optional<double> iops;
+  std::optional<double> latency_ms;
+  std::optional<double> util_percent;
+  // SMART Composite Temperature; health/verdict needs a privileged ioctl and
+  // is therefore not claimed when it is unreadable.
+  std::optional<double> temp_celsius;
+  std::string smart;  // empty when the host does not expose health unprivileged
 };
 
 struct ProcessSummary {
@@ -173,8 +244,11 @@ struct Snapshot {
   Metric<CpuSample> cpu;
   Metric<MemSample> mem;
   Metric<std::vector<DiskSample>> disks;
+  Metric<std::vector<DeviceSample>> devices;
   Metric<std::vector<NetSample>> net;
   Metric<std::shared_ptr<const ProcessSummary>> processes;
+  // Per-socket ownership, refreshed on the slow detail tier.
+  Metric<std::vector<PortSample>> ports;
   Metric<SensorSet> sensors;
   Metric<std::vector<GpuInfo>> gpus;
   Metric<EnvironmentInfo> environment;
@@ -188,6 +262,7 @@ struct Snapshot {
   // instead of pretending it is as fresh as the tick.
   std::chrono::milliseconds processes_age{0};
   std::chrono::milliseconds sensors_age{0};
+  std::chrono::milliseconds ports_age{0};
 };
 
 // Counts consecutive failures so a single transient read does not flash the UI.
@@ -218,16 +293,45 @@ struct Baselines {
     std::uint64_t read_bytes{0};
     std::uint64_t write_bytes{0};
     std::optional<double> io_bps;
+    std::optional<double> io_read_bps;
+    std::optional<double> io_write_bps;
     std::optional<int> fds;
     std::optional<int> fd_limit;
-    std::string port;
+    std::vector<std::string> ports;
+    std::vector<std::uint64_t> socket_inodes;
     std::string cgroup;
     std::string container;
+    // Identity copied from the process scan so the independent port refresh
+    // (1 s) can name an owner without rebuilding the whole process table.
+    Pid pid{};
+    std::uint64_t starttime{0};
+    std::string name;
+    std::string user;
+    // Slow developer context. Read only for socket owners, at most every 10 s.
+    std::string app;
+    std::string cwd;
+    std::string cmdline;
+    std::string service;
+    std::string stop_command;
+    std::chrono::steady_clock::time_point context_at{};
+    std::chrono::steady_clock::time_point fds_at{};
+    std::optional<std::uint64_t> cgroup_mem_current;
     std::optional<std::uint64_t> cgroup_mem_limit;
+    std::optional<double> cgroup_throttle_percent;
     bool io_denied{false};
   };
   std::unordered_map<std::uint64_t, ProcessDetail> process_details;
   std::chrono::steady_clock::time_point process_details_at{};
+
+  // Listening sockets joined with their owners, rebuilt with the detail tier.
+  // Published on every tick so the port table stays visible between walks.
+  std::optional<Metric<std::vector<PortSample>>> ports;
+  std::chrono::steady_clock::time_point ports_at{};
+  // Listening inodes whose owner could not be resolved (root/permission or a
+  // process not yet scanned). Retrying the whole /proc/<pid>/fd sweep every
+  // second for those would be pure cost, so a miss is retried on a slower tier.
+  std::unordered_map<std::uint64_t, std::chrono::steady_clock::time_point>
+      socket_owner_misses;
 
   // Last task observed per CPU, refreshed with the process scan. The value is
   // the kernel's last-executed-CPU field, not a live per-core assignment.
@@ -242,6 +346,10 @@ struct Baselines {
   // counters still produce a fresh rate every tick.
   std::optional<std::vector<DiskSample>> disk_usage;
   std::chrono::steady_clock::time_point disk_usage_at{};
+  // /sys/block identity (model, size, rotational, partitions) changes only on
+  // hotplug; refresh it with the mount table, not every tick.
+  std::optional<std::vector<BlockDeviceInfo>> block_devices;
+  std::chrono::steady_clock::time_point block_devices_at{};
 
   // Slow tier caches: the last good value and when it was taken.
   std::optional<Metric<std::shared_ptr<const ProcessSummary>>> processes;
@@ -335,6 +443,12 @@ struct CollectOptions {
   // I/O counters, fd counts and listening sockets cost a /proc/<pid>/fd walk;
   // they refresh on a slower tier than the process list itself.
   std::chrono::milliseconds process_detail_period{30000};
+  // Port ownership and connection counts are cheap to read but expensive to
+  // attribute. The socket list is rebuilt on this short tier from the cached
+  // fd map; the fd map itself refreshes with process_detail_period (and
+  // immediately for a newly seen process).
+  std::chrono::milliseconds port_period{1000};
+  std::chrono::milliseconds context_period{10000};
   std::chrono::milliseconds sensor_period{5000};
   std::chrono::milliseconds net_identity_period{5000};
   // Injected overrides for portability tests; 0 means ask sysconf().

@@ -62,24 +62,30 @@ std::string signal_name(SignalKind kind) {
   return "signal";
 }
 
-void execute_signal(CockpitState& state, const std::shared_ptr<const Snapshot>& shown,
-                    const SignalRequest& request) {
-  std::string name = "process";
-  if (shown && shown->processes.available()) {
-    for (const auto& process : (*shown->processes)->all) {
-      if (process.pid.v == request.pid.v && process.starttime == request.starttime) {
-        name = process.name;
-        break;
-      }
-    }
+void execute_signal(CockpitState& state, const SignalRequest& request) {
+  const std::string label = signal_name(request.kind);
+  if (request.targets.empty()) {
+    state.toast = "Signal failed: no verified target";
+    return;
   }
-  const auto result =
-      send_process_signal(request.pid, request.starttime, request.kind);
+  const auto result = send_process_signals(request.targets, request.kind);
   if (result.has_value()) {
-    state.toast = std::format("Sent {} to {} (PID {})", signal_name(request.kind), name,
-                              request.pid.v);
+    if (request.targets.size() == 1) {
+      state.toast = std::format("Sent {} to {} (PID {})", label,
+                                request.targets.front().name, request.targets.front().pid.v);
+    } else {
+      state.toast =
+          std::format("Sent {} to {} processes", label, request.targets.size());
+    }
   } else {
     state.toast = std::format("Signal failed: {}", result.error());
+  }
+  // A Smart Free is not done when the signal is delivered: the monitor waits
+  // for the socket table to refresh, then reports whether the port is really
+  // free or still held.
+  if (request.free_port != 0) {
+    state.pending_free_port = request.free_port;
+    state.pending_free_udp = request.free_udp;
   }
 }
 
@@ -148,6 +154,10 @@ int run_monitor(const MonitorOptions& options) {
   std::string last_stale;
   std::string last_toast;
   auto toast_at = std::chrono::steady_clock::now();
+  // Smart Free started at this point. The port table refreshes on its own
+  // one-second tier, so the result is reported from 500 ms (freed) to 1500 ms
+  // (still held) instead of claiming success from the signal return value.
+  std::optional<std::chrono::steady_clock::time_point> free_watch;
   const GlyphMode glyphs = caps.ascii() ? GlyphMode::Ascii : GlyphMode::Unicode;
   const Snapshot empty_snapshot;
 
@@ -180,7 +190,17 @@ int run_monitor(const MonitorOptions& options) {
         const InputOutcome outcome =
             process_cockpit_input(state, pending, shown.get(), plan, mouse);
         if (outcome.quit) break;
-        if (outcome.signal.has_value()) execute_signal(state, shown, *outcome.signal);
+        if (outcome.signal.has_value()) {
+          execute_signal(state, *outcome.signal);
+          if (state.pending_free_port != 0) {
+            free_watch = std::chrono::steady_clock::now();
+          }
+        }
+        if (!outcome.copy_text.empty()) {
+          state.toast = copy_to_clipboard(STDOUT_FILENO, outcome.copy_text)
+                            ? "Stop command copied to the clipboard (OSC 52)"
+                            : "Clipboard copy failed";
+        }
         redraw = true;
       } else if (n == 0) {
         break;
@@ -219,6 +239,42 @@ int run_monitor(const MonitorOptions& options) {
       if (live->cpu.available() && live->cpu->total_percent.has_value()) {
         cpu_history.push(std::clamp(*live->cpu->total_percent / 100.0, 0.0, 1.0));
       }
+      if (free_watch.has_value()) {
+        const auto elapsed = std::chrono::steady_clock::now() - *free_watch;
+        if (elapsed >= std::chrono::milliseconds{500}) {
+          const PortSample* holder = nullptr;
+          if (live->ports.available()) {
+            for (const auto& candidate : *live->ports) {
+              if (candidate.port == state.pending_free_port &&
+                  candidate.udp == state.pending_free_udp) {
+                holder = &candidate;
+                break;
+              }
+            }
+          }
+          if (holder != nullptr) {
+            if (elapsed >= std::chrono::milliseconds{1500}) {
+              state.toast = std::format(
+                  "Port :{} still held by {}", state.pending_free_port,
+                  holder->app.empty() ? holder->process : holder->app);
+              free_watch.reset();
+              state.pending_free_port = 0;
+              redraw = true;
+            }
+          } else if (!live->ports.available() &&
+                     elapsed < std::chrono::milliseconds{1500}) {
+            // The port tier has not produced a fresh table yet; keep waiting
+            // instead of calling a stale absence "freed".
+          } else {
+            state.toast = std::format(
+                "Port :{} {}", state.pending_free_port,
+                live->ports.available() ? "freed" : "check unavailable (port table down)");
+            free_watch.reset();
+            state.pending_free_port = 0;
+            redraw = true;
+          }
+        }
+      }
       redraw = true;
     }
 
@@ -242,15 +298,38 @@ int run_monitor(const MonitorOptions& options) {
     // The inspect drawer reads the selected process's command line on demand:
     // scanning every cmdline on every detail tick was both expensive and a
     // privacy surface nobody asked for.
-    if (state.drawer == Drawer::Inspect && shown && shown->processes.available() &&
-        state.inspect_pid.v != state.selected_pid.v) {
-      state.inspect_pid = state.selected_pid;
-      state.inspect_command.clear();
-      if (const auto command = linux_sources::process_cmdline(state.inspect_pid);
-          command.available()) {
-        state.inspect_command = *command;
+    if (state.drawer == Drawer::Inspect && shown) {
+      // The drawer can inspect the workload selection, a port owner, or the
+      // active disk-I/O culprit; the fetch must follow the same target the
+      // renderer resolves.
+      const Pid inspect_target =
+          state.focus == PanelId::Disk ? state.selected_io_pid : state.selected_pid;
+      std::uint64_t inspect_starttime = 0;
+      if (shown->processes.available()) {
+        for (const auto& process : (*shown->processes)->all) {
+          if (process.pid.v == inspect_target.v) {
+            inspect_starttime = process.starttime;
+            break;
+          }
+        }
       }
-      redraw = true;
+      if (state.inspect_pid.v != inspect_target.v ||
+          state.inspect_starttime != inspect_starttime) {
+        state.inspect_pid = inspect_target;
+        state.inspect_starttime = inspect_starttime;
+        state.inspect_command.clear();
+        state.inspect_cwd.clear();
+        if (inspect_target.v > 0) {
+          if (const auto command = linux_sources::process_cmdline(inspect_target);
+              command.available()) {
+            state.inspect_command = *command;
+          }
+          if (const auto cwd = linux_sources::process_cwd(inspect_target); cwd.available()) {
+            state.inspect_cwd = *cwd;
+          }
+        }
+        redraw = true;
+      }
     }
 
     if (state.baseline && baseline_snapshot == nullptr && shown) baseline_snapshot = shown;

@@ -547,8 +547,136 @@ Result<CgroupPath> parse_proc_pid_cgroup(std::string_view text) {
   return fail(Availability::ParseFailure, SourceId{"/proc/<pid>/cgroup"}, "no cgroup path");
 }
 
+namespace {
+
+int hex_digit(char c) {
+  if (c >= '0' && c <= '9') return c - '0';
+  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+  return -1;
+}
+
+// The kernel prints the address bytes in memory order, so this is text
+// decoding, not a byte-order conversion.
+bool decode_hex_bytes(std::string_view text, std::uint8_t* out, std::size_t count) {
+  if (text.size() != count * 2) return false;
+  for (std::size_t i = 0; i < count; ++i) {
+    const int high = hex_digit(text[i * 2]);
+    const int low = hex_digit(text[i * 2 + 1]);
+    if (high < 0 || low < 0) return false;
+    out[i] = static_cast<std::uint8_t>(high * 16 + low);
+  }
+  return true;
+}
+
+std::string format_ipv4(const std::uint8_t* bytes) {
+  std::string out;
+  for (std::size_t i = 4; i > 0; --i) {
+    if (!out.empty()) out.push_back('.');
+    out += std::to_string(static_cast<unsigned>(bytes[i - 1]));
+  }
+  return out;
+}
+
+std::string format_ipv6_word(std::uint16_t value) {
+  char buffer[8];
+  const auto result = std::to_chars(buffer, buffer + sizeof buffer, value, 16);
+  if (result.ec != std::errc{}) return "0";
+  return std::string(buffer, result.ptr);
+}
+
+// /proc/net/tcp6 prints four 32-bit groups, each in little-endian byte order.
+// Reversing the bytes inside every group restores the 16-byte address.
+void ipv6_words(const std::uint8_t* bytes, std::uint16_t* words) {
+  for (std::size_t group = 0; group < 4; ++group) {
+    const std::uint8_t* b = bytes + group * 4;
+    words[group * 2] = static_cast<std::uint16_t>((b[3] << 8) | b[2]);
+    words[group * 2 + 1] = static_cast<std::uint16_t>((b[1] << 8) | b[0]);
+  }
+}
+
+std::string format_ipv6(const std::uint16_t* words) {
+  // RFC 5952 text form: compress the longest run of zero groups, but keep a
+  // lone zero group explicit. All-zero and ::1 fall out of the same rule.
+  std::size_t run_start = 8;
+  std::size_t run_length = 0;
+  for (std::size_t i = 0; i < 8;) {
+    if (words[i] != 0) {
+      ++i;
+      continue;
+    }
+    std::size_t end = i;
+    while (end < 8 && words[end] == 0) ++end;
+    if (end - i > run_length) {
+      run_length = end - i;
+      run_start = i;
+    }
+    i = end;
+  }
+  const bool compress = run_length >= 2;
+  std::string out;
+  std::size_t i = 0;
+  while (i < 8) {
+    if (compress && i == run_start) {
+      out += "::";
+      i += run_length;
+      continue;
+    }
+    if (!out.empty() && out.back() != ':') out.push_back(':');
+    out += format_ipv6_word(words[i]);
+    ++i;
+  }
+  return out.empty() ? std::string{"::"} : out;
+}
+
+void present_local_address(TcpSocket& socket) {
+  std::uint8_t bytes[16]{};
+  if (socket.local_address.size() == 8) {
+    if (!decode_hex_bytes(socket.local_address, bytes, 4)) return;
+    socket.local_ip = format_ipv4(bytes);
+    socket.bind_any = bytes[0] == 0 && bytes[1] == 0 && bytes[2] == 0 && bytes[3] == 0;
+    socket.bind_loopback = bytes[3] == 127;
+    return;
+  }
+  if (socket.local_address.size() == 32) {
+    if (!decode_hex_bytes(socket.local_address, bytes, 16)) return;
+    std::uint16_t words[8]{};
+    ipv6_words(bytes, words);
+    socket.local_ip = format_ipv6(words);
+    socket.bind_any = true;
+    socket.bind_loopback = true;
+    for (std::size_t i = 0; i < 8; ++i) {
+      if (words[i] != 0) socket.bind_any = false;
+      if (i < 7 && words[i] != 0) socket.bind_loopback = false;
+    }
+    if (words[7] != 1) socket.bind_loopback = false;
+  }
+  // Any other length is not a kernel address this parser understands. The
+  // row keeps its raw local_address and an empty local_ip rather than
+  // inventing one.
+}
+
+bool all_zero_hex(std::string_view text) {
+  if (text.empty()) return false;
+  for (const char c : text) {
+    if (c != '0') return false;
+  }
+  return true;
+}
+
+SocketState tcp_state(std::string_view state) {
+  if (state == "0A") return SocketState::Listening;
+  if (state == "01") return SocketState::Established;
+  if (state == "06") return SocketState::TimeWait;
+  if (state == "08") return SocketState::CloseWait;
+  return SocketState::Other;
+}
+
+}  // namespace
+
 Result<std::vector<TcpSocket>> parse_proc_net_sockets(std::string_view text, bool udp) {
-  if (too_large(text)) return fail(Availability::ParseFailure, SourceId{"/proc/net/tcp"}, "input too large");
+  const SourceId id = udp ? SourceId{"/proc/net/udp"} : SourceId{"/proc/net/tcp"};
+  if (too_large(text)) return fail(Availability::ParseFailure, id, "input too large");
   std::vector<TcpSocket> out;
   bool saw_header = false;
   for (const auto line : split_lines(text)) {
@@ -562,18 +690,40 @@ Result<std::vector<TcpSocket>> parse_proc_net_sockets(std::string_view text, boo
     if (colon == std::string_view::npos) continue;
     const auto port = parse_hex_token(t[1].substr(colon + 1));
     const auto inode = parse_u64(t[9]);
-    if (!port || !inode || *port == 0 || *inode == 0) continue;
-    if (*port > 65535) continue;
+    // Port 0 means there is no local endpoint to report. Inode 0 is a real
+    // state: TIME_WAIT sockets are not backed by an open file.
+    if (!port || *port == 0 || *port > 65535) continue;
+    if (!inode) continue;
     TcpSocket socket;
     socket.local_address = std::string(t[1].substr(0, colon));
     socket.local_port = static_cast<std::uint16_t>(*port);
     socket.inode = *inode;
-    socket.listening = udp || t[3] == "0A";
+    // Field 7 is the owning uid. Keeping it lets the port table say
+    // "root (perm)" when /proc/<pid>/fd is not readable.
+    if (const auto uid = parse_u64(t[7]); uid && *uid <= 0xFFFFFFFFULL) {
+      socket.uid = static_cast<std::uint32_t>(*uid);
+    }
     socket.udp = udp;
-    if (!socket.listening) continue;
+    if (udp) {
+      const auto remote_colon = t[2].rfind(':');
+      const bool remote_unbound =
+          remote_colon != std::string_view::npos &&
+          t[2].substr(remote_colon + 1) == "0000" &&
+          all_zero_hex(t[2].substr(0, remote_colon));
+      socket.listening = remote_unbound;
+      if (remote_unbound) {
+        socket.state = SocketState::Listening;
+      } else {
+        socket.state = t[3] == "01" ? SocketState::Established : SocketState::Other;
+      }
+    } else {
+      socket.state = tcp_state(t[3]);
+      socket.listening = socket.state == SocketState::Listening;
+    }
+    present_local_address(socket);
     out.push_back(std::move(socket));
   }
-  if (!saw_header) return fail(Availability::ParseFailure, SourceId{"/proc/net/tcp"}, "header missing");
+  if (!saw_header) return fail(Availability::ParseFailure, id, "header missing");
   return out;
 }
 

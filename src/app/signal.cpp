@@ -5,8 +5,13 @@
 #include <unistd.h>
 
 #include <cerrno>
+#include <cstdint>
 #include <cstring>
+#include <format>
+#include <set>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "platform/linux/sources.hpp"
 
@@ -91,6 +96,29 @@ std::expected<void, std::string> send_process_signal(Pid pid,
   const int saved = errno;
   ::close(fd);
   if (rc < 0) return std::unexpected(reason_from_errno(saved));
+  return {};
+}
+
+std::expected<void, std::string> send_process_signals(const std::vector<ProcTarget>& targets,
+                                                      SignalKind kind) {
+  if (targets.empty()) return std::unexpected(std::string("no signal targets"));
+  // A captured tree can name one process twice (the selected row plus the same
+  // PID discovered by the descendant walk). Identity is the (pid, starttime)
+  // pair the dialog showed, so that pair is also the deduplication key: two
+  // different starttimes are two different candidate processes and both are
+  // verified independently.
+  std::set<std::pair<std::int32_t, std::uint64_t>> seen;
+  std::string failures;
+  for (const ProcTarget& target : targets) {
+    if (!seen.emplace(target.pid.v, target.starttime).second) continue;
+    // One vanished child must not abort the rest of the tree: deliver to every
+    // target that still verifies and report the ones that did not.
+    const auto result = send_process_signal(target.pid, target.starttime, kind);
+    if (result.has_value()) continue;
+    if (!failures.empty()) failures.append("; ");
+    failures.append(std::format("{} (PID {}): {}", target.name, target.pid.v, result.error()));
+  }
+  if (!failures.empty()) return std::unexpected(std::move(failures));
   return {};
 }
 

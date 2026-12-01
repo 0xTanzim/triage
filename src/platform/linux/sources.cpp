@@ -12,9 +12,13 @@
 #include <chrono>
 #include <cstdint>
 #include <cstring>
+#include <fstream>
 #include <format>
 #include <limits>
+#include <map>
+#include <mutex>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "parsers/linux.hpp"
@@ -33,6 +37,7 @@ constexpr SourceId kUptime{"/proc/uptime"};
 constexpr SourceId kMountInfo{"/proc/self/mountinfo"};
 constexpr SourceId kDiskStats{"/proc/diskstats"};
 constexpr SourceId kNetDev{"/proc/net/dev"};
+constexpr SourceId kSockets{"/proc/net/tcp"};
 constexpr SourceId kSensors{"/sys/class/hwmon"};
 constexpr SourceId kPower{"/sys/class/power_supply"};
 constexpr SourceId kDrm{"/sys/class/drm"};
@@ -91,6 +96,71 @@ std::string read_trimmed(std::string_view path) {
   return std::string(trim(*text));
 }
 
+bool is_hex4(std::string_view text) {
+  if (text.size() != 4) return false;
+  for (const char c : text) {
+    if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))) {
+      return false;
+    }
+  }
+  return true;
+}
+
+std::string lower_hex(std::string_view text) {
+  std::string out(text);
+  std::transform(out.begin(), out.end(), out.begin(),
+                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  return out;
+}
+
+// Marketing names are not in sysfs, but the PCI id database is. Reading it is
+// optional and read-only: when it is absent the caller keeps the vendor name
+// rather than inventing a model. The device sections are large, so the lookup
+// streams until it finds the pair and caches the answer.
+std::string pci_device_name(std::string_view vendor_id, std::string_view device_id) {
+  const std::string vendor = lower_hex(vendor_id.starts_with("0x") ? vendor_id.substr(2)
+                                                                  : vendor_id);
+  const std::string device = lower_hex(device_id.starts_with("0x") ? device_id.substr(2)
+                                                                  : device_id);
+  if (vendor.size() != 4 || device.size() != 4) return {};
+  static std::mutex cache_mutex;
+  static std::map<std::string, std::string> cache;
+  const std::string key = vendor + ":" + device;
+  {
+    const std::lock_guard lock(cache_mutex);
+    if (const auto it = cache.find(key); it != cache.end()) return it->second;
+  }
+  std::string found;
+  for (const char* path : {"/usr/share/hwdata/pci.ids", "/usr/share/misc/pci.ids",
+                           "/usr/share/pci.ids"}) {
+    std::ifstream in(path);
+    if (!in) continue;
+    std::string line;
+    bool in_vendor = false;
+    while (std::getline(in, line)) {
+      if (line.empty() || line[0] == '#') continue;
+      if (line[0] != '\t') {
+        in_vendor = is_hex4(std::string_view(line).substr(0, 4)) &&
+                    lower_hex(std::string_view(line).substr(0, 4)) == vendor;
+        continue;
+      }
+      if (!in_vendor || line.size() < 6 || line[1] == '\t') continue;
+      if (!is_hex4(std::string_view(line).substr(1, 4))) continue;
+      if (lower_hex(std::string_view(line).substr(1, 4)) != device) continue;
+      std::size_t name_at = 5;
+      while (name_at < line.size() && (line[name_at] == ' ' || line[name_at] == '\t')) {
+        ++name_at;
+      }
+      found = std::string(trim(std::string_view(line).substr(name_at)));
+      break;
+    }
+    if (!found.empty()) break;
+  }
+  const std::lock_guard lock(cache_mutex);
+  cache.emplace(key, found);
+  return found;
+}
+
 std::string vendor_name(std::string_view id) {
   if (id == "0x8086") return "Intel";
   if (id == "0x10de") return "NVIDIA";
@@ -135,16 +205,46 @@ BatteryReading read_battery(std::string_view base, std::string_view name) {
   if (power && *power > 0) {
     b.power_watts = static_cast<double>(*power) / 1'000'000.0;
   }
-  if (energy && power && *power > 0) {
-    b.seconds_left = (*energy * 3600ULL) / *power;
-  } else {
-    const auto charge = read_u64(join_path(base, "charge_now"));
-    const auto current = read_u64(join_path(base, "current_now"));
-    if (charge && current && *current > 0) {
-      b.seconds_left = (*charge * 3600ULL) / *current;
+  const auto charge = read_u64(join_path(base, "charge_now"));
+  const auto current = read_u64(join_path(base, "current_now"));
+  // Some batteries expose current/voltage but not power_now. current is in
+  // microamps and voltage in microvolts, so the product is picowatts.
+  if (!b.power_watts.has_value()) {
+    const auto voltage = read_u64(join_path(base, "voltage_now"));
+    if (current && voltage && *current > 0 && *voltage > 0) {
+      b.power_watts =
+          static_cast<double>(*current) * static_cast<double>(*voltage) / 1.0e12;
     }
   }
+  if (energy && power && *power > 0) {
+    b.seconds_left = (*energy * 3600ULL) / *power;
+  } else if (charge && current && *current > 0) {
+    b.seconds_left = (*charge * 3600ULL) / *current;
+  }
   return b;
+}
+
+// One read of the four kernel socket tables. Both public adapters use it so
+// the listening filter cannot drift from the full state view.
+Metric<std::vector<TcpSocket>> read_socket_table() {
+  std::vector<TcpSocket> out;
+  bool any_file = false;
+  const auto take = [&](std::string_view path, bool udp) {
+    const auto text = platform::read_file(path, kSockets);
+    if (!text.has_value()) return;
+    const auto parsed = parsers::parse_proc_net_sockets(*text, udp);
+    if (!parsed.has_value()) return;
+    any_file = true;
+    for (auto& socket : *parsed) out.push_back(std::move(socket));
+  };
+  take("/proc/net/tcp", false);
+  take("/proc/net/tcp6", false);
+  take("/proc/net/udp", true);
+  take("/proc/net/udp6", true);
+  if (!any_file) {
+    return Metric<std::vector<TcpSocket>>::absent(Availability::TransientFailure, kSockets);
+  }
+  return Metric<std::vector<TcpSocket>>::ok(std::move(out), kSockets);
 }
 
 }  // namespace
@@ -486,12 +586,39 @@ Metric<std::vector<GpuInfo>> gpus_at(std::string_view sys_root) {
     // an absent attribute stays nullopt.
     if (const auto busy = read_u64(join_path(device, "gpu_busy_percent")); busy && *busy <= 100) {
       info.util_percent = static_cast<double>(*busy);
+    } else if (const auto gt_busy = read_u64(join_path(device, "gt_busy_percent"));
+               gt_busy && *gt_busy <= 100) {
+      info.util_percent = static_cast<double>(*gt_busy);
     }
     if (const auto used = read_u64(join_path(device, "mem_info_vram_used"))) {
       info.vram_used_mb = static_cast<double>(*used) / (1024.0 * 1024.0);
     }
     if (const auto total = read_u64(join_path(device, "mem_info_vram_total"))) {
       info.vram_total_mb = static_cast<double>(*total) / (1024.0 * 1024.0);
+    }
+    if (!info.vram_used_mb.has_value() || !info.vram_total_mb.has_value()) {
+      // i915 and xe expose shared graphics memory (GTT/local memory) instead.
+      // The label keeps the panel honest about what is being counted.
+      if (const auto used = read_u64(join_path(device, "mem_info_gtt_used"))) {
+        info.vram_used_mb = static_cast<double>(*used) / (1024.0 * 1024.0);
+        info.memory_label = "GTT";
+      }
+      if (const auto total = read_u64(join_path(device, "mem_info_gtt_total"))) {
+        info.vram_total_mb = static_cast<double>(*total) / (1024.0 * 1024.0);
+        info.memory_label = "GTT";
+      }
+    }
+    // i915 exposes the current GT frequency even when it cannot report a
+    // busyness percentage. Showing 350 MHz is real; showing 0% would not be.
+    for (const char* relative : {"device/gt_cur_freq_mhz", "gt_cur_freq_mhz",
+                                 "device/gt/gt0/rps/cur_freq_mhz",
+                                 "gt/gt0/rps/cur_freq_mhz",
+                                 "device/tile0/gt0/freq0/cur_freq"}) {
+      if (const auto mhz = read_u64(join_path(drm_root, std::string(card) + "/" + relative));
+          mhz && *mhz > 0) {
+        info.freq_mhz = static_cast<double>(*mhz);
+        break;
+      }
     }
     for (const auto& hw : list_dir(join_path(device, "hwmon"))) {
       const auto temp = read_u64(join_path(join_path(device, "hwmon"), hw + "/temp1_input"));
@@ -528,6 +655,16 @@ Metric<std::vector<GpuInfo>> gpus_at(std::string_view sys_root) {
           info.model_known = !info.model.empty();
           break;
         }
+      }
+    }
+    // Intel/AMD marketing names come from the PCI id database. The vendor
+    // prefix keeps the panel readable when the database only says
+    // "UHD Graphics 630".
+    if (!info.model_known && sys_root == "/sys") {
+      const std::string name = pci_device_name(vendor_id, device_id);
+      if (!name.empty()) {
+        info.model = info.vendor.empty() ? name : info.vendor + " " + name;
+        info.model_known = true;
       }
     }
     out.push_back(std::move(info));
@@ -729,23 +866,16 @@ Metric<ProcessFds> process_fds(Pid pid) {
   return Metric<ProcessFds>::ok(std::move(out), kPidFds);
 }
 
+Metric<std::vector<TcpSocket>> all_sockets() { return read_socket_table(); }
+
 Metric<std::vector<TcpSocket>> listening_sockets() {
-  constexpr SourceId kSockets{"/proc/net/tcp"};
+  auto table = read_socket_table();
+  if (!table.available()) return table;
   std::vector<TcpSocket> out;
-  bool any_file = false;
-  const auto take = [&](std::string_view path, bool udp) {
-    const auto text = platform::read_file(path, kSockets);
-    if (!text.has_value()) return;
-    const auto parsed = parsers::parse_proc_net_sockets(*text, udp);
-    if (!parsed.has_value()) return;
-    any_file = true;
-    for (auto& socket : *parsed) out.push_back(std::move(socket));
-  };
-  take("/proc/net/tcp", false);
-  take("/proc/net/tcp6", false);
-  take("/proc/net/udp", true);
-  take("/proc/net/udp6", true);
-  if (!any_file) return Metric<std::vector<TcpSocket>>::absent(Availability::TransientFailure, kSockets);
+  out.reserve(table->size());
+  for (auto& socket : *table) {
+    if (socket.listening) out.push_back(std::move(socket));
+  }
   return Metric<std::vector<TcpSocket>>::ok(std::move(out), kSockets);
 }
 
@@ -761,6 +891,92 @@ Metric<std::uint64_t> cgroup_memory_max(std::string_view cgroup_path) {
   const auto parsed = parse_u64(value);
   if (!parsed) return Metric<std::uint64_t>::absent(Availability::ParseFailure, kCgroupMax);
   return Metric<std::uint64_t>::ok(*parsed, kCgroupMax);
+}
+
+Metric<std::uint64_t> cgroup_memory_current(std::string_view cgroup_path) {
+  constexpr SourceId kCgroupCurrent{"/sys/fs/cgroup<path>/memory.current"};
+  std::string path = "/sys/fs/cgroup";
+  if (cgroup_path != "/" && !cgroup_path.empty()) path.append(cgroup_path);
+  path.append("/memory.current");
+  const auto value = read_u64(path);
+  if (!value) return Metric<std::uint64_t>::absent(Availability::TransientFailure, kCgroupCurrent);
+  return Metric<std::uint64_t>::ok(*value, kCgroupCurrent);
+}
+
+Metric<double> cgroup_cpu_throttle_percent(std::string_view cgroup_path) {
+  constexpr SourceId kCgroupCpuStat{"/sys/fs/cgroup<path>/cpu.stat"};
+  std::string path = "/sys/fs/cgroup";
+  if (cgroup_path != "/" && !cgroup_path.empty()) path.append(cgroup_path);
+  path.append("/cpu.stat");
+  const auto text = read_text(path);
+  if (!text) return Metric<double>::absent(Availability::TransientFailure, kCgroupCpuStat);
+  std::optional<std::uint64_t> periods;
+  std::optional<std::uint64_t> throttled;
+  for (const auto line : split_lines(*text)) {
+    const auto fields = split_ws(line);
+    if (fields.size() != 2) continue;
+    if (fields[0] == "nr_periods") periods = parse_u64(fields[1]);
+    if (fields[0] == "nr_throttled") throttled = parse_u64(fields[1]);
+  }
+  // No periods means the cgroup has no CPU controller quota; a "0%" there
+  // would claim the container is never throttled when it is simply unmanaged.
+  if (!periods.has_value() || *periods == 0) {
+    return Metric<double>::absent(Availability::NotExposed, kCgroupCpuStat);
+  }
+  const double share =
+      100.0 * static_cast<double>(throttled.value_or(0)) / static_cast<double>(*periods);
+  return Metric<double>::ok(std::clamp(share, 0.0, 100.0), kCgroupCpuStat);
+}
+
+Metric<std::vector<BlockDeviceInfo>> block_devices() { return block_devices_at("/sys"); }
+
+Metric<std::vector<BlockDeviceInfo>> block_devices_at(std::string_view sys_root) {
+  constexpr SourceId kBlock{"/sys/block"};
+  const std::string root = join_path(sys_root, "/block");
+  std::vector<BlockDeviceInfo> out;
+  const auto skip = [](std::string_view name) {
+    return name.starts_with("loop") || name.starts_with("ram") || name.starts_with("zram");
+  };
+  for (const auto& name : list_dir(root)) {
+    if (skip(name)) continue;
+    const std::string base = join_path(root, name);
+    BlockDeviceInfo disk;
+    disk.name = name;
+    disk.type = "disk";
+    disk.sectors = read_u64(join_path(base, "size")).value_or(0);
+    disk.rotational = read_u64(join_path(base, "queue/rotational")).value_or(0) != 0;
+    disk.model = read_trimmed(join_path(base, "device/model"));
+    if (disk.model.empty()) disk.model = read_trimmed(join_path(base, "dm/name"));
+    // NVMe/drivetemp expose the SMART Composite Temperature as a hwmon child
+    // of the device. Health verdicts stay absent (privileged ioctl).
+    for (const auto& hw : list_dir(join_path(base, "device"))) {
+      if (!hw.starts_with("hwmon")) continue;
+      const auto temp = read_u64(
+          join_path(join_path(join_path(base, "device"), hw), "temp1_input"));
+      if (temp && *temp > 0) {
+        disk.temp_celsius = static_cast<double>(*temp) / 1000.0;
+        break;
+      }
+    }
+    out.push_back(disk);
+    // Partitions are directories under the disk that carry a `partition` file.
+    for (const auto& part : list_dir(base)) {
+      if (part == name) continue;
+      const std::string part_base = join_path(base, part);
+      if (!exists(join_path(part_base, "partition"))) continue;
+      BlockDeviceInfo info;
+      info.name = part;
+      info.type = "part";
+      info.parent = name;
+      info.model = disk.model;
+      info.rotational = disk.rotational;
+      info.temp_celsius = disk.temp_celsius;
+      info.sectors = read_u64(join_path(part_base, "size")).value_or(0);
+      out.push_back(std::move(info));
+    }
+  }
+  if (out.empty()) return Metric<std::vector<BlockDeviceInfo>>::absent(Availability::NotExposed, kBlock);
+  return Metric<std::vector<BlockDeviceInfo>>::ok(std::move(out), kBlock);
 }
 
 Metric<std::string> process_cmdline(Pid pid) {
@@ -780,6 +996,60 @@ Metric<std::string> process_cmdline(Pid pid) {
   if (out.empty()) return Metric<std::string>::absent(Availability::NotExposed, kPidCmdline);
   if (out.size() > 1024) out.resize(1024);
   return Metric<std::string>::ok(std::move(out), kPidCmdline);
+}
+
+Metric<std::string> process_cwd(Pid pid) {
+  constexpr SourceId kPidCwd{"/proc/<pid>/cwd"};
+  const std::string path = std::format("/proc/{}/cwd", pid.v);
+  // PATH_MAX is 4096 including the terminator, so a longer target cannot be
+  // a complete path and a truncated one would be a fabricated directory.
+  std::array<char, 4096> buffer{};
+  ssize_t length = 0;
+  do {
+    length = ::readlink(path.c_str(), buffer.data(), buffer.size());
+  } while (length < 0 && errno == EINTR);
+  if (length < 0) {
+    const int error = errno;
+    Availability why = Availability::TransientFailure;
+    if (error == EACCES || error == EPERM) {
+      why = Availability::PermissionDenied;
+    } else if (error == ENOENT || error == ENOTDIR || error == ESRCH) {
+      why = Availability::NotExposed;
+    }
+    return Metric<std::string>::absent(why, kPidCwd);
+  }
+  if (length == 0) return Metric<std::string>::absent(Availability::TransientFailure, kPidCwd);
+  if (static_cast<std::size_t>(length) >= buffer.size()) {
+    return Metric<std::string>::absent(Availability::ParseFailure, kPidCwd);
+  }
+  return Metric<std::string>::ok(
+      std::string(buffer.data(), static_cast<std::size_t>(length)), kPidCwd);
+}
+
+Metric<int> net_speed_mbps(std::string_view iface) {
+  constexpr SourceId kNetSpeed{"/sys/class/net/<iface>/speed"};
+  // An interface name is one path component. Refusing empty, traversal and
+  // embedded-NUL names keeps this read inside /sys/class/net.
+  if (iface.empty() || iface == "." || iface == ".." ||
+      iface.find('/') != std::string_view::npos ||
+      iface.find('\0') != std::string_view::npos) {
+    return Metric<int>::absent(Availability::NotExposed, kNetSpeed);
+  }
+  std::string path{"/sys/class/net/"};
+  path.append(iface);
+  path.append("/speed");
+  const auto text = platform::read_file(path, kNetSpeed);
+  if (!text.has_value()) {
+    return Metric<int>::absent(text.error().why, text.error().source);
+  }
+  const auto parsed = parse_i64(trim(*text));
+  if (!parsed) return Metric<int>::absent(Availability::ParseFailure, kNetSpeed);
+  // -1 means the driver cannot state a speed; 0 is not a real link rate.
+  if (*parsed <= 0) return Metric<int>::absent(Availability::NotExposed, kNetSpeed);
+  if (*parsed > static_cast<std::int64_t>(std::numeric_limits<int>::max())) {
+    return Metric<int>::absent(Availability::ParseFailure, kNetSpeed);
+  }
+  return Metric<int>::ok(static_cast<int>(*parsed), kNetSpeed);
 }
 
 }  // namespace vt::linux_sources

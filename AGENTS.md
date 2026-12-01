@@ -12,9 +12,10 @@ runs without root. Availability is a first-class value (`Metric<T>`): an absent
 measurement is never rendered as zero.
 
 The only mutating action is a signal the operator explicitly confirms for one
-selected process (`x` then `t`/`s`/`k`). It is confined to `src/app/signal.cpp`,
-verifies `(pid, starttime)`, refuses PID 1/2 and the monitor itself, and uses
-`pidfd_send_signal` so a recycled PID cannot be hit.
+selected process (`x` then `t`/`s`/`K`; `K` is Shift+K for SIGKILL). It is
+confined to `src/app/signal.cpp`, verifies `(pid, starttime)`, refuses PID 1/2
+and the monitor itself, and uses `pidfd_send_signal` so a recycled PID cannot
+be hit.
 
 `main` is the v1 history and is not touched by this rebuild. Work happens on
 `rebuild/v2`; the v3 blueprint in `docs/blueprint-v3/` is the product reference.
@@ -77,7 +78,10 @@ including the user's session. Terminate the `triage` process by pid instead.
   when `cxx_std_26` is unavailable. Do not lower the standard to make a
   toolchain build.
 - **No third-party dependencies**, including test-only ones. The standard
-  library and POSIX only. NVML is an opt-in runtime `dlopen` (`TRIAGE_ENABLE_NVML=1`), never a build dependency.
+  library and POSIX only. NVML is a runtime `dlopen`, loaded once when the
+  vendor library is present (`TRIAGE_DISABLE_NVML=1` opts out), never a build
+  dependency. It is deliberately never unloaded: driver 580 leaks an eventfd
+  per load/unload cycle.
 - **Read-only by construction.** The only mutating surface is the confirmed,
   verified signal in `src/app/signal.cpp`. No priority changes, mounts, sockets,
   or signals to other processes anywhere else. `tests/test_guardrails.cpp`
@@ -85,8 +89,12 @@ including the user's session. Terminate the `triage` process by pid instead.
   update the guardrail with a reason, never silence it.
 - **Never invent a measurement.** If a source is absent, say so with an
   `Availability` reason; never substitute zero, an estimate or a cached value
-  without marking its age. Per-process command lines are read only on an
-  explicit Inspect request; `/proc/*/environ` remains forbidden everywhere.
+  without marking its age. Per-process command lines and working directories
+  are read only for processes that own a listening socket (the 10 s port-context
+  tier that fills APP / PROJECT and the Smart Free parent) and on an explicit
+  Inspect request; `/proc/*/environ` remains forbidden everywhere. Smart Free
+  verifies the captured `(pid, starttime)` pair through a pidfd and re-checks
+  the port after delivery; it never claims a port is free without that check.
 - **Escape sequences live only in `src/terminal/`**; a guardrail enforces it.
 - **The renderer stays pure.** `src/render/cockpit.cpp` takes a snapshot and UI
   state and returns text/pixels; no clock, no I/O, no terminal calls. Keyboard

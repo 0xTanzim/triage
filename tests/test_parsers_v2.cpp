@@ -21,6 +21,47 @@ constexpr std::string_view kNetTcp =
     "      0 12345 1 0000000000000000 100 0 0 10 0\n"
     "   1: 0100007F:0050 0100007F:9C40 01 00000000:00000000 00:00000000 00000000  1000  "
     "      0 22222 1 0000000000000000 20 4 30 10 -1\n";
+
+// Every kernel state the port table distinguishes, plus the address forms the
+// bind column has to render. Row 6 has no local port and is not a socket.
+constexpr std::string_view kNetMixed =
+    "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  "
+    "timeout inode\n"
+    "   0: 00000000:0016 00000000:0000 0A 00000000:00000000 00:00000000 00000000 0 0 111\n"
+    "   1: 0100007F:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000 1000 0 222\n"
+    "   2: 0501A8C0:9C40 0100007F:01BB 01 00000000:00000000 00:00000000 00000000 1000 0 333\n"
+    "   3: 6500A8C0:E0E6 B7480D31:01BB 06 00000000:00000000 03:00001192 00000000 0 0 0\n"
+    "   4: 6500A8C0:8082 ABC8669B:01BB 08 00000000:00000000 00:00000000 00000000 1000 0 444\n"
+    "   5: 6500A8C0:C6B8 1CCDBE04:01BB 02 00000000:00000000 00:00000000 00000000 1000 0 555\n"
+    "   6: 0100007F:0000 00000000:0000 0A 00000000:00000000 00:00000000 00000000 0 0 666\n";
+
+constexpr std::string_view kNetV6 =
+    "  sl  local_address remote_address                        st tx_queue rx_queue tr "
+    "tm->when retrnsmt   uid  timeout inode\n"
+    "   0: 00000000000000000000000000000000:14EB "
+    "00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 "
+    "00000000 0 0 777\n"
+    "   1: 00000000000000000000000001000000:0277 "
+    "00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 "
+    "00000000 0 0 888\n"
+    "   2: B80D0120000000000000000001000000:01BB "
+    "2AC1FA8E000000000000000000000000:9C40 01 00000000:00000000 00:00000000 "
+    "00000000 1000 0 999\n"
+    "   3: 000000000000000000000000000000:1F90 "
+    "00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 "
+    "00000000 0 0 1000\n"
+    "   4: B80D0120010000000100010001000100:01BB "
+    "2AC1FA8E000000000000000000000000:9C40 01 00000000:00000000 00:00000000 "
+    "00000000 1000 0 1001\n";
+
+// UDP has no LISTEN state; unconnected sockets are the listeners. Connected
+// rows keep the kernel state except that 01 means ESTABLISHED.
+constexpr std::string_view kNetUdpStates =
+    "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  "
+    "timeout inode\n"
+    "   0: 0501A8C0:BB43 00000000:0000 07 00000000:00000000 00:00000000 00000000 1000 0 5000\n"
+    "   1: 0501A8C0:BB44 2AC1FA8E:01BB 01 00000000:00000000 00:00000000 00000000 1000 0 5001\n"
+    "   2: 0501A8C0:BB45 2AC1FA8E:01BB 07 00000000:00000000 00:00000000 00000000 1000 0 5002\n";
 }  // namespace
 
 VT_TEST(parse_pressure_reads_some_and_full) {
@@ -113,21 +154,123 @@ VT_TEST(parse_proc_pid_cgroup_rejects_empty_documents) {
   VT_CHECK(!parse_proc_pid_cgroup("0::\n").has_value());
 }
 
-VT_TEST(parse_proc_net_sockets_keeps_listening_only) {
+VT_TEST(parse_proc_net_sockets_returns_every_tcp_state) {
   const auto r = parse_proc_net_sockets(kNetTcp, false);
   VT_CHECK(r.has_value());
-  VT_CHECK_EQ(r->size(), std::size_t{1});
-  VT_CHECK_EQ((*r)[0].local_port, static_cast<std::uint16_t>(8080));
-  VT_CHECK_EQ((*r)[0].inode, 12345U);
-  VT_CHECK((*r)[0].listening);
+  VT_CHECK_EQ(r->size(), std::size_t{2});
+  const auto& listener = (*r)[0];
+  VT_CHECK(listener.listening);
+  VT_CHECK(listener.state == SocketState::Listening);
+  VT_CHECK(!listener.udp);
+  VT_CHECK_EQ(listener.local_address, std::string{"0100007F"});
+  VT_CHECK_EQ(listener.local_ip, std::string{"127.0.0.1"});
+  VT_CHECK(listener.bind_loopback);
+  VT_CHECK(!listener.bind_any);
+  VT_CHECK_EQ(listener.local_port, static_cast<std::uint16_t>(8080));
+  VT_CHECK_EQ(listener.inode, 12345U);
+  VT_CHECK_EQ(listener.uid, 1000U);
+
+  // The connected row is no longer dropped: the cockpit counts it.
+  const auto& connected = (*r)[1];
+  VT_CHECK(!connected.listening);
+  VT_CHECK(connected.state == SocketState::Established);
+  VT_CHECK_EQ(connected.local_port, static_cast<std::uint16_t>(80));
+  VT_CHECK_EQ(connected.inode, 22222U);
 }
 
-VT_TEST(parse_proc_net_sockets_udp_is_always_listening) {
+VT_TEST(parse_proc_net_sockets_maps_state_and_ipv4_bind_addresses) {
+  const auto r = parse_proc_net_sockets(kNetMixed, false);
+  VT_CHECK(r.has_value());
+  // Row 6 has port 0000 and is not a socket.
+  VT_CHECK_EQ(r->size(), std::size_t{6});
+
+  VT_CHECK_EQ((*r)[0].local_address, std::string{"00000000"});
+  VT_CHECK_EQ((*r)[0].local_ip, std::string{"0.0.0.0"});
+  VT_CHECK((*r)[0].bind_any);
+  VT_CHECK(!(*r)[0].bind_loopback);
+  VT_CHECK((*r)[0].state == SocketState::Listening);
+  VT_CHECK_EQ((*r)[0].local_port, static_cast<std::uint16_t>(22));
+
+  VT_CHECK_EQ((*r)[1].local_ip, std::string{"127.0.0.1"});
+  VT_CHECK((*r)[1].bind_loopback);
+  VT_CHECK(!(*r)[1].bind_any);
+
+  VT_CHECK_EQ((*r)[2].local_ip, std::string{"192.168.1.5"});
+  VT_CHECK(!(*r)[2].bind_any);
+  VT_CHECK(!(*r)[2].bind_loopback);
+  VT_CHECK((*r)[2].state == SocketState::Established);
+  VT_CHECK(!(*r)[2].listening);
+
+  // TIME_WAIT sockets have inode 0: they must still be represented so the
+  // state summary is complete.
+  VT_CHECK((*r)[3].state == SocketState::TimeWait);
+  VT_CHECK(!(*r)[3].listening);
+  VT_CHECK_EQ((*r)[3].inode, 0U);
+  VT_CHECK_EQ((*r)[3].local_ip, std::string{"192.168.0.101"});
+
+  VT_CHECK((*r)[4].state == SocketState::CloseWait);
+  VT_CHECK(!(*r)[4].listening);
+  VT_CHECK((*r)[5].state == SocketState::Other);
+  VT_CHECK(!(*r)[5].listening);
+}
+
+VT_TEST(parse_proc_net_sockets_maps_state_and_ipv6_bind_addresses) {
+  const auto r = parse_proc_net_sockets(kNetV6, false);
+  VT_CHECK(r.has_value());
+  VT_CHECK_EQ(r->size(), std::size_t{5});
+
+  VT_CHECK_EQ((*r)[0].local_ip, std::string{"::"});
+  VT_CHECK((*r)[0].bind_any);
+  VT_CHECK(!(*r)[0].bind_loopback);
+  VT_CHECK((*r)[0].state == SocketState::Listening);
+
+  VT_CHECK_EQ((*r)[1].local_ip, std::string{"::1"});
+  VT_CHECK((*r)[1].bind_loopback);
+  VT_CHECK(!(*r)[1].bind_any);
+
+  VT_CHECK_EQ((*r)[2].local_ip, std::string{"2001:db8::1"});
+  VT_CHECK(!(*r)[2].bind_any);
+  VT_CHECK(!(*r)[2].bind_loopback);
+  VT_CHECK((*r)[2].state == SocketState::Established);
+
+  // An address this parser cannot decode keeps the row and its raw form but
+  // never invents a presentation address or a bind scope.
+  VT_CHECK((*r)[3].local_ip.empty());
+  VT_CHECK(!(*r)[3].bind_any);
+  VT_CHECK(!(*r)[3].bind_loopback);
+  VT_CHECK((*r)[3].state == SocketState::Listening);
+
+  // A single zero group is not compressed.
+  VT_CHECK_EQ((*r)[4].local_ip, std::string{"2001:db8:0:1:1:1:1:1"});
+}
+
+VT_TEST(parse_proc_net_sockets_udp_marks_only_unconnected_as_listening) {
+  const auto r = parse_proc_net_sockets(kNetUdpStates, true);
+  VT_CHECK(r.has_value());
+  VT_CHECK_EQ(r->size(), std::size_t{3});
+
+  VT_CHECK((*r)[0].udp);
+  VT_CHECK((*r)[0].listening);
+  VT_CHECK((*r)[0].state == SocketState::Listening);
+
+  VT_CHECK((*r)[1].udp);
+  VT_CHECK(!(*r)[1].listening);
+  VT_CHECK((*r)[1].state == SocketState::Established);
+
+  VT_CHECK((*r)[2].udp);
+  VT_CHECK(!(*r)[2].listening);
+  VT_CHECK((*r)[2].state == SocketState::Other);
+}
+
+VT_TEST(parse_proc_net_sockets_udp_returns_connected_rows_too) {
   const auto r = parse_proc_net_sockets(kNetTcp, true);
   VT_CHECK(r.has_value());
+  // Both rows come back; only the unconnected one is a listener.
   VT_CHECK_EQ(r->size(), std::size_t{2});
-  VT_CHECK((*r)[1].udp);
-  VT_CHECK((*r)[1].listening);
+  VT_CHECK((*r)[0].listening);
+  VT_CHECK((*r)[0].state == SocketState::Listening);
+  VT_CHECK(!(*r)[1].listening);
+  VT_CHECK((*r)[1].state == SocketState::Established);
 }
 
 VT_TEST(parse_proc_net_sockets_requires_header) {
@@ -135,17 +278,21 @@ VT_TEST(parse_proc_net_sockets_requires_header) {
   VT_CHECK(!parse_proc_net_sockets("garbage\n", false).has_value());
 }
 
-VT_TEST(parse_proc_net_sockets_skips_zero_port_and_inode) {
+VT_TEST(parse_proc_net_sockets_skips_zero_port_but_keeps_zero_inode) {
   const auto r = parse_proc_net_sockets(
       "  sl  local_address rem_address   st\n"
       "   0: 0100007F:0000 00000000:0000 0A 00000000:00000000 00:00000000 00000000 0 0 "
       "12345\n"
-      "   1: 0100007F:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000 0 0 0\n"
+      "   1: 0100007F:1F90 00000000:0000 06 00000000:00000000 00:00000000 00000000 0 0 0\n"
       "   2: 0100007F:1F91 00000000:0000 0A 00000000:00000000 00:00000000 00000000 0 0 77\n",
       false);
   VT_CHECK(r.has_value());
-  VT_CHECK_EQ(r->size(), std::size_t{1});
-  VT_CHECK_EQ((*r)[0].local_port, static_cast<std::uint16_t>(8081));
+  VT_CHECK_EQ(r->size(), std::size_t{2});
+  VT_CHECK_EQ((*r)[0].local_port, static_cast<std::uint16_t>(8080));
+  VT_CHECK_EQ((*r)[0].inode, 0U);
+  VT_CHECK((*r)[0].state == SocketState::TimeWait);
+  VT_CHECK_EQ((*r)[1].local_port, static_cast<std::uint16_t>(8081));
+  VT_CHECK((*r)[1].state == SocketState::Listening);
 }
 
 VT_TEST(parse_proc_pid_stat_exposes_processor_and_ppid) {

@@ -148,8 +148,9 @@ VT_TEST(fsm_signal_confirmation_requires_a_second_key) {
   VT_CHECK_EQ(d.state.signal_target, std::string{"alpha (PID 101)"});
   const InputOutcome out = d.feed("t");
   VT_CHECK(out.signal.has_value());
-  VT_CHECK_EQ(out.signal->pid.v, 101);
-  VT_CHECK_EQ(out.signal->starttime, std::uint64_t{1000});
+  VT_CHECK_EQ(out.signal->targets.size(), std::size_t{1});
+  VT_CHECK_EQ(out.signal->targets.front().pid.v, 101);
+  VT_CHECK_EQ(out.signal->targets.front().starttime, std::uint64_t{1000});
   VT_CHECK(out.signal->kind == SignalKind::Terminate);
   VT_CHECK(!d.state.confirm);
   VT_CHECK(d.state.signal_target.empty());
@@ -161,7 +162,8 @@ VT_TEST(fsm_signal_stop_resume_uses_the_process_state) {
   const InputOutcome stop = d.feed("s");
   VT_CHECK(stop.signal.has_value());
   VT_CHECK(stop.signal->kind == SignalKind::Stop);
-  VT_CHECK_EQ(stop.signal->pid.v, 101);
+  VT_CHECK_EQ(stop.signal->targets.size(), std::size_t{1});
+  VT_CHECK_EQ(stop.signal->targets.front().pid.v, 101);
   // A stopped task gets SIGCONT instead.
   auto all = (*d.snapshot.processes)->all;
   for (auto& process : all) {
@@ -520,8 +522,8 @@ VT_TEST(fsm_mouse_click_uses_the_rendered_viewport) {
 VT_TEST(fsm_port_navigation_stays_inside_the_filtered_panel) {
   Driver d;
   auto all = (*d.snapshot.processes)->all;
-  all[0].port = ":8080";
-  all[1].port = ":3000";
+  all[0].ports = {":8080"};
+  all[1].ports = {":3000"};
   auto summary = std::make_shared<ProcessSummary>();
   summary->total = all.size();
   summary->all = std::move(all);
@@ -610,6 +612,202 @@ VT_TEST(fsm_partial_mouse_sequence_does_not_wedge) {
   VT_CHECK(d.state.help);
   d.esc();
   VT_CHECK(!d.state.help);
+}
+
+VT_TEST(fsm_lens_chords_and_arrows_leave_tab_alone) {
+  Driver d;
+  d.state.focus = PanelId::Processes;
+  d.feed("\x1b[C");  // Right: next lens
+  VT_CHECK(d.state.lens == Lens::Containers);
+  d.feed("H");  // previous lens
+  VT_CHECK(d.state.lens == Lens::Apps);
+  d.feed("L");  // next lens
+  VT_CHECK(d.state.lens == Lens::Containers);
+  d.feed("\x1b[D");  // Left: previous lens
+  VT_CHECK(d.state.lens == Lens::Apps);
+  d.feed("\t");
+  VT_CHECK(d.state.focus != PanelId::Processes);  // Tab still cycles outer panels
+}
+
+VT_TEST(fsm_apps_enter_h_l_expand_and_collapse) {
+  Driver d;
+  d.state.focus = PanelId::Processes;
+  d.state.lens = Lens::Apps;
+  d.state.selected_pid = Pid{102};  // chrome group leader
+  d.feed("\r");
+  VT_CHECK_EQ(d.state.expanded_apps.size(), std::size_t{1});
+  VT_CHECK_EQ(d.state.expanded_apps.front(), std::string{"chrome"});
+  d.feed("h");
+  VT_CHECK(d.state.expanded_apps.empty());
+  VT_CHECK_EQ(d.state.selected_pid.v, 102);
+  d.feed("l");
+  VT_CHECK_EQ(d.state.expanded_apps.size(), std::size_t{1});
+  d.feed("\r");
+  VT_CHECK(d.state.expanded_apps.empty());
+}
+
+VT_TEST(fsm_port_rows_are_keyed_by_pid_and_port) {
+  Driver d;
+  d.snapshot.ports = Metric<std::vector<PortSample>>::ok(
+      {port_sample(3000, Pid{102}, 1000, "chrome", "tester"),
+       port_sample(8080, Pid{101}, 1000, "alpha", "tester"),
+       port_sample(8081, Pid{101}, 1000, "alpha", "tester")},
+      kFakeSource);
+  d.state.focus = PanelId::Processes;
+  d.state.lens = Lens::Ports;
+  d.state.selected_pid = Pid{101};
+  d.state.selected_port = 8080;
+  d.feed("j");
+  VT_CHECK_EQ(d.state.selected_pid.v, 101);
+  VT_CHECK_EQ(d.state.selected_port, 8081);
+  // Rows are port-sorted, so :3000 (chrome) is above alpha's :8080/:8081.
+  d.feed("k");
+  VT_CHECK_EQ(d.state.selected_pid.v, 101);
+  VT_CHECK_EQ(d.state.selected_port, 8080);
+  d.feed("k");
+  VT_CHECK_EQ(d.state.selected_pid.v, 102);
+  VT_CHECK_EQ(d.state.selected_port, 3000);
+}
+
+VT_TEST(fsm_port_selection_prefers_an_actionable_owner) {
+  Driver d;
+  d.snapshot.ports = Metric<std::vector<PortSample>>::ok(
+      {port_sample(3306, Pid{}, 0, "root (perm)", "root", false, false),
+       port_sample(8080, Pid{101}, 1000, "alpha", "tester")},
+      kFakeSource);
+  d.state.workspace = 4;
+  d.state.focus = PanelId::Ports;
+  d.state.port_lens = PortLens::Dev;
+  d.state.selected_pid = Pid{};
+  d.state.selected_port = 0;
+  ensure_selection(d.state, d.snapshot);
+  VT_CHECK_EQ(d.state.selected_pid.v, 101);
+  VT_CHECK_EQ(d.state.selected_port, std::uint16_t{8080});
+}
+
+VT_TEST(fsm_ports_workspace_cycles_lenses_and_reveals_hidden) {
+  Driver d;
+  d.state.workspace = 4;
+  d.state.focus = PanelId::Ports;
+  d.state.port_lens = PortLens::Dev;
+  d.feed("]");
+  VT_CHECK(d.state.port_lens == PortLens::Exposed);
+  d.feed("]");
+  VT_CHECK(d.state.port_lens == PortLens::All);
+  d.feed("]");
+  VT_CHECK(d.state.port_lens == PortLens::Ifaces);
+  d.feed("]");
+  VT_CHECK(d.state.port_lens == PortLens::Dev);
+  d.feed("L");
+  VT_CHECK(d.state.port_lens == PortLens::Exposed);
+  d.feed("H");
+  VT_CHECK(d.state.port_lens == PortLens::Dev);
+  d.feed("\x1b[C");
+  VT_CHECK(d.state.port_lens == PortLens::Exposed);
+  d.feed("\x1b[D");
+  VT_CHECK(d.state.port_lens == PortLens::Dev);
+  VT_CHECK(!d.state.show_hidden);
+  d.feed("a");
+  VT_CHECK(d.state.show_hidden);
+  d.feed("a");
+  VT_CHECK(!d.state.show_hidden);
+  // Interface rows are not processes: neither inspect nor Smart Free may
+  // resolve a stale port/process behind them.
+  d.state.port_lens = PortLens::Ifaces;
+  d.feed("x");
+  VT_CHECK(!d.state.confirm);
+  VT_CHECK(d.state.toast.find("not signal targets") != std::string::npos);
+  d.feed("i");
+  VT_CHECK(d.state.drawer == Drawer::None);
+  VT_CHECK(d.state.toast.find("Interface inspect") != std::string::npos);
+}
+
+VT_TEST(fsm_smart_free_captures_the_port_and_managed_commands) {
+  Driver d;
+  PortSample sample = port_sample(3000, Pid{101}, 1000, "node", "tester");
+  sample.app = "node";
+  sample.cwd = "~/proj/web";
+  sample.parent = "\u2190 npm run dev";
+  sample.system_service = true;
+  sample.stop_command = "sudo systemctl stop web.service";
+  d.snapshot.ports = Metric<std::vector<PortSample>>::ok({sample}, kFakeSource);
+  d.state.workspace = 2;
+  d.state.focus = PanelId::Processes;
+  d.state.lens = Lens::Ports;
+  d.state.selected_pid = Pid{101};
+  d.state.selected_port = 3000;
+
+  d.feed("x");
+  VT_CHECK(d.state.confirm);
+  VT_CHECK(d.state.signal_free_port);
+  VT_CHECK_EQ(d.state.signal_port, std::uint16_t{3000});
+  VT_CHECK(d.state.signal_managed);
+  const InputOutcome copy = d.feed("y");
+  VT_CHECK_EQ(copy.copy_text, std::string{"sudo systemctl stop web.service"});
+  VT_CHECK(!d.state.confirm);
+
+  // The confirmation must deliver the socket that was open when x was pressed,
+  // even if selection state has moved on before the second key.
+  d.feed("x");
+  d.state.selected_port = 9999;
+  const InputOutcome managed_t = d.feed("t");
+  VT_CHECK(!managed_t.signal.has_value());
+  VT_CHECK(d.state.confirm);
+  VT_CHECK(d.state.toast.find("Managed service") != std::string::npos);
+  const InputOutcome override_req = d.feed("o");
+  VT_CHECK(override_req.signal.has_value());
+  VT_CHECK_EQ(override_req.signal->free_port, std::uint16_t{3000});
+  VT_CHECK(!override_req.signal->tree);
+
+  sample.system_service = false;
+  sample.container_managed = false;
+  sample.stop_command.clear();
+  d.snapshot.ports = Metric<std::vector<PortSample>>::ok({sample}, kFakeSource);
+  d.state.selected_port = 3000;
+  d.feed("x");
+  VT_CHECK(d.state.confirm);
+  const InputOutcome free_tree = d.feed("t");
+  VT_CHECK(free_tree.signal.has_value());
+  VT_CHECK_EQ(free_tree.signal->free_port, std::uint16_t{3000});
+  VT_CHECK(free_tree.signal->tree);
+  VT_CHECK(!free_tree.signal->free_udp);
+  VT_CHECK_EQ(free_tree.signal->targets.size(), std::size_t{1});
+}
+
+VT_TEST(fsm_smart_free_walks_to_the_watcher_but_counts_owner_children) {
+  Driver d;
+  auto all = (*d.snapshot.processes)->all;
+  all.push_back(process(100, "npm", 0.0, 50, 'S'));
+  all.push_back(process(200, "node", 2.0, 40, 'S'));
+  all.back().ppid = 100;
+  all.push_back(process(201, "worker", 0.0, 5, 'S'));
+  all.back().ppid = 200;
+  all.push_back(process(202, "other-server", 0.0, 5, 'S'));
+  all.back().ppid = 100;
+  auto summary = std::make_shared<ProcessSummary>();
+  summary->total = all.size();
+  summary->all = std::move(all);
+  d.snapshot.processes =
+      Metric<std::shared_ptr<const ProcessSummary>>::ok(summary, kFakeSource);
+  PortSample sample = port_sample(3000, Pid{200}, 1000, "node", "tester");
+  sample.app = "node";
+  sample.parent = "\u2190 npm run dev";
+  d.snapshot.ports = Metric<std::vector<PortSample>>::ok({sample}, kFakeSource);
+  d.state.workspace = 2;
+  d.state.focus = PanelId::Processes;
+  d.state.lens = Lens::Ports;
+  d.state.selected_pid = Pid{200};
+  d.state.selected_port = 3000;
+
+  d.feed("x");
+  VT_CHECK(d.state.confirm);
+  VT_CHECK_EQ(d.state.signal_children, 1);
+  // The tree includes the watcher (npm), the owner, its child, and the
+  // watcher's other child; child_count still reports only the owner's child.
+  VT_CHECK_EQ(d.state.signal_tree.size(), std::size_t{4});
+  const InputOutcome request = d.feed("t");
+  VT_CHECK(request.signal.has_value());
+  VT_CHECK_EQ(request.signal->targets.size(), std::size_t{4});
 }
 
 VT_TEST(fsm_replay_arrows_scrub_by_sample) {

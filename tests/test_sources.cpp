@@ -1,5 +1,6 @@
 #include <unistd.h>
 
+#include <cstdint>
 #include <set>
 #include <string>
 
@@ -76,6 +77,24 @@ VT_TEST(sensors_read_from_fixture_tree) {
   VT_CHECK_EQ(*m->battery->percent, 87);
   VT_CHECK_EQ(m->battery->state, std::string{"Discharging"});
   VT_CHECK_EQ(*m->battery->seconds_left, std::uint64_t{18000});
+  VT_CHECK_NEAR(*m->battery->power_watts, 10.0, 1e-9);
+}
+
+VT_TEST(block_devices_read_disks_and_partitions_from_fixture_tree) {
+  const auto m = block_devices_at(fixture_root("sys"));
+  VT_CHECK(m.available());
+  VT_CHECK_EQ(m->size(), std::size_t{3});
+  VT_CHECK_EQ((*m)[0].name, std::string{"nvme0n1"});
+  VT_CHECK_EQ((*m)[0].type, std::string{"disk"});
+  VT_CHECK_EQ((*m)[0].model, std::string{"Test NVMe"});
+  VT_CHECK_EQ((*m)[0].sectors, std::uint64_t{500118192});
+  VT_CHECK(!(*m)[0].rotational);
+  VT_CHECK((*m)[0].temp_celsius.has_value());
+  VT_CHECK_NEAR((*m)[0].temp_celsius.value_or(0.0), 46.85, 1e-9);
+  VT_CHECK_EQ((*m)[1].name, std::string{"nvme0n1p1"});
+  VT_CHECK_EQ((*m)[1].type, std::string{"part"});
+  VT_CHECK_EQ((*m)[1].parent, std::string{"nvme0n1"});
+  VT_CHECK_EQ((*m)[1].model, std::string{"Test NVMe"});
 }
 
 VT_TEST(sensors_absent_when_tree_missing) {
@@ -183,4 +202,63 @@ VT_TEST(environment_without_readable_evidence_is_absent_not_bare_metal) {
   const auto m = environment_at("/nonexistent-triage-proc", "/nonexistent-triage-sys");
   VT_CHECK(!m.available());
   VT_CHECK(m.why() == Availability::TransientFailure);
+}
+
+VT_TEST(all_sockets_carry_states_and_the_listening_view_is_filtered) {
+  const auto all = all_sockets();
+  VT_CHECK(all.available());
+  for (const auto& socket : *all) {
+    // Every real /proc row has an address the pure formatter can render.
+    VT_CHECK(!socket.local_address.empty());
+    VT_CHECK(!socket.local_ip.empty());
+    VT_CHECK((socket.state == SocketState::Listening) == socket.listening);
+  }
+  const auto listening = listening_sockets();
+  VT_CHECK(listening.available());
+  for (const auto& socket : *listening) {
+    VT_CHECK(socket.listening);
+  }
+}
+
+VT_TEST(process_cwd_reads_the_current_directory) {
+  if (::access("/proc/self/cwd", F_OK) != 0) return;  // no procfs here
+  char buffer[4096];
+  const char* cwd = ::getcwd(buffer, sizeof buffer);
+  const auto m = process_cwd(Pid{::getpid()});
+  VT_CHECK(m.available());
+  if (cwd != nullptr) {
+    VT_CHECK_EQ(*m, std::string{cwd});
+  } else {
+    VT_CHECK(!m->empty());
+  }
+}
+
+VT_TEST(process_cwd_is_absent_for_a_missing_process) {
+  const auto m = process_cwd(Pid{2147483646});
+  VT_CHECK(!m.available());
+}
+
+VT_TEST(net_speed_is_positive_or_honestly_absent) {
+  const auto ifaces = net_dev();
+  VT_CHECK(ifaces.available());
+  VT_CHECK(!ifaces->ifaces.empty());
+  for (const auto& iface : ifaces->ifaces) {
+    const auto speed = net_speed_mbps(iface.name);
+    if (speed.available()) {
+      // The test host may be a VM, a bridge or a wireless link; only the
+      // invariant is asserted, never a specific link rate.
+      VT_CHECK(*speed > 0);
+      return;
+    }
+  }
+  // Every interface reporting no speed (-1 or no sysfs file) is a truthful
+  // absence, not a zero-speed link.
+}
+
+VT_TEST(net_speed_rejects_empty_and_path_like_names) {
+  VT_CHECK(!net_speed_mbps("").available());
+  VT_CHECK(!net_speed_mbps(".").available());
+  VT_CHECK(!net_speed_mbps("..").available());
+  VT_CHECK(!net_speed_mbps("eth0/../lo").available());
+  VT_CHECK(!net_speed_mbps("lo/").available());
 }

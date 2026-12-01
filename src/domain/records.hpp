@@ -67,8 +67,27 @@ struct GpuInfo {
   std::optional<double> util_percent;
   std::optional<double> vram_used_mb;
   std::optional<double> vram_total_mb;
+  // Integrated GPUs expose shared graphics memory (GTT) rather than dedicated
+  // VRAM. The label keeps the panel from calling system memory "VRAM".
+  std::string memory_label{"VRAM"};
+  // i915/xe expose a current GT frequency even where busyness is unavailable.
+  std::optional<double> freq_mhz;
   std::optional<double> temp_celsius;
   std::optional<double> power_watts;
+};
+
+// One block device or partition as /sys/block describes it. Usage comes from
+// the mount table; this record supplies the hardware identity and size.
+struct BlockDeviceInfo {
+  std::string name;
+  std::string model;
+  std::string type{"disk"};  // "disk" or "part"
+  std::string parent;        // partition parent, empty for a whole disk
+  std::uint64_t sectors{0};  // 512-byte sectors, from sysfs
+  bool rotational{false};
+  // SMART Composite Temperature when the driver exposes it through hwmon.
+  // Health verdicts need a privileged ioctl and stay absent.
+  std::optional<double> temp_celsius;
 };
 
 // Linux pressure-stall information. The kernel exposes `some` for every

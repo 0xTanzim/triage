@@ -238,8 +238,8 @@ VT_TEST(cockpit_rows_filter_by_name_pid_user_port_and_container) {
 VT_TEST(cockpit_rows_lenses_containers_ports_tree) {
   Snapshot s = fake_snapshot();
   std::vector<ProcessSample> all = (*s.processes)->all;
-  all[0].container = "/docker/alpha";
-  all[1].container = "/docker/alpha";
+  all[0].container = "alpha";
+  all[1].container = "alpha";
   all[1].ppid = 101;
   all[2].ppid = 101;
   auto summary = std::make_shared<ProcessSummary>();
@@ -249,11 +249,17 @@ VT_TEST(cockpit_rows_lenses_containers_ports_tree) {
 
   CockpitState state = fake_state();
   state.lens = Lens::Containers;
-  VT_CHECK_EQ(build_process_rows(s, state).size(), std::size_t{2});
-  state.lens = Lens::Ports;
   auto rows = build_process_rows(s, state);
+  // Processes sharing a cgroup are one container row, not one row each.
   VT_CHECK_EQ(rows.size(), std::size_t{1});
   VT_CHECK_EQ(rows[0].name, std::string{"alpha"});
+  VT_CHECK_EQ(rows[0].count, 2);
+  VT_CHECK(rows[0].container_row);
+  state.lens = Lens::Ports;
+  rows = build_process_rows(s, state);
+  VT_CHECK_EQ(rows.size(), std::size_t{1});
+  VT_CHECK_EQ(rows[0].name, std::string{"alpha"});
+  VT_CHECK_EQ(rows[0].port, std::string{":8080"});
 
   state.lens = Lens::Tree;
   rows = build_process_rows(s, state);
@@ -263,6 +269,8 @@ VT_TEST(cockpit_rows_lenses_containers_ports_tree) {
   VT_CHECK(rows[1].pid.v == 102 || rows[1].pid.v == 103);
   VT_CHECK_EQ(rows[1].depth, 1);
   VT_CHECK_EQ(rows[2].depth, 1);
+  // The two children of alpha are siblings; the second one closes the branch.
+  VT_CHECK(rows[1].last_child != rows[2].last_child);
 }
 
 VT_TEST(cockpit_rows_sort_every_column_both_directions) {
@@ -379,11 +387,11 @@ VT_TEST(cockpit_selected_row_and_ensure_selection_stay_valid) {
 VT_TEST(cockpit_port_rows_share_the_filter_and_hide_kernel_threads) {
   Snapshot s = fake_snapshot();
   std::vector<ProcessSample> all = (*s.processes)->all;
-  all[0].port = ":8080";
-  all[1].port = ":3000";
+  all[0].ports = {":8080"};
+  all[1].ports = {":3000"};
   ProcessSample kthread = process(104, "idle", 0.0, 10);
   kthread.kernel_thread = true;
-  kthread.port = ":9999";
+  kthread.ports = {":9999"};
   all.push_back(kthread);
   auto summary = std::make_shared<ProcessSummary>();
   summary->total = all.size();
@@ -423,7 +431,7 @@ VT_TEST(cockpit_process_cpu_absence_is_not_zero) {
 VT_TEST(cockpit_filter_tokens_match_port_and_container_semantics) {
   Snapshot s = fake_snapshot();
   std::vector<ProcessSample> all = (*s.processes)->all;
-  all[0].port = ":8080";
+  all[0].ports = {":8080"};
   all[0].container = "/docker/alpha";
   auto summary = std::make_shared<ProcessSummary>();
   summary->total = all.size();
@@ -440,15 +448,437 @@ VT_TEST(cockpit_filter_tokens_match_port_and_container_semantics) {
   VT_CHECK_EQ(rows[0].name, std::string{"alpha"});
 }
 
-VT_TEST(cockpit_workloads_meta_names_the_active_lens) {
+VT_TEST(cockpit_workloads_title_is_a_lens_tab_bar) {
   Snapshot s = fake_snapshot();
   CockpitState state = fake_state();
   state.workspace = 2;
   std::string text = build_cockpit(180, 54, s, state, GlyphMode::Unicode).to_text();
-  VT_CHECK(text.find("lens Apps") != std::string::npos);
+  VT_CHECK(text.find("WORKLOADS  [\u25c0 Apps \u00b7 Containers \u00b7 Ports \u00b7 Tree \u25b6]") !=
+           std::string::npos);
+  VT_CHECK(text.find("lens Apps") == std::string::npos);
+  state.focus = PanelId::Cpu;
+  text = build_cockpit(180, 54, s, state, GlyphMode::Unicode).to_text();
+  VT_CHECK(text.find("WORKLOADS Apps \u00b7") != std::string::npos);
+  VT_CHECK(text.find("[\u25c0") == std::string::npos);  // brackets only while focused
   state.lens = Lens::Containers;
   text = build_cockpit(180, 54, s, state, GlyphMode::Unicode).to_text();
-  VT_CHECK(text.find("lens Containers") != std::string::npos);
+  VT_CHECK(text.find("CONTAINER") != std::string::npos);
+}
+
+VT_TEST(cockpit_default_sort_is_cpu_descending) {
+  Snapshot s = fake_snapshot();
+  CockpitState state = fake_state();
+  VT_CHECK(state.sort == SortColumn::Cpu);
+  VT_CHECK(state.sort_descending);
+  const auto rows = build_process_rows(s, state);
+  VT_CHECK_EQ(rows.front().name, std::string{"alpha"});  // 12.5% beats chrome 6.0%
+  const std::string text = build_cockpit(180, 54, s, state, GlyphMode::Unicode).to_text();
+  VT_CHECK(text.find("CPU%\u25bc") != std::string::npos);
+}
+
+VT_TEST(cockpit_apps_expansion_inserts_child_rows) {
+  Snapshot s = fake_snapshot();
+  CockpitState state = fake_state();
+  state.workspace = 2;
+  state.expanded_apps = {"chrome"};
+  const auto rows = build_process_rows(s, state);
+  bool saw_parent = false;
+  bool saw_child = false;
+  for (std::size_t i = 0; i < rows.size(); ++i) {
+    if (rows[i].name != "chrome") continue;
+    if (!rows[i].child) {
+      saw_parent = true;
+      VT_CHECK(rows[i].has_children);
+      VT_CHECK(rows[i].expanded);
+      VT_CHECK_EQ(rows[i].count, 2);
+      VT_CHECK(i + 1 < rows.size());
+      if (i + 1 < rows.size()) {
+        VT_CHECK(rows[i + 1].child);
+        VT_CHECK_EQ(rows[i + 1].pid.v, 103);  // leader 102 stays as the parent row
+      }
+    } else {
+      saw_child = true;
+    }
+  }
+  VT_CHECK(saw_parent);
+  VT_CHECK(saw_child);
+  const std::string text = build_cockpit(180, 54, s, state, GlyphMode::Unicode).to_text();
+  VT_CHECK(text.find("\u25be chrome (2)") != std::string::npos);
+  VT_CHECK(text.find("\u2514\u2500") != std::string::npos);
+}
+
+VT_TEST(cockpit_tree_renders_branch_connectors) {
+  Snapshot s = fake_snapshot();
+  auto all = (*s.processes)->all;
+  all[1].ppid = 101;
+  all[2].ppid = 101;
+  auto summary = std::make_shared<ProcessSummary>();
+  summary->total = all.size();
+  summary->all = std::move(all);
+  s.processes = Metric<std::shared_ptr<const ProcessSummary>>::ok(summary, kFakeSource);
+  CockpitState state = fake_state();
+  state.workspace = 2;
+  state.lens = Lens::Tree;
+  const std::string text = build_cockpit(180, 54, s, state, GlyphMode::Unicode).to_text();
+  VT_CHECK(text.find("\u251c\u2500 chrome") != std::string::npos);
+  VT_CHECK(text.find("\u2514\u2500 chrome") != std::string::npos);
+}
+
+VT_TEST(cockpit_ports_lens_renders_socket_ownership) {
+  Snapshot s = fake_snapshot();
+  s.ports = Metric<std::vector<PortSample>>::ok(
+      {port_sample(8080, Pid{101}, 1000, "alpha", "tester"),
+       port_sample(3000, Pid{}, 0, "root (perm)", "root", false, false)},
+      kFakeSource);
+  CockpitState state = fake_state();
+  state.workspace = 2;
+  state.lens = Lens::Ports;
+  const auto rows = build_process_rows(s, state);
+  VT_CHECK_EQ(rows.size(), std::size_t{2});
+  VT_CHECK_EQ(rows[0].port, std::string{":3000"});
+  VT_CHECK_EQ(rows[0].pid.v, 0);
+  VT_CHECK_EQ(rows[1].name, std::string{"alpha"});
+  const std::string text = build_cockpit(180, 54, s, state, GlyphMode::Unicode).to_text();
+  VT_CHECK(text.find("BIND") != std::string::npos);
+  VT_CHECK(text.find("OWNER / PARENT") != std::string::npos);
+  VT_CHECK(text.find("APP / PROJECT") != std::string::npos);
+  VT_CHECK(text.find("root (perm)") != std::string::npos);
+}
+
+VT_TEST(cockpit_port_table_shows_tcp_and_udp_separately) {
+  Snapshot s = fake_snapshot();
+  s.ports = Metric<std::vector<PortSample>>::ok(
+      {port_sample(53, Pid{}, 0, "root (perm)", "root", false, false),
+       port_sample(53, Pid{}, 0, "root (perm)", "root", true, false)},
+      kFakeSource);
+  CockpitState state = fake_state();
+  state.workspace = 2;
+  state.lens = Lens::Ports;
+  const auto rows = build_process_rows(s, state);
+  VT_CHECK_EQ(rows.size(), std::size_t{2});
+  VT_CHECK(!rows[0].udp);  // TCP sorts before UDP
+  VT_CHECK(rows[1].udp);
+  const std::string text = build_cockpit(180, 54, s, state, GlyphMode::Unicode).to_text();
+  VT_CHECK(text.find(" tcp ") != std::string::npos);
+  VT_CHECK(text.find(" udp ") != std::string::npos);
+}
+
+VT_TEST(cockpit_port_lens_dev_exposed_all_and_ifaces) {
+  Snapshot s = fake_snapshot();
+  PortSample web = port_sample(3000, Pid{101}, 1000, "node", "tester");
+  web.app = "node";
+  web.cwd = "~/proj/web";
+  web.parent = "\u2190 npm run dev (+1)";
+  web.bind_address = "0.0.0.0";
+  web.bind_any = true;
+  web.established = 3;
+  PortSample mdns = port_sample(5353, Pid{102}, 1000, "chrome", "tester");
+  mdns.app = "chrome";
+  mdns.bind_address = "0.0.0.0";
+  mdns.bind_any = true;
+  mdns.hidden_default = true;
+  PortSample local = port_sample(8080, Pid{101}, 1000, "node", "tester");
+  local.app = "node";
+  local.bind_address = "127.0.0.1";
+  local.bind_loopback = true;
+  PortSample lan = port_sample(9000, Pid{102}, 1000, "chrome", "tester");
+  lan.app = "api";
+  lan.bind_address = "192.168.0.101";
+  s.ports = Metric<std::vector<PortSample>>::ok({web, mdns, local, lan}, kFakeSource);
+
+  CockpitState state = fake_state();
+  state.workspace = 4;
+  state.focus = PanelId::Ports;
+  state.selected_pid = Pid{101};
+  state.selected_port = 3000;
+  state.port_lens = PortLens::Dev;
+
+  const auto dev_rows = build_port_rows(s, state);
+  VT_CHECK_EQ(dev_rows.size(), std::size_t{3});
+  const std::string dev = build_cockpit(200, 54, s, state, GlyphMode::Unicode).to_text();
+  VT_CHECK(dev.find("PORTS & NET") != std::string::npos);
+  VT_CHECK(dev.find("Dev") != std::string::npos);
+  VT_CHECK(dev.find("+1 sys/ipc (:all)") != std::string::npos);
+  VT_CHECK(dev.find(":5353") == std::string::npos);
+  VT_CHECK(dev.find(":3000") != std::string::npos);
+  VT_CHECK(dev.find("0.0.0.0 *") != std::string::npos);
+  VT_CHECK(dev.find("APP / PROJECT") != std::string::npos);
+  VT_CHECK(dev.find("OWNER / PARENT") != std::string::npos);
+  VT_CHECK(dev.find("~/proj/web") != std::string::npos);
+  VT_CHECK(dev.find("3 est") != std::string::npos);
+  VT_CHECK(dev.find("[x] free") != std::string::npos);
+
+  state.port_lens = PortLens::Exposed;
+  const auto exposed_rows = build_port_rows(s, state);
+  VT_CHECK_EQ(exposed_rows.size(), std::size_t{2});
+  const std::string exposed =
+      build_cockpit(200, 54, s, state, GlyphMode::Unicode).to_text();
+  VT_CHECK(exposed.find(":9000") != std::string::npos);
+  VT_CHECK(exposed.find(":5353") == std::string::npos);
+  VT_CHECK(exposed.find(":8080") == std::string::npos);
+
+  state.port_lens = PortLens::All;
+  VT_CHECK_EQ(build_port_rows(s, state).size(), std::size_t{4});
+  const std::string all = build_cockpit(200, 54, s, state, GlyphMode::Unicode).to_text();
+  VT_CHECK(all.find(":8080") != std::string::npos);
+
+  state.port_lens = PortLens::Ifaces;
+  state.show_hidden = false;
+  NetSample loopback;
+  loopback.name = "lo";
+  loopback.state = "up";
+  loopback.is_virtual = true;
+  NetSample dock;
+  dock.name = "docker0";
+  dock.state = "down";
+  dock.is_virtual = true;
+  NetSample uplink = s.net->front();
+  uplink.speed_mbps = 1000;
+  uplink.rx_drop = 3;
+  uplink.tx_errs = 1;
+  s.net = Metric<std::vector<NetSample>>::ok({uplink, loopback, dock}, kFakeSource);
+  const auto ifaces = visible_interfaces(s, state);
+  VT_CHECK_EQ(ifaces.size(), std::size_t{1});
+  const std::string iface_text =
+      build_cockpit(200, 54, s, state, GlyphMode::Unicode).to_text();
+  VT_CHECK(iface_text.find("IFACE") != std::string::npos);
+  VT_CHECK(iface_text.find("DROPS/ERRS") != std::string::npos);
+  VT_CHECK(iface_text.find("enp1s0") != std::string::npos);
+  VT_CHECK(iface_text.find("1G") != std::string::npos);
+  VT_CHECK(iface_text.find("D3 E1") != std::string::npos);
+}
+
+VT_TEST(cockpit_multicast_binds_are_not_exposed_services) {
+  Snapshot s = fake_snapshot();
+  PortSample ssdp = port_sample(1900, Pid{102}, 1000, "chrome", "tester");
+  ssdp.bind_address = "239.255.255.250";
+  PortSample ws = port_sample(3702, Pid{102}, 1000, "chrome", "tester");
+  ws.bind_address = "ff02::c";
+  s.ports = Metric<std::vector<PortSample>>::ok({ssdp, ws}, kFakeSource);
+  CockpitState state = fake_state();
+  state.workspace = 4;
+  state.focus = PanelId::Ports;
+  state.port_lens = PortLens::Exposed;
+  VT_CHECK(build_port_rows(s, state).empty());
+  state.port_lens = PortLens::All;
+  VT_CHECK_EQ(build_port_rows(s, state).size(), std::size_t{2});
+}
+
+VT_TEST(cockpit_port_lens_all_merges_identical_sockets) {
+  Snapshot s = fake_snapshot();
+  PortSample first = port_sample(3000, Pid{101}, 1000, "node", "tester");
+  first.app = "node";
+  PortSample second = first;
+  s.ports = Metric<std::vector<PortSample>>::ok({first, second}, kFakeSource);
+  CockpitState state = fake_state();
+  state.workspace = 4;
+  state.focus = PanelId::Ports;
+  state.selected_pid = Pid{101};
+  state.selected_port = 3000;
+  state.port_lens = PortLens::All;
+  const auto rows = build_port_rows(s, state);
+  VT_CHECK_EQ(rows.size(), std::size_t{1});
+  VT_CHECK_EQ(rows.front().sockets, 2);
+  const std::string text =
+      build_cockpit(200, 54, s, state, GlyphMode::Unicode).to_text();
+  VT_CHECK(text.find("\u00d72") != std::string::npos);
+}
+
+VT_TEST(cockpit_inspect_port_owner_shows_workbench_context) {
+  Snapshot s = fake_snapshot();
+  PortSample web = port_sample(3000, Pid{101}, 1000, "node", "tester");
+  web.app = "node";
+  web.cwd = "~/proj/web";
+  web.parent = "\u2190 npm run dev (+2)";
+  web.service = "web.service";
+  web.stop_command = "systemctl --user stop web.service";
+  web.cmdline = "/usr/bin/node server.js --port 3000";
+  web.bind_address = "0.0.0.0";
+  web.bind_any = true;
+  web.sockets = 2;
+  web.established = 3;
+  web.time_wait = 1;
+  web.close_wait = 1;
+  s.ports = Metric<std::vector<PortSample>>::ok({web}, kFakeSource);
+  auto all = (*s.processes)->all;
+  all.push_back(process(120, "worker", 0.0, 10, 'S'));
+  all.back().ppid = 101;
+  auto summary = std::make_shared<ProcessSummary>();
+  summary->total = all.size();
+  summary->all = std::move(all);
+  s.processes = Metric<std::shared_ptr<const ProcessSummary>>::ok(summary, kFakeSource);
+  CockpitState state = fake_state();
+  state.workspace = 4;
+  state.focus = PanelId::Ports;
+  state.selected_pid = Pid{101};
+  state.selected_port = 3000;
+  state.drawer = Drawer::Inspect;
+  const std::string text =
+      build_cockpit(200, 54, s, state, GlyphMode::Unicode).to_text();
+  VT_CHECK(text.find("INSPECT") != std::string::npos);
+  VT_CHECK(text.find(":3000 / tcp") != std::string::npos);
+  VT_CHECK(text.find("(2 sockets)") != std::string::npos);
+  VT_CHECK(text.find("exposed to the network") != std::string::npos);
+  VT_CHECK(text.find("Project") != std::string::npos);
+  VT_CHECK(text.find("Parent") != std::string::npos);
+  VT_CHECK(text.find("Children") != std::string::npos);
+  VT_CHECK(text.find("worker (120)") != std::string::npos);
+  VT_CHECK(text.find("Stop") != std::string::npos);
+  VT_CHECK(text.find("3 established") != std::string::npos);
+  VT_CHECK(text.find("COMMAND") != std::string::npos);
+  VT_CHECK(text.find("/usr/bin/node server.js --port 3000") != std::string::npos);
+}
+
+VT_TEST(cockpit_smart_free_modal_names_tree_and_managed_stop) {
+  Snapshot s = fake_snapshot();
+  CockpitState state = fake_state();
+  state.confirm = true;
+  state.signal_free_port = true;
+  state.signal_port = 3000;
+  state.signal_target = "Free :3000 \u00b7 ~/proj/web";
+  state.signal_project = "~/proj/web";
+  state.signal_parent = "\u2190 npm run dev";
+  state.signal_owner = "node (PID 101)";
+  state.signal_children = 2;
+  state.signal_managed = true;
+  state.signal_stop_command = "sudo systemctl stop web.service";
+  const std::string managed =
+      build_cockpit(180, 54, s, state, GlyphMode::Unicode).to_text();
+  VT_CHECK(managed.find("SMART FREE PORT") != std::string::npos);
+  VT_CHECK(managed.find("Project: ~/proj/web") != std::string::npos);
+  VT_CHECK(managed.find("(+2 children)") != std::string::npos);
+  VT_CHECK(managed.find("Managed service") != std::string::npos);
+  VT_CHECK(managed.find("sudo systemctl stop web.service") != std::string::npos);
+  VT_CHECK(managed.find("[y] copy stop command") != std::string::npos);
+  VT_CHECK(managed.find("[o] override SIGTERM owner") != std::string::npos);
+  VT_CHECK(managed.find("[K] Force SIGKILL tree") != std::string::npos);
+
+  state.signal_managed = false;
+  state.signal_stop_command.clear();
+  const std::string plain =
+      build_cockpit(180, 54, s, state, GlyphMode::Unicode).to_text();
+  VT_CHECK(plain.find("[t] Free Tree") != std::string::npos);
+  VT_CHECK(plain.find("[p] Kill PID only") != std::string::npos);
+  VT_CHECK(plain.find("[Esc] cancel") != std::string::npos);
+}
+
+VT_TEST(cockpit_storage_tree_lists_partitions_once_with_io_culprits) {
+  Snapshot s = fake_snapshot();
+  DeviceSample part;
+  part.name = "nvme0n1p1";
+  part.parent = "nvme0n1";
+  part.type = "part";
+  part.size = Bytes{100ULL * 1024 * 1024 * 1024};
+  s.devices = Metric<std::vector<DeviceSample>>::ok({s.devices->front(), part}, kFakeSource);
+  auto all = (*s.processes)->all;
+  for (auto& process : all) {
+    if (process.pid.v == 101) {
+      process.io_read_bps = 4096.0;
+      process.io_write_bps = 8192.0;
+    }
+  }
+  auto summary = std::make_shared<ProcessSummary>();
+  summary->total = all.size();
+  summary->all = std::move(all);
+  s.processes = Metric<std::shared_ptr<const ProcessSummary>>::ok(summary, kFakeSource);
+  CockpitState state = fake_state();
+  state.workspace = 4;
+  state.focus = PanelId::Disk;
+  state.selected_io_pid = Pid{101};
+  const std::string text =
+      build_cockpit(200, 54, s, state, GlyphMode::Unicode).to_text();
+  VT_CHECK(text.find("nvme0n1p1") != std::string::npos);
+  VT_CHECK(text.find("\u2514\u2500 nvme0n1p1") != std::string::npos);
+  VT_CHECK(text.find("ACTIVE DISK I/O") != std::string::npos);
+  VT_CHECK(text.find("READ/s") != std::string::npos);
+  VT_CHECK(text.find("alpha") != std::string::npos);
+}
+
+VT_TEST(cockpit_tree_orders_the_active_subtree_first) {
+  Snapshot s = fake_snapshot();
+  auto all = (*s.processes)->all;
+  all.push_back(process(200, "watcher", 0.0, 20, 'S'));
+  all.push_back(process(201, "busy-child", 40.0, 20, 'R'));
+  all.back().ppid = 200;
+  all.push_back(process(300, "idle-daemon", 0.0, 10, 'S'));
+  auto summary = std::make_shared<ProcessSummary>();
+  summary->total = all.size();
+  summary->all = std::move(all);
+  s.processes = Metric<std::shared_ptr<const ProcessSummary>>::ok(summary, kFakeSource);
+  CockpitState state = fake_state();
+  state.workspace = 2;
+  state.lens = Lens::Tree;
+  const auto rows = build_process_rows(s, state);
+  const auto index_of = [&rows](std::string_view name) {
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+      if (rows[i].name == name) return i;
+    }
+    return rows.size();
+  };
+  VT_CHECK(index_of("watcher") < index_of("idle-daemon"));
+  VT_CHECK(index_of("busy-child") != rows.size());
+  VT_CHECK(index_of("busy-child") > index_of("watcher"));
+  VT_CHECK(rows[index_of("busy-child")].child);
+}
+
+VT_TEST(cockpit_container_badge_survives_a_narrow_panel) {
+  Snapshot s = fake_snapshot();
+  std::vector<ProcessSample> all = (*s.processes)->all;
+  all[0].container = "very-long-container-name";
+  all[0].cgroup_mem_limit = Bytes{400ULL * 1024 * 1024};
+  all[0].cgroup_memory_current = Bytes{380ULL * 1024 * 1024};
+  all[0].cgroup_throttle_percent = 12.0;
+  auto summary = std::make_shared<ProcessSummary>();
+  summary->total = all.size();
+  summary->all = std::move(all);
+  s.processes = Metric<std::shared_ptr<const ProcessSummary>>::ok(summary, kFakeSource);
+  CockpitState state = fake_state();
+  state.workspace = 2;
+  state.lens = Lens::Containers;
+  const std::string text = build_cockpit(80, 24, s, state, GlyphMode::Unicode).to_text();
+  VT_CHECK(text.find("95% lim") != std::string::npos);
+  VT_CHECK(text.find("thr 12%") != std::string::npos);
+}
+
+VT_TEST(cockpit_storage_detail_shows_devices_and_iops) {
+  Snapshot s = fake_snapshot();
+  CockpitState state = fake_state();
+  state.workspace = 4;
+  const std::string text = build_cockpit(180, 54, s, state, GlyphMode::Unicode).to_text();
+  VT_CHECK(text.find("DEVICE") != std::string::npos);
+  VT_CHECK(text.find("IOPS") != std::string::npos);
+  VT_CHECK(text.find("TEMP") != std::string::npos);
+  VT_CHECK(text.find("nvme0n1") != std::string::npos);
+  VT_CHECK(text.find("Test NVMe") != std::string::npos);
+  VT_CHECK(text.find("120") != std::string::npos);
+  VT_CHECK(text.find("42C") != std::string::npos);
+}
+
+VT_TEST(cockpit_thermals_merge_gpu_fan_and_battery) {
+  Snapshot s = fake_snapshot();
+  CockpitState state = fake_state();
+  const std::string text = build_cockpit(180, 54, s, state, GlyphMode::Unicode).to_text();
+  VT_CHECK(text.find("GPU Test GPU") != std::string::npos);
+  VT_CHECK(text.find("Cooling Chassis") != std::string::npos);
+  VT_CHECK(text.find("1200 rpm") != std::string::npos);
+  VT_CHECK(text.find("Battery 80%") != std::string::npos);
+  VT_CHECK(text.find("12.5W") != std::string::npos);
+}
+
+VT_TEST(cockpit_gpu_absent_util_renders_frequency_not_zero) {
+  Snapshot s = fake_snapshot();
+  GpuInfo gpu;
+  gpu.vendor = "Intel";
+  gpu.model = "Test iGPU";
+  gpu.model_known = true;
+  gpu.freq_mhz = 350.0;
+  gpu.temp_celsius = 55.0;
+  s.gpus = Metric<std::vector<GpuInfo>>::ok({gpu}, kFakeSource);
+  CockpitState state = fake_state();
+  const std::string text = build_cockpit(180, 54, s, state, GlyphMode::Unicode).to_text();
+  VT_CHECK(text.find("FREQ") != std::string::npos);
+  VT_CHECK(text.find("350 MHz") != std::string::npos);
+  VT_CHECK(text.find("UTIL  0.0%") == std::string::npos);
 }
 
 VT_TEST(cockpit_sensor_matrix_sheds_columns_before_clipping) {

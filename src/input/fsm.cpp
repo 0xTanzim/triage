@@ -6,6 +6,8 @@
 #include <format>
 #include <optional>
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "core/diagnostics.hpp"
@@ -28,11 +30,6 @@ std::optional<int> read_int(std::string_view text, std::size_t& pos) {
 
 bool starts_with(std::string_view buffer, std::size_t at, std::string_view prefix) {
   return buffer.substr(at, prefix.size()) == prefix;
-}
-
-std::vector<ProcRow> rows_for(const CockpitState& state, const Snapshot* shown) {
-  if (shown == nullptr) return {};
-  return build_process_rows(*shown, state);
 }
 
 void freeze_order(CockpitState& state, const Snapshot* shown) {
@@ -85,6 +82,57 @@ void cycle_lens(CockpitState& state, int direction) {
   state.lens = static_cast<Lens>(value);
 }
 
+// The first port a user can actually act on. Root/permission sockets are kept
+// in the table for honesty but cannot be freed by this process, so parking the
+// cursor on one would hide the `[x] free` affordance behind a refusal.
+const ProcRow* default_port_row(const std::vector<ProcRow>& rows) {
+  for (const auto& row : rows) {
+    if (row.pid.v > 0) return &row;
+  }
+  return rows.empty() ? nullptr : &rows.front();
+}
+
+// Switching lens changes what a "row" is, so the old PID/port is usually not
+// valid. Pick the first actionable row of the new lens immediately; waiting for
+// the next sampler tick would leave the footer and modal pointing at nothing.
+void switch_lens(CockpitState& state, const Snapshot* shown, int direction) {
+  cycle_lens(state, direction);
+  unlock_order(state);
+  state.selected_port = 0;
+  state.selected_udp = false;
+  if (shown == nullptr) return;
+  if (state.lens == Lens::Ports) {
+    const auto rows = build_port_rows(*shown, state);
+    if (const ProcRow* row = default_port_row(rows); row != nullptr) {
+      state.selected_pid = row->pid;
+      state.selected_port = row->port_number;
+      state.selected_udp = row->udp;
+    }
+  } else {
+    const auto rows = build_process_rows(*shown, state);
+    if (!rows.empty()) state.selected_pid = rows.front().pid;
+  }
+}
+
+void cycle_port_lens(CockpitState& state, const Snapshot* shown, int direction) {
+  const int count = 4;
+  int value = static_cast<int>(state.port_lens);
+  value = ((value + direction) % count + count) % count;
+  state.port_lens = static_cast<PortLens>(value);
+  state.selected_iface = 0;
+  // The drawer documents a socket or process; after a lens change it would
+  // describe a row that is no longer on screen.
+  if (state.drawer == Drawer::Inspect) state.drawer = Drawer::None;
+  if (shown == nullptr) return;
+  if (state.port_lens == PortLens::Ifaces) return;
+  const auto rows = build_port_rows(*shown, state);
+  if (const ProcRow* row = default_port_row(rows); row != nullptr) {
+    state.selected_pid = row->pid;
+    state.selected_port = row->port_number;
+    state.selected_udp = row->udp;
+  }
+}
+
 void cycle_cpu_view(CockpitState& state, int direction) {
   const int count = 3;
   int value = static_cast<int>(state.cpu_view);
@@ -104,24 +152,37 @@ void toggle_replay(CockpitState& state) {
                                 : "Live sampling resumed");
 }
 
+bool row_selected(const ProcRow& row, const CockpitState& state, bool port_rows) {
+  if (row.pid.v != state.selected_pid.v) return false;
+  if (!port_rows) return true;
+  return row.port_number == state.selected_port && row.udp == state.selected_udp;
+}
+
+void select_row(CockpitState& state, const ProcRow& row, bool port_rows) {
+  state.selected_pid = row.pid;
+  state.selected_port = port_rows ? row.port_number : 0;
+  state.selected_udp = port_rows ? row.udp : false;
+}
+
 void move_process_selection(CockpitState& state, const Snapshot* shown, int delta) {
   if (shown == nullptr) return;
-  const auto rows = rows_for(state, shown);
+  const bool port_rows = state.lens == Lens::Ports;
+  const auto rows = port_rows ? build_port_rows(*shown, state) : build_process_rows(*shown, state);
   if (rows.empty()) return;
-  freeze_order(state, shown);
+  if (!port_rows) freeze_order(state, shown);
   int index = -1;
   for (int i = 0; i < static_cast<int>(rows.size()); ++i) {
-    if (rows[static_cast<std::size_t>(i)].pid.v == state.selected_pid.v) {
+    if (row_selected(rows[static_cast<std::size_t>(i)], state, port_rows)) {
       index = i;
       break;
     }
   }
   if (index < 0) {
-    state.selected_pid = rows.front().pid;
+    select_row(state, rows.front(), port_rows);
     return;
   }
   index = std::clamp(index + delta, 0, static_cast<int>(rows.size()) - 1);
-  state.selected_pid = rows[static_cast<std::size_t>(index)].pid;
+  select_row(state, rows[static_cast<std::size_t>(index)], port_rows);
 }
 
 void move_port_selection(CockpitState& state, const Snapshot* shown, int delta) {
@@ -130,17 +191,51 @@ void move_port_selection(CockpitState& state, const Snapshot* shown, int delta) 
   if (rows.empty()) return;
   int index = -1;
   for (int i = 0; i < static_cast<int>(rows.size()); ++i) {
-    if (rows[static_cast<std::size_t>(i)].pid.v == state.selected_pid.v) {
+    if (row_selected(rows[static_cast<std::size_t>(i)], state, true)) {
       index = i;
       break;
     }
   }
   if (index < 0) {
-    state.selected_pid = rows.front().pid;
+    select_row(state, rows.front(), true);
     return;
   }
   index = std::clamp(index + delta, 0, static_cast<int>(rows.size()) - 1);
-  state.selected_pid = rows[static_cast<std::size_t>(index)].pid;
+  select_row(state, rows[static_cast<std::size_t>(index)], true);
+}
+
+// Apps lens: the parent row expands into the group's child PIDs. `mode` is
+// +1 expand, -1 collapse, 0 toggle. Selecting a child and collapsing returns
+// the cursor to the group row rather than leaving it on a vanished row.
+void toggle_app_expansion(CockpitState& state, const Snapshot* shown, int mode) {
+  if (shown == nullptr || state.lens != Lens::Apps) return;
+  const auto rows = build_process_rows(*shown, state);
+  const ProcRow* selected = nullptr;
+  for (const auto& row : rows) {
+    if (row.pid.v != state.selected_pid.v) continue;
+    if (!row.child) {
+      selected = &row;
+      break;
+    }
+    if (selected == nullptr) selected = &row;
+  }
+  if (selected == nullptr) return;
+  const std::string group_name = selected->name;
+  auto found = std::find(state.expanded_apps.begin(), state.expanded_apps.end(), group_name);
+  const bool expanded = found != state.expanded_apps.end();
+  const bool collapse = mode < 0 || (mode == 0 && (expanded || selected->child));
+  if (collapse) {
+    if (expanded) state.expanded_apps.erase(found);
+    for (const auto& row : rows) {
+      if (!row.child && row.name == group_name) {
+        state.selected_pid = row.pid;
+        break;
+      }
+    }
+    return;
+  }
+  if (!selected->has_children || expanded) return;
+  state.expanded_apps.push_back(group_name);
 }
 
 int core_position(const CpuSample& cpu, int index) {
@@ -161,6 +256,33 @@ void move_core_selection(CockpitState& state, const Snapshot* shown, int delta) 
 }
 
 
+void move_disk_io_selection(CockpitState& state, const Snapshot* shown, int delta) {
+  if (shown == nullptr) return;
+  const auto culprits = build_io_culprits(*shown, state);
+  if (culprits.empty()) return;
+  int index = -1;
+  for (int i = 0; i < static_cast<int>(culprits.size()); ++i) {
+    if (culprits[static_cast<std::size_t>(i)]->pid.v == state.selected_io_pid.v) {
+      index = i;
+      break;
+    }
+  }
+  if (index < 0) {
+    state.selected_io_pid = culprits.front()->pid;
+    return;
+  }
+  index = std::clamp(index + delta, 0, static_cast<int>(culprits.size()) - 1);
+  state.selected_io_pid = culprits[static_cast<std::size_t>(index)]->pid;
+}
+
+void move_iface_selection(CockpitState& state, const Snapshot* shown, int delta) {
+  if (shown == nullptr) return;
+  const auto visible = visible_interfaces(*shown, state);
+  if (visible.empty()) return;
+  const int last = static_cast<int>(visible.size()) - 1;
+  state.selected_iface = std::clamp(state.selected_iface + delta, 0, last);
+}
+
 void move_vertical(CockpitState& state, const Snapshot* shown, int delta, int page) {
   switch (state.focus) {
     case PanelId::Cpu:
@@ -170,7 +292,14 @@ void move_vertical(CockpitState& state, const Snapshot* shown, int delta, int pa
       move_process_selection(state, shown, delta * page);
       break;
     case PanelId::Ports:
-      move_port_selection(state, shown, delta * page);
+      if (state.port_lens == PortLens::Ifaces) {
+        move_iface_selection(state, shown, delta * page);
+      } else {
+        move_port_selection(state, shown, delta * page);
+      }
+      break;
+    case PanelId::Disk:
+      move_disk_io_selection(state, shown, delta * page);
       break;
     default:
       break;
@@ -204,49 +333,224 @@ bool critical_process_name(std::string_view name) {
   return false;
 }
 
+const PortSample* selected_port_sample(const Snapshot& snapshot, const CockpitState& state) {
+  if (!snapshot.ports.available()) return nullptr;
+  for (const auto& port : *snapshot.ports) {
+    if (port.pid.v == state.selected_pid.v && port.port == state.selected_port &&
+        port.udp == state.selected_udp) {
+      return &port;
+    }
+  }
+  return nullptr;
+}
+
+// Smart Free target set: the owner plus every descendant, and the nearest
+// runner/watcher ancestor so the operation removes the thing that respawns it.
+std::vector<ProcTarget> build_tree_targets(const Snapshot& snapshot, Pid owner_pid,
+                                           std::uint64_t owner_starttime, int& child_count) {
+  child_count = 0;
+  if (!snapshot.processes.available()) return {};
+  const ProcessSummary& processes = **snapshot.processes;
+  std::unordered_map<int, const ProcessSample*> by_pid;
+  std::unordered_map<int, std::vector<const ProcessSample*>> children;
+  for (const auto& process : processes.all) {
+    by_pid.emplace(process.pid.v, &process);
+    if (process.ppid > 0) children[process.ppid].push_back(&process);
+  }
+  const auto owner_it = by_pid.find(owner_pid.v);
+  if (owner_it == by_pid.end() || owner_it->second->starttime != owner_starttime) return {};
+  static constexpr std::string_view kWatchers[] = {
+      "npm", "pnpm", "yarn", "bun", "nodemon", "tsx", "vite", "cargo-watch",
+      "watchexec", "air", "make", "ninja"};
+  static constexpr std::string_view kStops[] = {
+      "bash", "zsh", "fish", "sh", "tmux", "screen", "sshd", "systemd",
+      "init", "login", "gnome-terminal", "ptyxis", "kgx"};
+  const auto one_of = [](std::string_view name, const auto& list) {
+    for (const auto candidate : list) {
+      if (name == candidate) return true;
+    }
+    return false;
+  };
+  int root = owner_pid.v;
+  int cursor = owner_pid.v;
+  for (int level = 0; level < 3; ++level) {
+    const auto current = by_pid.find(cursor);
+    if (current == by_pid.end()) break;
+    const int parent = current->second->ppid;
+    if (parent <= 2) break;
+    const auto parent_it = by_pid.find(parent);
+    if (parent_it == by_pid.end()) break;
+    const auto& ancestor = *parent_it->second;
+    if (one_of(ancestor.name, kStops)) break;
+    if (one_of(ancestor.name, kWatchers)) {
+      root = parent;
+      break;
+    }
+    cursor = parent;
+  }
+  std::vector<ProcTarget> targets;
+  std::unordered_set<int> seen;
+  std::vector<int> stack{root};
+  while (!stack.empty()) {
+    const int pid = stack.back();
+    stack.pop_back();
+    if (!seen.insert(pid).second) continue;
+    const auto found = by_pid.find(pid);
+    if (found == by_pid.end()) continue;
+    const auto& process = *found->second;
+    if (process.kernel_thread || process.pid.v <= 2) continue;
+    targets.push_back(ProcTarget{process.pid, process.starttime, process.name});
+    const auto children_it = children.find(pid);
+    if (children_it == children.end()) continue;
+    for (const auto* child : children_it->second) stack.push_back(child->pid.v);
+  }
+  // The dialog says "owner (+N children)", so N counts every descendant of the
+  // owner. A watcher ancestor and its other children are in the signal set but
+  // are not the owner's children and must not inflate the number shown.
+  child_count = 0;
+  std::unordered_set<int> counted;
+  std::vector<int> count_stack{owner_pid.v};
+  while (!count_stack.empty()) {
+    const int pid = count_stack.back();
+    count_stack.pop_back();
+    const auto found_children = children.find(pid);
+    if (found_children == children.end()) continue;
+    for (const auto* child : found_children->second) {
+      if (!counted.insert(child->pid.v).second) continue;
+      ++child_count;
+      count_stack.push_back(child->pid.v);
+    }
+  }
+  return targets;
+}
+
+void clear_signal_dialog(CockpitState& state) {
+  state.confirm = false;
+  state.signal_target.clear();
+  state.signal_pid = Pid{};
+  state.signal_starttime = 0;
+  state.signal_critical = false;
+  state.signal_free_port = false;
+  state.signal_managed = false;
+  state.signal_override_only = false;
+  state.signal_tree.clear();
+  state.signal_owner_pid = Pid{};
+  state.signal_owner_starttime = 0;
+  state.signal_owner.clear();
+  state.signal_parent.clear();
+  state.signal_project.clear();
+  state.signal_stop_command.clear();
+  state.signal_children = 0;
+  state.signal_port = 0;
+  state.signal_udp = false;
+}
+
 void open_signal_confirm(CockpitState& state, const Snapshot* shown) {
   if (shown == nullptr || !shown->processes.available()) return;
+  if (state.focus == PanelId::Ports && state.port_lens == PortLens::Ifaces) {
+    set_toast(state, "Interfaces are not signal targets; choose a port lens");
+    return;
+  }
   // The signal must target a row the user can actually see in the active
   // panel. A filtered-out or scrolled-away selection is not a valid target.
-  const auto visible = state.focus == PanelId::Ports ? build_port_rows(*shown, state)
-                                                     : build_process_rows(*shown, state);
-  if (std::none_of(visible.begin(), visible.end(), [&state](const ProcRow& row) {
-        return row.pid.v == state.selected_pid.v;
-      })) {
+  const bool port_context =
+      state.focus == PanelId::Ports || (state.focus == PanelId::Processes &&
+                                        state.lens == Lens::Ports);
+  const auto visible = port_context ? build_port_rows(*shown, state)
+                                    : build_process_rows(*shown, state);
+  const auto selected_row = std::find_if(
+      visible.begin(), visible.end(), [&state, port_context](const ProcRow& row) {
+        if (row.pid.v != state.selected_pid.v) return false;
+        if (!port_context) return true;
+        return row.port_number == state.selected_port && row.udp == state.selected_udp;
+      });
+  if (selected_row == visible.end()) {
     set_toast(state, "Select a visible process row first");
     return;
   }
+  if (selected_row->container_row) {
+    set_toast(state, "Container rows are not signal targets; inspect a process");
+    return;
+  }
+  if (state.selected_pid.v <= 0) {
+    set_toast(state, "This socket's owner is not readable (root/perm)");
+    return;
+  }
+  const ProcessSample* target = nullptr;
   for (const auto& process : (*shown->processes)->all) {
     if (process.pid.v != state.selected_pid.v) continue;
-    if (process.pid.v <= 2) {
-      set_toast(state, "Refusing to signal PID 1 or 2");
-      return;
-    }
-    if (process.kernel_thread) {
-      set_toast(state, "Kernel threads are not signal targets");
-      return;
-    }
-    state.confirm = true;
-    state.signal_pid = process.pid;
-    state.signal_starttime = process.starttime;
-    state.signal_critical = critical_process_name(process.name);
-    state.signal_target = std::format("{} (PID {})", process.name, process.pid.v);
+    target = &process;
+    break;
+  }
+  if (target == nullptr) {
+    set_toast(state, "Selected process is no longer in the snapshot");
     return;
+  }
+  if (target->pid.v <= 2) {
+    set_toast(state, "Refusing to signal PID 1 or 2");
+    return;
+  }
+  if (target->kernel_thread) {
+    set_toast(state, "Kernel threads are not signal targets");
+    return;
+  }
+  clear_signal_dialog(state);
+  state.confirm = true;
+  state.signal_pid = target->pid;
+  state.signal_starttime = target->starttime;
+  state.signal_owner_pid = target->pid;
+  state.signal_owner_starttime = target->starttime;
+  state.signal_owner = std::format("{} (PID {})", target->name, target->pid.v);
+  state.signal_critical = critical_process_name(target->name);
+  if (port_context) {
+    const PortSample* port = selected_port_sample(*shown, state);
+    if (port == nullptr) {
+      clear_signal_dialog(state);
+      set_toast(state, "Port row changed; reselect it");
+      return;
+    }
+    state.signal_free_port = true;
+    state.signal_port = port->port;
+    state.signal_udp = port->udp;
+    state.signal_project = port->cwd;
+    state.signal_parent = port->parent;
+    state.signal_stop_command = port->stop_command;
+    state.signal_managed = port->system_service || port->container_managed;
+    state.signal_override_only = state.signal_managed;
+    state.signal_critical = state.signal_critical || state.signal_managed;
+    state.signal_target = std::format(
+        "Free :{} \u00b7 {}", port->port,
+        port->cwd.empty() ? (port->app.empty() ? target->name : port->app) : port->cwd);
+    state.signal_tree =
+        build_tree_targets(*shown, target->pid, target->starttime, state.signal_children);
+    if (state.signal_tree.empty()) {
+      state.signal_tree.push_back(
+          ProcTarget{target->pid, target->starttime, target->name});
+    }
+  } else {
+    state.signal_target = std::format("{} (PID {})", target->name, target->pid.v);
+    state.signal_tree = {ProcTarget{target->pid, target->starttime, target->name}};
   }
 }
 
-// The dialog stays open only while the exact process it names is still in the
-// current snapshot. A recycled PID with a different start time is not the same
-// target and must not receive the signal.
+// The dialog stays open only while every exact process it names is still in
+// the current snapshot. A recycled PID with a different start time is not the
+// same target and must not receive the signal.
 bool signal_target_present(const CockpitState& state, const Snapshot* shown) {
-  if (shown == nullptr || !shown->processes.available()) return false;
-  for (const auto& process : (*shown->processes)->all) {
-    if (process.pid.v == state.signal_pid.v &&
-        process.starttime == state.signal_starttime) {
-      return true;
-    }
+  if (shown == nullptr || !shown->processes.available() || state.signal_tree.empty()) {
+    return false;
   }
-  return false;
+  for (const auto& target : state.signal_tree) {
+    bool found = false;
+    for (const auto& process : (*shown->processes)->all) {
+      if (process.pid.v == target.pid.v && process.starttime == target.starttime) {
+        found = true;
+        break;
+      }
+    }
+    if (!found) return false;
+  }
+  return true;
 }
 
 void focus_culprit(CockpitState& state, const Snapshot* shown) {
@@ -258,6 +562,10 @@ void focus_culprit(CockpitState& state, const Snapshot* shown) {
   }
   move_workspace(state, 1);
   state.focus = PanelId::Processes;
+  state.lens = Lens::Apps;
+  state.selected_port = 0;
+  state.selected_udp = false;
+  state.filter.clear();
   state.selected_pid = *diagnosis.culprit;
   freeze_order(state, shown);
   state.selected_pid = *diagnosis.culprit;
@@ -277,6 +585,10 @@ void run_palette_action(CockpitState& state, const Snapshot* shown, PaletteActio
       state.drawer = state.drawer == Drawer::Explain ? Drawer::None : Drawer::Explain;
       break;
     case PaletteAction::Inspect:
+      if (state.focus == PanelId::Ports && state.port_lens == PortLens::Ifaces) {
+        set_toast(state, "Interface inspect is not available; choose a port lens");
+        break;
+      }
       state.drawer = state.drawer == Drawer::Inspect ? Drawer::None : Drawer::Inspect;
       break;
     case PaletteAction::Signal: open_signal_confirm(state, shown); break;
@@ -317,11 +629,7 @@ void handle_escape(CockpitState& state, InputOutcome& result) {
   } else if (state.help) {
     state.help = false;
   } else if (state.confirm) {
-    state.confirm = false;
-    state.signal_target.clear();
-    state.signal_pid = Pid{};
-    state.signal_starttime = 0;
-    state.signal_critical = false;
+    clear_signal_dialog(state);
   } else if (state.palette) {
     state.palette = false;
   } else if (state.drawer != Drawer::None) {
@@ -398,33 +706,73 @@ void handle_char(CockpitState& state, char key, const Snapshot* shown, const Coc
 
   if (state.confirm) {
     if (!signal_target_present(state, shown)) {
-      state.confirm = false;
-      state.signal_target.clear();
+      clear_signal_dialog(state);
       set_toast(state, "Signal target changed or exited; reopen with x");
       result.redraw = true;
       return;
     }
-    std::optional<SignalKind> kind;
+    const auto owner_targets = [&state] {
+      std::vector<ProcTarget> out;
+      for (const auto& target : state.signal_tree) {
+        if (target.pid.v == state.signal_owner_pid.v &&
+            target.starttime == state.signal_owner_starttime) {
+          out.push_back(target);
+        }
+      }
+      if (out.empty() && state.signal_owner_pid.v > 0) {
+        out.push_back(ProcTarget{state.signal_owner_pid, state.signal_owner_starttime,
+                                 state.signal_owner});
+      }
+      return out;
+    };
+    if (key == 'y' && state.signal_managed && !state.signal_stop_command.empty()) {
+      result.copy_text = state.signal_stop_command;
+      clear_signal_dialog(state);
+      set_toast(state, "Stop command copied to the terminal clipboard");
+      result.redraw = true;
+      return;
+    }
+    std::optional<SignalRequest> request;
     if (key == 't') {
-      kind = SignalKind::Terminate;
-    } else if (key == 's') {
+      if (state.signal_managed) {
+        set_toast(state, "Managed service: y copies the stop command, o overrides");
+      } else {
+        request = SignalRequest{state.signal_tree, SignalKind::Terminate,
+                                state.signal_free_port ? state.signal_port
+                                                       : std::uint16_t{0},
+                                true, state.signal_free_port && state.signal_udp};
+      }
+    } else if (key == 'p' && state.signal_free_port) {
+      if (state.signal_managed) {
+        set_toast(state, "Managed service: y copies the stop command, o overrides");
+      } else {
+        request = SignalRequest{owner_targets(), SignalKind::Terminate, state.signal_port,
+                                false, state.signal_udp};
+      }
+    } else if (key == 'K') {  // Shift+K: SIGKILL is never on a movement key
+      request = SignalRequest{state.signal_tree, SignalKind::Kill,
+                              state.signal_free_port ? state.signal_port
+                                                     : std::uint16_t{0},
+                              true, state.signal_free_port && state.signal_udp};
+    } else if (key == 'o' && state.signal_free_port && state.signal_managed) {
+      request = SignalRequest{owner_targets(), SignalKind::Terminate, state.signal_port,
+                              false, state.signal_udp};
+    } else if (key == 's' && !state.signal_free_port) {
       // Freeze a running process, resume a stopped one.
       bool stopped = false;
       for (const auto& process : (*shown->processes)->all) {
-        if (process.pid.v == state.signal_pid.v) {
+        if (process.pid.v == state.signal_owner_pid.v &&
+            process.starttime == state.signal_owner_starttime) {
           stopped = process.state_char == 'T';
           break;
         }
       }
-      kind = stopped ? SignalKind::Continue : SignalKind::Stop;
-    } else if (key == 'K') {  // Shift+K: SIGKILL is never on a movement key
-      kind = SignalKind::Kill;
+      const SignalKind kind = stopped ? SignalKind::Continue : SignalKind::Stop;
+      request = SignalRequest{state.signal_tree, kind, 0, false, false};
     }
-    if (kind.has_value()) {
-      result.signal = SignalRequest{state.signal_pid, state.signal_starttime, *kind};
-      state.confirm = false;
-      state.signal_target.clear();
-      state.signal_critical = false;
+    if (request.has_value()) {
+      result.signal = std::move(*request);
+      clear_signal_dialog(state);
     }
     result.redraw = true;
     return;
@@ -510,7 +858,9 @@ void handle_char(CockpitState& state, char key, const Snapshot* shown, const Coc
                  shown->cpu->logical_cores > 16) {
         cycle_cpu_view(state, direction);
       } else if (state.focus == PanelId::Processes) {
-        cycle_lens(state, direction);
+        switch_lens(state, shown, direction);
+      } else if (state.focus == PanelId::Ports) {
+        cycle_port_lens(state, shown, direction);
       }
       result.redraw = true;
       return;
@@ -526,9 +876,31 @@ void handle_char(CockpitState& state, char key, const Snapshot* shown, const Coc
     case '\r':
     case '\n':
       if (state.focus == PanelId::Processes) {
+        // Apps is the only lens with a hierarchy to expand. Enter on a group
+        // toggles it; Enter on a process opens Inspect.
+        if (state.lens == Lens::Apps && shown != nullptr) {
+          const auto rows = build_process_rows(*shown, state);
+          const auto selected = std::find_if(rows.begin(), rows.end(), [&state](const ProcRow& row) {
+            return row.pid.v == state.selected_pid.v && !row.child;
+          });
+          if (selected != rows.end() && selected->has_children) {
+            toggle_app_expansion(state, shown, 0);
+            result.redraw = true;
+            return;
+          }
+        }
+        if (state.lens == Lens::Ports && state.selected_pid.v <= 0) {
+          set_toast(state, "This socket's owner is not readable");
+          result.redraw = true;
+          return;
+        }
         state.drawer = state.drawer == Drawer::Inspect ? Drawer::None : Drawer::Inspect;
       } else if (state.focus == PanelId::Ports) {
-        state.drawer = state.drawer == Drawer::Inspect ? Drawer::None : Drawer::Inspect;
+        if (state.selected_pid.v <= 0) {
+          set_toast(state, "This socket's owner is not readable");
+        } else {
+          state.drawer = state.drawer == Drawer::Inspect ? Drawer::None : Drawer::Inspect;
+        }
       } else {
         state.zoom = state.zoom == PanelId::Canvas ? state.focus : PanelId::Canvas;
       }
@@ -539,6 +911,11 @@ void handle_char(CockpitState& state, char key, const Snapshot* shown, const Coc
       result.redraw = true;
       return;
     case 'i':
+      if (state.focus == PanelId::Ports && state.port_lens == PortLens::Ifaces) {
+        set_toast(state, "Interface inspect is not available; choose a port lens");
+        result.redraw = true;
+        return;
+      }
       state.drawer = state.drawer == Drawer::Inspect ? Drawer::None : Drawer::Inspect;
       result.redraw = true;
       return;
@@ -564,7 +941,10 @@ void handle_char(CockpitState& state, char key, const Snapshot* shown, const Coc
       result.redraw = true;
       return;
     case 's':
-      if (state.focus == PanelId::Processes) {
+      // The port table is ordered by port number and the tree by hierarchy;
+      // sorting either by a column would make it jump without adding value.
+      if (state.focus == PanelId::Processes && state.lens != Lens::Ports &&
+          state.lens != Lens::Tree) {
         const int count = 7;
         int value = (static_cast<int>(state.sort) + 1) % count;
         choose_sort(state, static_cast<SortColumn>(value));
@@ -581,10 +961,36 @@ void handle_char(CockpitState& state, char key, const Snapshot* shown, const Coc
       return;
     case 'h':
       if (state.focus == PanelId::Cpu) move_core_selection(state, shown, -1);
+      else if (state.focus == PanelId::Processes) toggle_app_expansion(state, shown, -1);
       result.redraw = true;
       return;
     case 'l':
       if (state.focus == PanelId::Cpu) move_core_selection(state, shown, 1);
+      else if (state.focus == PanelId::Processes) toggle_app_expansion(state, shown, 1);
+      result.redraw = true;
+      return;
+    case 'H':
+    case 'L':
+      // Shift+H/L are the second lens chord, alongside [ and ]. They never
+      // move focus: Tab/Shift+Tab owns outer-panel cycling.
+      if (state.focus == PanelId::Processes) {
+        switch_lens(state, shown, key == 'L' ? 1 : -1);
+      } else if (state.focus == PanelId::Ports) {
+        cycle_port_lens(state, shown, key == 'L' ? 1 : -1);
+      }
+      result.redraw = true;
+      return;
+    case 'a':
+      // Reveal hidden OS plumbing, ephemeral ports, virtual interfaces,
+      // /boot/loop mounts and unmounted partitions. This is the one toggle
+      // shared by the [4] workbench and the Workloads Ports lens.
+      if (state.focus == PanelId::Disk || state.focus == PanelId::Ports ||
+          state.focus == PanelId::Network ||
+          (state.focus == PanelId::Processes && state.lens == Lens::Ports)) {
+        state.show_hidden = !state.show_hidden;
+        set_toast(state, state.show_hidden ? "Hidden items shown"
+                                          : "Hidden items hidden");
+      }
       result.redraw = true;
       return;
     case 'd':
@@ -592,6 +998,14 @@ void handle_char(CockpitState& state, char key, const Snapshot* shown, const Coc
         state.overlay_scroll += kPageRows;
       } else if (state.focus == PanelId::Processes) {
         move_process_selection(state, shown, kPageRows);
+      } else if (state.focus == PanelId::Disk) {
+        move_disk_io_selection(state, shown, kPageRows);
+      } else if (state.focus == PanelId::Ports) {
+        if (state.port_lens == PortLens::Ifaces) {
+          move_iface_selection(state, shown, kPageRows);
+        } else {
+          move_port_selection(state, shown, kPageRows);
+        }
       }
       result.redraw = true;
       return;
@@ -600,6 +1014,14 @@ void handle_char(CockpitState& state, char key, const Snapshot* shown, const Coc
         state.overlay_scroll = std::max(0, state.overlay_scroll - kPageRows);
       } else if (state.focus == PanelId::Processes) {
         move_process_selection(state, shown, -kPageRows);
+      } else if (state.focus == PanelId::Disk) {
+        move_disk_io_selection(state, shown, -kPageRows);
+      } else if (state.focus == PanelId::Ports) {
+        if (state.port_lens == PortLens::Ifaces) {
+          move_iface_selection(state, shown, -kPageRows);
+        } else {
+          move_port_selection(state, shown, -kPageRows);
+        }
       }
       result.redraw = true;
       return;
@@ -648,12 +1070,24 @@ void handle_arrow(CockpitState& state, const Snapshot* shown, char code, InputOu
     case 'A': move_vertical(state, shown, -1, 1); break;
     case 'B': move_vertical(state, shown, 1, 1); break;
     case 'C':
-      if (state.focus == PanelId::Cpu) move_core_selection(state, shown, 1);
-      else if (state.focus == PanelId::Processes) move_process_selection(state, shown, 1);
+      if (state.focus == PanelId::Cpu) {
+        move_core_selection(state, shown, 1);
+      } else if (state.focus == PanelId::Processes) {
+        // Outside the 2D core grid, Left/Right cycle the Workloads lens. Row
+        // movement stays on Up/Down and j/k, so the two axes never collide.
+        switch_lens(state, shown, 1);
+      } else if (state.focus == PanelId::Ports) {
+        cycle_port_lens(state, shown, 1);
+      }
       break;
     case 'D':
-      if (state.focus == PanelId::Cpu) move_core_selection(state, shown, -1);
-      else if (state.focus == PanelId::Processes) move_process_selection(state, shown, -1);
+      if (state.focus == PanelId::Cpu) {
+        move_core_selection(state, shown, -1);
+      } else if (state.focus == PanelId::Processes) {
+        switch_lens(state, shown, -1);
+      } else if (state.focus == PanelId::Ports) {
+        cycle_port_lens(state, shown, -1);
+      }
       break;
     case 'H': move_process_selection(state, shown, -10000); break;
     case 'F': move_process_selection(state, shown, 10000); break;
@@ -681,8 +1115,12 @@ void handle_mouse(CockpitState& state, std::string_view sequence, const Snapshot
 
   if (b == 64 || b == 65) {
     if (const auto* region = region_at(plan, row, column); region != nullptr) {
-      if (region->panel == PanelId::Processes) {
+      if (region->panel == PanelId::Processes && state.lens == Lens::Ports) {
+        move_port_selection(state, shown, b == 64 ? -3 : 3);
+      } else if (region->panel == PanelId::Processes) {
         move_process_selection(state, shown, b == 64 ? -3 : 3);
+      } else if (region->panel == PanelId::Ports) {
+        move_port_selection(state, shown, b == 64 ? -3 : 3);
       } else if (region->panel == PanelId::Cpu) {
         move_core_selection(state, shown, b == 64 ? -8 : 8);
       }
@@ -694,9 +1132,11 @@ void handle_mouse(CockpitState& state, std::string_view sequence, const Snapshot
   const auto* region = region_at(plan, row, column);
   if (region == nullptr) return;
   if (panel_focusable(region->panel)) state.focus = region->panel;
-  if (region->panel == PanelId::Processes && shown != nullptr) {
+  if ((region->panel == PanelId::Processes || region->panel == PanelId::Ports) &&
+      shown != nullptr) {
+    const bool port_table = region->panel == PanelId::Ports || state.lens == Lens::Ports;
     const int header_y = region->box.y + 1;
-    if (row == header_y) {
+    if (region->panel == PanelId::Processes && !port_table && row == header_y) {
       const int offset = column - (region->box.x + 2);
       if (const auto column_hit =
               process_sort_column_at(region->box.w - 4, offset, state.baseline);
@@ -708,13 +1148,24 @@ void handle_mouse(CockpitState& state, std::string_view sequence, const Snapshot
     }
     const int content_y = region->box.y + 2;  // border + table header
     if (row >= content_y) {
-      const auto rows = rows_for(state, shown);
-      const ProcViewport viewport =
-          process_viewport(rows, state.selected_pid, region->box.h - 2);
-      const int index = row - content_y + viewport.first;
+      const auto rows = port_table ? build_port_rows(*shown, state)
+                                   : build_process_rows(*shown, state);
+      int first = 0;
+      if (port_table) {
+        int selected = -1;
+        for (int i = 0; i < static_cast<int>(rows.size()); ++i) {
+          if (row_selected(rows[static_cast<std::size_t>(i)], state, true)) selected = i;
+        }
+        const int list_rows = std::max(1, region->box.h - 3);
+        if (selected >= list_rows) first = selected - list_rows + 1;
+        first = std::clamp(first, 0, std::max(0, static_cast<int>(rows.size()) - list_rows));
+      } else {
+        first = process_viewport(rows, state.selected_pid, region->box.h - 2).first;
+      }
+      const int index = row - content_y + first;
       if (index >= 0 && index < static_cast<int>(rows.size())) {
-        freeze_order(state, shown);
-        state.selected_pid = rows[static_cast<std::size_t>(index)].pid;
+        if (!port_table) freeze_order(state, shown);
+        select_row(state, rows[static_cast<std::size_t>(index)], port_table);
       }
     }
   }
@@ -812,6 +1263,43 @@ InputOutcome process_cockpit_escape(CockpitState& state, std::string& buffer,
 }
 
 void ensure_selection(CockpitState& state, const Snapshot& snapshot) {
+  if (state.focus == PanelId::Disk) {
+    const auto culprits = build_io_culprits(snapshot, state);
+    if (culprits.empty()) {
+      state.selected_io_pid = Pid{};
+      return;
+    }
+    for (const auto* process : culprits) {
+      if (process->pid.v == state.selected_io_pid.v) return;
+    }
+    state.selected_io_pid = culprits.front()->pid;
+    return;
+  }
+  if (state.focus == PanelId::Ports && state.port_lens == PortLens::Ifaces) {
+    const auto visible = visible_interfaces(snapshot, state);
+    if (visible.empty()) {
+      state.selected_iface = 0;
+      return;
+    }
+    state.selected_iface =
+        std::clamp(state.selected_iface, 0, static_cast<int>(visible.size()) - 1);
+    return;
+  }
+  const bool port_context =
+      state.focus == PanelId::Ports ||
+      (state.focus == PanelId::Processes && state.lens == Lens::Ports);
+  if (port_context) {
+    if (!snapshot.ports.available() && !snapshot.processes.available()) return;
+    const auto rows = build_port_rows(snapshot, state);
+    if (rows.empty()) return;
+    for (const auto& row : rows) {
+      if (row_selected(row, state, true)) return;
+    }
+    if (const ProcRow* row = default_port_row(rows); row != nullptr) {
+      select_row(state, *row, true);
+    }
+    return;
+  }
   if (!snapshot.processes.available()) return;
   // Common case: the selected PID is still in the snapshot and no filter is
   // hiding rows. Avoid building and sorting the whole table on every tick.
@@ -823,9 +1311,15 @@ void ensure_selection(CockpitState& state, const Snapshot& snapshot) {
   const auto rows = build_process_rows(snapshot, state);
   if (rows.empty()) return;
   for (const auto& row : rows) {
-    if (row.pid.v == state.selected_pid.v) return;
+    if (row.pid.v == state.selected_pid.v) {
+      state.selected_port = 0;
+      state.selected_udp = false;
+      return;
+    }
   }
   state.selected_pid = rows.front().pid;
+  state.selected_port = 0;
+  state.selected_udp = false;
 }
 
 void ensure_core_selection(CockpitState& state, const Snapshot& snapshot) {

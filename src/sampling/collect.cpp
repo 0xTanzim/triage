@@ -77,31 +77,112 @@ bool virtual_iface(std::string_view name) {
 }
 
 std::string container_name(std::string_view cgroup) {
-  // cgroup v2 container paths look like /system.slice/docker-<id>.scope or
-  // /kubepods.slice/.../cri-containerd-<id>.scope. Only report a container
-  // when a runtime marker is present; a plain systemd unit is not a container.
-  static constexpr std::string_view kMarkers[] = {"docker",  "containerd", "kubepods",
-                                                  "podman",  "libpod",      "lxc"};
-  bool container = false;
-  for (const auto marker : kMarkers) {
-    if (cgroup.find(marker) != std::string_view::npos) {
-      container = true;
-      break;
+  // Container workloads live in a runtime scope such as
+  // /system.slice/docker-<id>.scope,
+  // .../cri-containerd-<id>.scope, or /user.slice/.../libpod-<id>.scope.
+  // A host daemon's cgroup is a .service unit and is not a container.
+  std::string_view scope;
+  std::size_t pos = 0;
+  while (pos <= cgroup.size()) {
+    const auto slash = cgroup.find('/', pos);
+    const auto segment = cgroup.substr(
+        pos, slash == std::string_view::npos ? cgroup.size() - pos : slash - pos);
+    // A .service ancestor is normal for rootless Podman
+    // (user@1000.service/user.slice/libpod-<id>.scope); only the absence of a
+    // runtime scope marks a host daemon.
+    if (segment.find(".service") != std::string_view::npos) {
+      if (slash == std::string_view::npos) break;
+      pos = slash + 1;
+      continue;
     }
+    for (const std::string_view prefix : {"docker-", "cri-containerd-", "containerd-",
+                                          "libpod-"}) {
+      if (segment.starts_with(prefix) && segment.find(".scope") != std::string_view::npos) {
+        scope = segment;
+      }
+    }
+    if (segment.starts_with("lxc.payload.")) scope = segment;
+    if (slash == std::string_view::npos) break;
+    pos = slash + 1;
   }
-  if (!container) return {};
-  const auto slash = cgroup.rfind('/');
-  std::string leaf(cgroup.substr(slash == std::string_view::npos ? 0 : slash + 1));
+  if (scope.empty()) return {};
+  std::string leaf(scope);
   const auto dot = leaf.rfind(".scope");
   if (dot != std::string::npos) leaf.resize(dot);
-  for (const std::string_view prefix : {"docker-", "libpod-", "cri-containerd-"}) {
+  for (const std::string_view prefix : {"docker-", "libpod-", "cri-containerd-", "containerd-",
+                                        "lxc.payload."}) {
     if (leaf.starts_with(prefix)) {
       leaf.erase(0, prefix.size());
       break;
     }
   }
-  if (leaf.size() > 12) leaf.resize(12);
+  // /proc/<pid>/cgroup carries the runtime id, not the container name.
+  // Reject the infra pause scopes and implausibly short fragments; a row
+  // labelled "c" would be worse than leaving the process in Apps.
+  if (leaf.size() < 6 || leaf.find("pause") != std::string::npos) return {};
+  if (leaf.size() > 16) leaf.resize(16);
   return leaf;
+}
+
+std::string base_name(std::string_view path) {
+  const auto slash = path.rfind('/');
+  return std::string(slash == std::string_view::npos ? path : path.substr(slash + 1));
+}
+
+// First argv element (or the comm) is the actionable app name. The full
+// command line stays available in the Inspect drawer.
+std::string app_name_from(std::string_view cmdline, std::string_view comm) {
+  while (!cmdline.empty() && cmdline.front() == ' ') cmdline.remove_prefix(1);
+  const auto space = cmdline.find(' ');
+  const auto first = cmdline.substr(0, space);
+  if (first.empty()) return std::string(comm);
+  const std::string base = base_name(first);
+  return base.empty() ? std::string(comm) : base;
+}
+
+std::string home_shortened(std::string_view path) {
+  const char* home = std::getenv("HOME");
+  if (home == nullptr || *home == '\0') return std::string(path);
+  const std::string_view prefix(home);
+  if (path == prefix) return "~";
+  if (path.size() > prefix.size() && path.starts_with(prefix) && path[prefix.size()] == '/') {
+    return "~" + std::string(path.substr(prefix.size()));
+  }
+  return std::string(path);
+}
+
+// Leaf *.service of a cgroup path, excluding the per-user session manager.
+std::string service_from_cgroup(std::string_view cgroup) {
+  std::string_view service;
+  std::size_t pos = 0;
+  while (pos <= cgroup.size()) {
+    const auto slash = cgroup.find('/', pos);
+    const auto segment = cgroup.substr(
+        pos, slash == std::string_view::npos ? cgroup.size() - pos : slash - pos);
+    if (segment.ends_with(".service") && !segment.starts_with("user@")) service = segment;
+    if (slash == std::string_view::npos) break;
+    pos = slash + 1;
+  }
+  return std::string(service);
+}
+
+std::string stop_command_for(std::string_view cgroup, std::string_view service,
+                             std::string_view container) {
+  if (!container.empty()) {
+    if (cgroup.find("libpod") != std::string_view::npos) {
+      return "podman stop " + std::string(container);
+    }
+    if (cgroup.find("kubepods") != std::string_view::npos ||
+        cgroup.find("cri-containerd") != std::string_view::npos) {
+      return "crictl stop " + std::string(container);
+    }
+    return "docker stop " + std::string(container);
+  }
+  if (service.empty()) return {};
+  std::string unit(service);
+  if (unit.ends_with(".service")) unit.resize(unit.size() - 8);
+  const bool user = cgroup.find("/user.slice/") != std::string_view::npos;
+  return user ? "systemctl --user stop " + unit : "sudo systemctl stop " + unit;
 }
 
 bool pseudo_fs(std::string_view type) {
@@ -430,6 +511,14 @@ void collect_disks(Snapshot& s, Baselines& baselines, const CollectOptions& opti
       baselines.mounts_at = now;
     }
   }
+  if (!baselines.block_devices ||
+      now - baselines.block_devices_at >= kMountTablePeriod) {
+    const auto fresh = linux_sources::block_devices();
+    if (fresh.available()) {
+      baselines.block_devices = *fresh;
+      baselines.block_devices_at = now;
+    }
+  }
   if (!baselines.mounts) {
     s.disks = Metric<std::vector<DiskSample>>::absent(Availability::TransientFailure,
                                                      SourceId{"/proc/self/mountinfo"});
@@ -462,7 +551,17 @@ void collect_disks(Snapshot& s, Baselines& baselines, const CollectOptions& opti
   } else {
     std::vector<DiskSample> out = *baselines.disk_usage;
     for (auto& d : out) {
-      const auto name = device_basename(d.device);
+      std::string name = device_basename(d.device);
+      // LVM mounts name the mapper node (/dev/mapper/vg-root) while
+      // /proc/diskstats uses dm-0. The block-device cache carries the dm name.
+      if (!current.contains(name) && baselines.block_devices) {
+        for (const auto& info : *baselines.block_devices) {
+          if (info.model == name) {
+            name = info.name;
+            break;
+          }
+        }
+      }
       const auto cur_it = current.find(name);
       if (cur_it == current.end()) continue;
       const auto prev_it = previous.find(name);
@@ -475,6 +574,7 @@ void collect_disks(Snapshot& s, Baselines& baselines, const CollectOptions& opti
                         .transform([](double v) { return v * 512.0; });
       const auto cur_ios = cur.reads_completed + cur.writes_completed;
       const auto prev_ios = prev.reads_completed + prev.writes_completed;
+      d.iops = compute_rate(prev_ios, cur_ios, seconds);
       if (cur.io_ms >= prev.io_ms && cur_ios > prev_ios) {
         d.latency_ms = static_cast<double>(cur.io_ms - prev.io_ms) /
                        static_cast<double>(cur_ios - prev_ios);
@@ -482,6 +582,49 @@ void collect_disks(Snapshot& s, Baselines& baselines, const CollectOptions& opti
     }
     s.disks = Metric<std::vector<DiskSample>>::ok(std::move(out),
                                                  SourceId{"/proc/self/mountinfo"});
+  }
+  // Block devices are the hardware side of the same table. They exist even
+  // when no filesystem is mounted on them.
+  if (baselines.block_devices) {
+    std::vector<DeviceSample> devices;
+    devices.reserve(baselines.block_devices->size());
+    for (const auto& info : *baselines.block_devices) {
+      DeviceSample d;
+      d.name = info.name;
+      d.model = info.model;
+      d.type = info.type;
+      d.parent = info.parent;
+      d.size = Bytes{info.sectors * 512ULL};
+      d.rotational = info.rotational;
+      d.temp_celsius = info.temp_celsius;
+      const auto cur_it = current.find(info.name);
+      const auto prev_it = previous.find(info.name);
+      if (cur_it != current.end() && prev_it != previous.end()) {
+        const auto& cur = *cur_it->second;
+        const auto& prev = *prev_it->second;
+        d.read_bps = compute_rate(prev.sectors_read, cur.sectors_read, seconds)
+                         .transform([](double v) { return v * 512.0; });
+        d.write_bps = compute_rate(prev.sectors_written, cur.sectors_written, seconds)
+                          .transform([](double v) { return v * 512.0; });
+        const auto cur_ios = cur.reads_completed + cur.writes_completed;
+        const auto prev_ios = prev.reads_completed + prev.writes_completed;
+        d.iops = compute_rate(prev_ios, cur_ios, seconds);
+        if (cur.io_ms >= prev.io_ms && cur_ios > prev_ios) {
+          d.latency_ms = static_cast<double>(cur.io_ms - prev.io_ms) /
+                         static_cast<double>(cur_ios - prev_ios);
+        }
+        if (seconds > 0.0 && cur.io_ms >= prev.io_ms) {
+          const double busy_ms = static_cast<double>(cur.io_ms - prev.io_ms);
+          d.util_percent = std::clamp(busy_ms / (seconds * 1000.0) * 100.0, 0.0, 100.0);
+        }
+      }
+      devices.push_back(std::move(d));
+    }
+    s.devices = Metric<std::vector<DeviceSample>>::ok(
+        std::move(devices), SourceId{"/proc/diskstats + /sys/block"});
+  } else {
+    s.devices = Metric<std::vector<DeviceSample>>::absent(Availability::NotExposed,
+                                                         SourceId{"/sys/block"});
   }
   if (stats.available()) {
     baselines.disks = *stats;
@@ -566,6 +709,13 @@ void collect_network(Snapshot& s, Baselines& baselines, const CollectOptions& op
       sample.rx_bps = compute_rate(it->second->rx_bytes, iface.rx_bytes, seconds);
       sample.tx_bps = compute_rate(it->second->tx_bytes, iface.tx_bytes, seconds);
     }
+    sample.rx_drop = iface.rx_drop;
+    sample.tx_drop = iface.tx_drop;
+    sample.rx_errs = iface.rx_errs;
+    sample.tx_errs = iface.tx_errs;
+    if (const auto speed = linux_sources::net_speed_mbps(iface.name); speed.available()) {
+      sample.speed_mbps = *speed;
+    }
     out.push_back(std::move(sample));
   }
   s.net = Metric<std::vector<NetSample>>::ok(std::move(out), net.source());
@@ -614,20 +764,25 @@ void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& 
                              ? 0.0
                              : std::chrono::duration<double>(now - baselines.processes_at).count();
 
-  // Listening sockets are cheap to read; the fd walk that maps them to PIDs is
-  // on the detail tier. The port table changes slowly, so a cached map is
-  // enough for the rows rendered between detail refreshes.
-  std::unordered_map<std::uint64_t, std::string> ports;
-  if (details_due) {
-    if (const auto sockets = linux_sources::listening_sockets(); sockets.available()) {
-      ports.reserve(sockets->size());
-      for (const auto& socket : *sockets) {
-        ports.emplace(socket.inode, ":" + std::to_string(socket.local_port));
-      }
+  // Listening sockets are cheap to read. The fd walk that maps them to PIDs is
+  // on the detail tier, but a newly seen process is walked immediately so a
+  // freshly started dev server gets an owner without waiting 30 s.
+  std::unordered_map<std::uint64_t, std::string> port_of_inode;
+  if (const auto listening = linux_sources::listening_sockets(); listening.available()) {
+    port_of_inode.reserve(listening->size());
+    for (const auto& socket : *listening) {
+      port_of_inode.emplace(socket.inode, ":" + std::to_string(socket.local_port));
     }
   }
-  // One memory.max read per cgroup, not per process.
-  std::unordered_map<std::string, std::optional<std::uint64_t>> cgroup_limits;
+  // One cgroup read per path, not per process. A process can own several
+  // sockets; ownership is joined after the scan.
+  struct CgroupInfo {
+    std::optional<std::uint64_t> current;
+    std::optional<std::uint64_t> limit;
+    std::optional<double> throttle_percent;
+  };
+  std::unordered_map<std::string, CgroupInfo> cgroup_info;
+  bool ports_dirty = false;
 
   ProcessSummary summary;
   summary.dropped = scan->dropped;
@@ -658,8 +813,9 @@ void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& 
     sample.ppid = record.stat.ppid;
     sample.state_char = record.stat.state;
     // Kernel threads have no /proc/<pid>/io or fd table of interest, and their
-    // ppid is kthreadd (2).
-    sample.kernel_thread = record.stat.ppid == 2 || record.stat.pid.v <= 2;
+    // ppid is kthreadd (2). PID 1 is init, not a kernel thread: hiding it broke
+    // the process tree and the Apps grouping.
+    sample.kernel_thread = record.stat.ppid == 2 || record.stat.pid.v == 2;
     // The owner is resolved once per process identity, not once per scan.
     auto uid_it = baselines.process_uids.find(key);
     std::int32_t uid = uid_it != baselines.process_uids.end() ? uid_it->second : -1;
@@ -674,40 +830,65 @@ void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& 
       // The detail map is mutated in place: copying 400 entries (with strings)
       // every scan was measurable work, and the map is owned by this worker.
       Baselines::ProcessDetail& detail = baselines.process_details[key];
+      detail.pid = sample.pid;
+      detail.starttime = sample.starttime;
+      detail.name = sample.name;
+      detail.user = sample.user;
       // I/O counters are one small read per process; refresh them with every
-      // process scan so the DISK I/O column tracks a useful window.
+      // process scan so the DISK I/O column and culprit table share a window.
       if (!detail.io_denied) {
         if (const auto io = linux_sources::process_io(record.stat.pid); io.available()) {
-          if (seconds > 0.0 && io->read_bytes >= detail.read_bytes &&
-              io->write_bytes >= detail.write_bytes) {
-            const double bytes =
-                static_cast<double>(io->read_bytes - detail.read_bytes) +
-                static_cast<double>(io->write_bytes - detail.write_bytes);
-            detail.io_bps = bytes / seconds;
+          if (seconds > 0.0 && io->read_bytes >= detail.read_bytes) {
+            detail.io_read_bps =
+                static_cast<double>(io->read_bytes - detail.read_bytes) / seconds;
+          } else {
+            detail.io_read_bps.reset();
+          }
+          if (seconds > 0.0 && io->write_bytes >= detail.write_bytes) {
+            detail.io_write_bps =
+                static_cast<double>(io->write_bytes - detail.write_bytes) / seconds;
+          } else {
+            detail.io_write_bps.reset();
+          }
+          if (detail.io_read_bps.has_value() && detail.io_write_bps.has_value()) {
+            detail.io_bps = *detail.io_read_bps + *detail.io_write_bps;
+          } else {
+            detail.io_bps.reset();
           }
           detail.read_bytes = io->read_bytes;
           detail.write_bytes = io->write_bytes;
         } else if (io.why() == Availability::PermissionDenied) {
           detail.io_denied = true;
+          detail.io_bps.reset();
+          detail.io_read_bps.reset();
+          detail.io_write_bps.reset();
         }
       }
-      if (details_due) {
-        // The fd table walk is the expensive part: it runs on its own slower
-        // tier together with the limits and cgroup reads.
+      // The fd walk is the expensive part. It runs on the 30 s detail tier,
+      // and immediately for a process that has never been inspected.
+      const bool first_detail = detail.fds_at == std::chrono::steady_clock::time_point{};
+      const bool fd_due = details_due || first_detail;
+      if (fd_due) {
         if (const auto fds = linux_sources::process_fds(record.stat.pid); fds.available()) {
           detail.fds = fds->count;
-          detail.port.clear();
+          detail.ports.clear();
+          detail.socket_inodes.clear();
           for (const auto inode : fds->socket_inodes) {
-            const auto port = ports.find(inode);
-            if (port != ports.end()) {
-              detail.port = port->second;
-              break;
+            const auto port = port_of_inode.find(inode);
+            if (port == port_of_inode.end()) continue;
+            if (std::find(detail.ports.begin(), detail.ports.end(), port->second) ==
+                detail.ports.end()) {
+              detail.ports.push_back(port->second);
             }
+            detail.socket_inodes.push_back(inode);
           }
+          std::sort(detail.ports.begin(), detail.ports.end());
         } else {
           detail.fds.reset();
-          detail.port.clear();
+          detail.ports.clear();
+          detail.socket_inodes.clear();
         }
+        detail.fds_at = now;
         if (const auto limits = linux_sources::process_limits(record.stat.pid);
             limits.available() && limits->open_files.has_value()) {
           detail.fd_limit = static_cast<int>(std::min<std::uint64_t>(
@@ -718,33 +899,82 @@ void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& 
         if (const auto cg = linux_sources::process_cgroup(record.stat.pid); cg.available()) {
           detail.cgroup = cg->path;
           detail.container = container_name(cg->path);
+          detail.service = service_from_cgroup(cg->path);
+          detail.stop_command =
+              stop_command_for(cg->path, detail.service, detail.container);
           if (!detail.container.empty()) {
-            auto cached = cgroup_limits.find(detail.cgroup);
-            if (cached == cgroup_limits.end()) {
-              std::optional<std::uint64_t> limit;
+            auto cached = cgroup_info.find(detail.cgroup);
+            if (cached == cgroup_info.end()) {
+              CgroupInfo info;
               if (const auto read = linux_sources::cgroup_memory_max(detail.cgroup);
                   read.available()) {
-                limit = *read;
+                info.limit = *read;
               }
-              cached = cgroup_limits.emplace(detail.cgroup, limit).first;
+              if (const auto read = linux_sources::cgroup_memory_current(detail.cgroup);
+                  read.available()) {
+                info.current = *read;
+              }
+              if (const auto read = linux_sources::cgroup_cpu_throttle_percent(detail.cgroup);
+                  read.available()) {
+                info.throttle_percent = *read;
+              }
+              cached = cgroup_info.emplace(detail.cgroup, std::move(info)).first;
             }
-            if (cached->second.has_value()) detail.cgroup_mem_limit = *cached->second;
+            detail.cgroup_mem_current = cached->second.current;
+            detail.cgroup_mem_limit = cached->second.limit;
+            detail.cgroup_throttle_percent = cached->second.throttle_percent;
+          } else {
+            // A process that left a container scope must not keep its old
+            // memory limit or throttle badge.
+            detail.cgroup_mem_current.reset();
+            detail.cgroup_mem_limit.reset();
+            detail.cgroup_throttle_percent.reset();
           }
         } else {
           detail.cgroup.clear();
           detail.container.clear();
+          detail.service.clear();
+          detail.stop_command.clear();
+          detail.cgroup_mem_current.reset();
           detail.cgroup_mem_limit.reset();
+          detail.cgroup_throttle_percent.reset();
         }
+        ports_dirty = true;
+      }
+      // cmdline/cwd are only paid for socket owners, and only on the 10 s
+      // context tier. The app name is what a developer recognizes; comm is the
+      // fallback when cmdline is unreadable.
+      if (!detail.socket_inodes.empty() &&
+          (detail.context_at == std::chrono::steady_clock::time_point{} ||
+           now - detail.context_at >= options.context_period)) {
+        detail.cmdline.clear();
+        detail.cwd.clear();
+        if (const auto command = linux_sources::process_cmdline(detail.pid);
+            command.available()) {
+          detail.cmdline = *command;
+        }
+        if (const auto cwd = linux_sources::process_cwd(detail.pid); cwd.available()) {
+          detail.cwd = home_shortened(*cwd);
+        }
+        detail.app = app_name_from(detail.cmdline, detail.name);
+        detail.context_at = now;
+        ports_dirty = true;
       }
       sample.io_bps = detail.io_bps;
+      sample.io_read_bps = detail.io_read_bps;
+      sample.io_write_bps = detail.io_write_bps;
       sample.fds = detail.fds;
       sample.fd_limit = detail.fd_limit;
-      sample.port = detail.port;
+      sample.ports = detail.ports;
       sample.cgroup = detail.cgroup;
       sample.container = detail.container;
+      if (detail.cgroup_mem_current.has_value()) {
+        sample.cgroup_memory_current = Bytes{*detail.cgroup_mem_current};
+      }
       if (detail.cgroup_mem_limit.has_value()) {
         sample.cgroup_mem_limit = Bytes{*detail.cgroup_mem_limit};
       }
+      sample.cgroup_throttle_percent = detail.cgroup_throttle_percent;
     }
 
     // Which task last ran on a CPU is the kernel's own accounting (field 39),
@@ -768,6 +998,10 @@ void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& 
   s.processes_age = std::chrono::milliseconds{0};
   baselines.processes = s.processes;
   baselines.processes_at = now;
+
+  // The port table is rebuilt by collect_ports on its short tier. A detail or
+  // context refresh invalidates the cached rows immediately.
+  if (ports_dirty) baselines.ports_at = {};
   // The first scan has no previous counters, so it cannot show a rate. Mark it
   // unprimed and rescan on the next tick to get a real window.
   baselines.processes_primed = seconds > 0.0;
@@ -789,6 +1023,280 @@ void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& 
     baselines.last_task_by_cpu[cpu] = {entry.second, name == best_cpu_name.end() ? std::string{} : name->second};
   }
   apply_last_tasks(s, baselines);
+}
+
+void collect_ports(Snapshot& s, Baselines& baselines, const CollectOptions& options,
+                   std::chrono::steady_clock::time_point now) {
+  const bool due =
+      !baselines.ports || baselines.ports_at == std::chrono::steady_clock::time_point{} ||
+      options.port_period <= std::chrono::milliseconds{0} ||
+      now - baselines.ports_at >= options.port_period;
+  if (!due) {
+    if (baselines.ports) {
+      s.ports = *baselines.ports;
+      s.ports_age =
+          std::chrono::duration_cast<std::chrono::milliseconds>(now - baselines.ports_at);
+    }
+    return;
+  }
+
+  const auto sockets = linux_sources::all_sockets();
+  if (!sockets.available()) {
+    baselines.ports = Metric<std::vector<PortSample>>::absent(sockets.why(), sockets.source());
+    baselines.ports_at = now;
+    s.ports = *baselines.ports;
+    s.ports_age = std::chrono::milliseconds{0};
+    return;
+  }
+
+  struct Counts {
+    int established{0};
+    int time_wait{0};
+    int close_wait{0};
+  };
+  std::map<std::pair<std::uint16_t, bool>, Counts> counts;
+  std::unordered_map<std::uint64_t, const TcpSocket*> listening;
+  for (const auto& socket : *sockets) {
+    auto& entry = counts[{socket.local_port, socket.udp}];
+    switch (socket.state) {
+      case SocketState::Established: ++entry.established; break;
+      case SocketState::TimeWait: ++entry.time_wait; break;
+      case SocketState::CloseWait: ++entry.close_wait; break;
+      default: break;
+    }
+    if (socket.listening) listening.emplace(socket.inode, &socket);
+  }
+
+  // New listeners must not wait for the 30 s fd-detail tier to acquire an
+  // owner. Scan fds only when a listening inode is unknown to every cached
+  // map; in steady state this costs nothing, and a freshly started dev server
+  // becomes actionable on the next one-second port refresh.
+  std::unordered_set<std::uint64_t> known_inodes;
+  for (const auto& [key, detail] : baselines.process_details) {
+    (void)key;
+    for (const auto inode : detail.socket_inodes) known_inodes.insert(inode);
+  }
+  constexpr auto kOwnerRetry = std::chrono::seconds{10};
+  for (auto it = baselines.socket_owner_misses.begin();
+       it != baselines.socket_owner_misses.end();) {
+    if (!listening.contains(it->first)) {
+      it = baselines.socket_owner_misses.erase(it);
+    } else {
+      ++it;
+    }
+  }
+  const uid_t self_uid = ::geteuid();
+  std::unordered_set<std::uint64_t> missing;
+  for (const auto& [inode, socket] : listening) {
+    if (known_inodes.contains(inode)) continue;
+    // A socket created by another user can never have its /proc/<pid>/fd map
+    // read by this unprivileged monitor. It is honestly reported as
+    // `root (perm)`; scanning every process again would only burn CPU.
+    if (socket->uid != self_uid) continue;
+    const auto miss = baselines.socket_owner_misses.find(inode);
+    if (miss != baselines.socket_owner_misses.end() && now - miss->second < kOwnerRetry) {
+      continue;
+    }
+    missing.insert(inode);
+  }
+  const ProcessSummary* processes =
+      s.processes.available() ? (*s.processes).get() : nullptr;
+  if (!missing.empty() && processes != nullptr) {
+    // Sweeping every /proc/<pid>/fd on every new ephemeral socket (browsers
+    // and gvfs open them constantly) was measurable idle cost. First scan the
+    // processes already known to own sockets; that covers a new listener from
+    // an existing server. Only when that fails does a full sweep follow, and a
+    // failed identity is then cached for 10 s.
+    std::unordered_set<int> known_servers;
+    for (const auto& [key, detail] : baselines.process_details) {
+      (void)key;
+      if (!detail.socket_inodes.empty()) known_servers.insert(detail.pid.v);
+    }
+    std::unordered_set<int> scanned;
+    const auto sweep = [&](bool only_known_servers) {
+      for (const auto& process : processes->all) {
+        if (missing.empty()) break;
+        if (process.kernel_thread) continue;
+        if (only_known_servers && !known_servers.contains(process.pid.v)) continue;
+        if (!scanned.insert(process.pid.v).second) continue;
+        const auto fds = linux_sources::process_fds(process.pid);
+        if (!fds.available()) continue;
+        const std::uint64_t key =
+            (static_cast<std::uint64_t>(static_cast<std::uint32_t>(process.pid.v)) << 32) |
+            (process.starttime & 0xFFFFFFFFULL);
+        const auto detail_it = baselines.process_details.find(key);
+        if (detail_it == baselines.process_details.end()) continue;
+        for (const auto inode : fds->socket_inodes) {
+          const auto want = missing.find(inode);
+          if (want == missing.end()) continue;
+          if (std::find(detail_it->second.socket_inodes.begin(),
+                        detail_it->second.socket_inodes.end(),
+                        inode) == detail_it->second.socket_inodes.end()) {
+            detail_it->second.socket_inodes.push_back(inode);
+          }
+          baselines.socket_owner_misses.erase(inode);
+          missing.erase(want);
+        }
+      }
+    };
+    sweep(true);
+    if (!missing.empty()) sweep(false);
+  }
+  for (const auto inode : missing) baselines.socket_owner_misses[inode] = now;
+
+  std::unordered_map<std::uint64_t, const Baselines::ProcessDetail*> owner_by_inode;
+  for (const auto& [key, detail] : baselines.process_details) {
+    (void)key;
+    for (const auto inode : detail.socket_inodes) {
+      if (listening.contains(inode)) owner_by_inode.emplace(inode, &detail);
+    }
+  }
+
+  std::unordered_map<int, const ProcessSample*> by_pid;
+  std::unordered_map<int, std::vector<const ProcessSample*>> children;
+  if (processes != nullptr) {
+    by_pid.reserve(processes->all.size());
+    for (const auto& process : processes->all) by_pid.emplace(process.pid.v, &process);
+    for (const auto& process : processes->all) {
+      if (process.ppid > 0) children[process.ppid].push_back(&process);
+    }
+  }
+  const auto descendant_count = [&children](int root) {
+    int count = 0;
+    std::vector<int> stack{root};
+    std::unordered_set<int> seen;
+    while (!stack.empty() && count < 512) {
+      const int pid = stack.back();
+      stack.pop_back();
+      if (!seen.insert(pid).second) continue;
+      const auto found = children.find(pid);
+      if (found == children.end()) continue;
+      for (const auto* child : found->second) {
+        if (child->kernel_thread) continue;
+        ++count;
+        stack.push_back(child->pid.v);
+      }
+    }
+    return count;
+  };
+
+  static constexpr std::string_view kWatchers[] = {
+      "npm",  "pnpm", "yarn",       "bun",   "nodemon", "tsx",
+      "vite", "cargo-watch", "watchexec", "air",   "make", "ninja"};
+  static constexpr std::string_view kStops[] = {
+      "bash", "zsh", "fish", "sh", "tmux", "screen", "sshd", "systemd",
+      "init", "login", "gnome-terminal", "ptyxis", "kgx"};
+  const auto is_one_of = [](std::string_view name, const auto& list) {
+    for (const auto candidate : list) {
+      if (name == candidate) return true;
+    }
+    return false;
+  };
+
+  std::vector<PortSample> rows;
+  std::unordered_map<std::string, std::size_t> index_of;
+  for (const auto& [inode, socket] : listening) {
+    (void)inode;
+    PortSample row;
+    row.port = socket->local_port;
+    row.inode = socket->inode;
+    row.udp = socket->udp;
+    row.bind_address = socket->local_ip;
+    row.bind_any = socket->bind_any;
+    row.bind_loopback = socket->bind_loopback;
+    row.hidden_default = row.port >= 32768 || row.port == 53 || row.port == 68 ||
+                         row.port == 123 || row.port == 323 || row.port == 631 ||
+                         row.port == 1900 || row.port == 5353 || row.port == 5355 ||
+                         row.port == 3702 || row.port == 27500;
+    const auto owner = owner_by_inode.find(socket->inode);
+    if (owner != owner_by_inode.end()) {
+      const auto& detail = *owner->second;
+      row.pid = detail.pid;
+      row.starttime = detail.starttime;
+      row.process = detail.name;
+      row.user = detail.user;
+      row.container = detail.container;
+      row.app = detail.app;
+      row.cwd = detail.cwd;
+      row.cmdline = detail.cmdline;
+      row.service = detail.service;
+      row.stop_command = detail.stop_command;
+      row.container_managed = !detail.container.empty();
+      row.system_service = !detail.service.empty();
+      row.mapped = true;
+      row.child_count = descendant_count(row.pid.v);
+      // Walk at most three ancestors; stop before an interactive shell,
+      // terminal multiplexer or the system manager. A runner/watcher is the
+      // actionable owner, because killing only its child respawns the server.
+      int cursor = row.pid.v;
+      for (int level = 0; level < 3; ++level) {
+        const auto process_it = by_pid.find(cursor);
+        if (process_it == by_pid.end()) break;
+        const int parent = process_it->second->ppid;
+        if (parent <= 2) break;
+        const auto parent_it = by_pid.find(parent);
+        if (parent_it == by_pid.end()) break;
+        const auto& ancestor = *parent_it->second;
+        if (is_one_of(ancestor.name, kStops)) break;
+        if (is_one_of(ancestor.name, kWatchers)) {
+          row.parent = std::format("\u2190 {} (+{})", ancestor.name, descendant_count(parent));
+          break;
+        }
+        cursor = parent;
+      }
+      if (row.parent.empty()) {
+        if (!detail.container.empty()) {
+          row.parent = "container " + detail.container;
+        } else if (!detail.service.empty()) {
+          row.parent = "systemd (" + detail.service + ")";
+        } else {
+          row.parent = "host";
+        }
+      }
+    } else {
+      row.user = username_of(static_cast<std::int32_t>(socket->uid), baselines.users);
+      row.process = row.user.empty() ? "unmapped (perm)" : row.user + " (perm)";
+      row.parent = "root (perm)";
+    }
+    const auto count_it = counts.find({row.port, row.udp});
+    if (count_it != counts.end()) {
+      row.established = count_it->second.established;
+      row.time_wait = count_it->second.time_wait;
+      row.close_wait = count_it->second.close_wait;
+    }
+    // IPv4/IPv6 duplicates, and multiple sockets of one service, are one row
+    // with a socket count. Exposure merges upward: any wildcard bind wins.
+    const std::string key = std::format(
+        "{}:{}:{}:{}:{}", row.udp, row.port, row.mapped ? row.pid.v : 0,
+        row.mapped ? row.container : row.user, row.mapped ? "m" : "p");
+    const auto existing = index_of.find(key);
+    if (existing == index_of.end()) {
+      index_of.emplace(key, rows.size());
+      rows.push_back(std::move(row));
+    } else {
+      auto& merged = rows[existing->second];
+      ++merged.sockets;
+      if (row.bind_any && !merged.bind_any) {
+        merged.bind_any = true;
+        merged.bind_loopback = false;
+        merged.bind_address = row.bind_address;
+      } else if (!row.bind_loopback && merged.bind_loopback) {
+        merged.bind_loopback = false;
+        merged.bind_address = row.bind_address;
+      }
+    }
+  }
+  std::sort(rows.begin(), rows.end(), [](const PortSample& a, const PortSample& b) {
+    if (a.port != b.port) return a.port < b.port;
+    if (a.udp != b.udp) return !a.udp;
+    if (a.mapped != b.mapped) return a.mapped;
+    return a.process < b.process;
+  });
+  baselines.ports = Metric<std::vector<PortSample>>::ok(
+      std::move(rows), SourceId{"/proc/net/tcp + /proc/<pid>/fd"});
+  baselines.ports_at = now;
+  s.ports = *baselines.ports;
+  s.ports_age = std::chrono::milliseconds{0};
 }
 
 void attach_core_temps(Snapshot& s) {
@@ -953,6 +1461,7 @@ Snapshot collect(const CollectOptions& options, Baselines& baselines) {
   collect_disks(snapshot, baselines, options, seconds);
   collect_network(snapshot, baselines, options, now, seconds);
   collect_processes(snapshot, baselines, options, now, process_due, details_due);
+  collect_ports(snapshot, baselines, options, now);
   if (options.include_sensors) collect_sensors(snapshot, baselines, now, sensor_due);
   attach_core_temps(snapshot);
   snapshot.pressure = linux_sources::pressure();

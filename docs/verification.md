@@ -23,18 +23,18 @@ desktop smoke is outside the matrix because it needs a real graphical session.
 
 | Check | Result |
 |---|---|
-| `cmake --preset dev`, build, `triage_tests` | **222 passed, 0 failed** |
-| `cmake --preset strict` (`-Werror`, full warning matrix), tests | **222 passed, 0 failed** |
-| `cmake --preset fallbacks` (no optional C++ features), tests | **222 passed, 0 failed** |
-| ASan (`detect_leaks=1`), tests | **222 passed, 0 findings** |
-| UBSan (`halt_on_error=1`), tests | **222 passed, 0 findings** |
-| TSan (`halt_on_error=1`), tests | **222 passed, 0 findings** |
-| ASan live cockpit through a pty, 2 s run, quit | exit 0, no AddressSanitizer/LeakSanitizer report |
-| TSan live cockpit through a pty, all four workspaces | exit 0, no ThreadSanitizer report |
-| pty smoke `tests/monitor_smoke.py` (83 checks) | **all passed** on dev, strict, fallbacks, release and ASan binaries |
+| `cmake --preset dev`, build, `triage_tests` | **263 passed, 0 failed** |
+| `cmake --preset strict` (`-Werror`, full warning matrix), tests | **263 passed, 0 failed** |
+| `cmake --preset fallbacks` (no optional C++ features), tests | **263 passed, 0 failed** |
+| ASan (`detect_leaks=1`), tests | **263 passed, 0 findings** |
+| UBSan (`halt_on_error=1`), tests | **263 passed, 0 findings** |
+| TSan (`halt_on_error=1`), tests | **263 passed, 0 findings** |
+| ASan live cockpit: full pty smoke with `detect_leaks=1` | exit 0, 100 checks, no AddressSanitizer/LeakSanitizer report |
+| TSan live cockpit through a pty: all four workspaces, `a`, port lenses, quit | exit 0, no ThreadSanitizer report |
+| pty smoke `tests/monitor_smoke.py` (100 checks; 97 on release, which has no fault injection) | **all passed** on dev, strict, fallbacks, release and ASan binaries |
 | Desktop smoke (`agent-desktop`, ptyxis + AT-SPI) | **3/3 passed**: window appears, SIGTERM exits, window closes |
-| musl static (Alpine edge, GCC 15.2, `-static`) | **222 passed**, static-pie artifact, `--version` reports C++26 |
-| Release binary | 1,018,640 bytes; stripped 905,128 bytes (884 KiB) |
+| musl static (Alpine edge, GCC 15.2, `-static`) | **263 passed**, static-pie artifact, `--version` reports C++26 |
+| Release binary | 1,313,232 bytes; stripped 1,163,224 bytes (1.11 MiB) |
 | No terminal (redirected stdout) | refused with exit 2 and a message, no escapes |
 | `--version` | `triage 1.0.0`, `standard: C++26 (__cplusplus=202400)` |
 | Guardrails | pass; planted violations were detected during development |
@@ -69,7 +69,11 @@ grid model and checks, on a truecolor pty:
 - alternate screen, hidden cursor, DEC Mode 2026 synchronized frames, painted
   canvas, and no cell whose foreground equals its background;
 - all four workspaces (Overview, Workloads, Hardware with the full sensor
-  matrix, I/O & Net with storage and listening ports);
+  matrix, I/O & Net with the unified storage tree, active disk-I/O culprits and
+  the `PORTS & NET [◀ Dev · Exposed · All · Ifaces ▶]` workbench);
+- the port workbench's BIND / APP-PROJECT / OWNER-PARENT / CONNS columns, the
+  Dev hidden-sys/ipc count, the Ifaces table (IFACE/STATE/IP/SPEED/RX/TX/
+  DROPS-ERRS), and the `]` lens cycle staying inside `[4]`;
 - footer tabs and the wall clock;
 - filter prompt, typed echo, empty-result message, Esc clearing;
 - sort column cycling with header arrows (`CPU%▼`, `MEM▼`, `PID▲`, name);
@@ -92,22 +96,24 @@ mouse path only when the pty answered the DECRPM probe.
 
 ## Measured performance
 
-Method: release binary in a 140×40 pty, `--rate 1s`, 30 s steady state; CPU
-from `/proc/<pid>/stat` utime+stime divided by elapsed wall time; RSS from
-`VmRSS` at start and end. One run each; this is an indicator, not a benchmark
-suite.
+Method: release binary in a 190×54 pty, `--rate 500ms`, 60 s steady state
+(CPU over the first 20 s); CPU from `/proc/<pid>/stat` utime+stime divided by
+elapsed wall time; RSS from `VmRSS`. One run each; this is an indicator, not a
+benchmark suite.
 
 | Configuration | CPU (one core) | RSS |
 |---|---|---|
-| default (NVML off) | **0.63–0.83%** across two runs | 6,448 → 8,132 KiB |
-| `TRIAGE_ENABLE_NVML=1` (load once) | ~1.0% under scripted exercise | 25,160 → 28,880 KiB, fds constant |
+| default (NVML loaded once when present) | **0.800%** | 27,360 → 30,944 KiB; plateau after ~35 s; 24 fds constant |
+| `TRIAGE_DISABLE_NVML=1` | 0.748% | 8,480 → 12,084 KiB; 13 fds constant |
 
 The PRD target is <0.5% of one core; this busy 438-process host is above it by
-0.13–0.33 points. The dominant cost is the `/proc` sweep on its 5 s tier, not
-rendering (~0.4 ms/frame). NVML is opt-in because keeping the driver loaded
-costs ~20 MiB RSS, which breaks the 15 MiB budget; the previous per-poll
-load/unload leaked one eventfd every 15 s (fixed — default mode keeps 4 fds,
-opt-in keeps 16 constant over a 75 s run). These are host-specific numbers.
+0.25–0.30 points. The dominant cost is the `/proc` sweep on its 4 s tier, not
+rendering (~0.4 ms/frame). NVML is default-on because live NVIDIA util/VRAM/temp
+is a product requirement; keeping the vendor library loaded costs ~20 MiB RSS,
+so the 15 MiB budget is met only with `TRIAGE_DISABLE_NVML=1` on an NVIDIA host.
+The library is loaded once and deliberately never unloaded: the previous
+per-poll load/unload leaked one eventfd every 15 s. Descriptor counts are
+constant in both configurations.
 
 ## Verified on real data
 
@@ -116,12 +122,25 @@ opt-in keeps 16 constant over a 75 s run). These are host-specific numbers.
 - NVML NVIDIA telemetry (GTX 1060: util, VRAM, temp, power) and DRM Intel
   adapter enumeration on this hybrid host;
 - deduplicated btrfs mounts (`/` and `/home` are one row, keyed by device);
-- process I/O, FDs/limits, cgroup/container, listening ports, on-demand
-  command line for Inspect;
+- process I/O, FDs/limits, cgroup/container; listening-socket ownership with
+  bind exposure, application/project (`cmdline` + `cwd`, only for socket
+  owners), watcher/systemd/container parent, and per-port connection counts;
+- a listener started *after* the monitor: its owner appeared in the port table
+  within 2.2 s, and the Smart Free dialog named the project and PID tree; no
+  signal was sent in that probe;
+- on-demand command line and cwd for Inspect;
+- unified storage tree (one physical disk row, indented partitions/mounts, no
+  duplicate whole-disk row) and active per-process read/write culprits;
+- Tree lens sibling subtrees ranked by aggregate CPU and activity, so the
+  active session surfaces above PID-1 idle daemons;
 - thermal critical/warn classification from real hwmon sensors (the host was
   genuinely at 95 °C, and the banner named Core 2 as the hottest sensor);
 - safe-signal path against a spawned child: wrong start time is refused,
-  correct start time delivers SIGTERM, a reaped PID is refused (unit tests).
+  correct start time delivers SIGTERM, a reaped PID is refused;
+- Smart Free tree signalling: every target is verified through its own pidfd,
+  a stale target is refused while a valid sibling still receives the signal,
+  duplicate targets are delivered once, and the managed-service stop command
+  is copied through OSC 52 (unit tests for signal and terminal driver).
 
 ## Defects this verification found and fixed
 
@@ -194,7 +213,8 @@ a reproduced before/after.
     parser/`ProcStatus`, layout/decorator helpers, top-process JSON lists,
     formatter surface, theme/CLI aliases, `VITALS_*` names, unused process
     state/threads fields and counters, OS-release/uname reads, IPv6/MAC/error
-    fields. Tests dropped from 376 (v1) to 222, all current.
+    fields. Tests dropped from 376 (v1) to 222 in that cleanup; the current
+    suite is 263 after the port/workbench coverage.
 
 ## Not verified / residual risk
 
