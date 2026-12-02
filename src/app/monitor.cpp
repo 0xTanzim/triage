@@ -159,6 +159,8 @@ int run_monitor(const MonitorOptions& options) {
   state.theme_index = theme_index_by_name(options.theme);
   const std::size_t history_cap = std::max<std::size_t>(1, options.history_cap);
   History cpu_history{history_cap};
+  History net_rx_history{history_cap};
+  History net_tx_history{history_cap};
 
   std::deque<std::shared_ptr<const Snapshot>> history;
   std::shared_ptr<const Snapshot> live;
@@ -304,6 +306,26 @@ int run_monitor(const MonitorOptions& options) {
       }
       if (live->cpu.available() && live->cpu->total_percent.has_value()) {
         cpu_history.push(std::clamp(*live->cpu->total_percent / 100.0, 0.0, 1.0));
+      }
+      if (live->net.available()) {
+        double rx_sum = 0.0;
+        double tx_sum = 0.0;
+        bool any_net = false;
+        for (const auto& iface : *live->net) {
+          if (iface.name == "lo" || iface.is_virtual || iface.state == "down") continue;
+          if (iface.rx_bps.has_value()) {
+            rx_sum += *iface.rx_bps;
+            any_net = true;
+          }
+          if (iface.tx_bps.has_value()) {
+            tx_sum += *iface.tx_bps;
+            any_net = true;
+          }
+        }
+        if (any_net) {
+          net_rx_history.push(rx_sum);
+          net_tx_history.push(tx_sum);
+        }
       }
       if (free_watch.has_value()) {
         const auto elapsed = std::chrono::steady_clock::now() - *free_watch;
@@ -464,6 +486,8 @@ int run_monitor(const MonitorOptions& options) {
         patch_cockpit_topbar(current_frame, plan, snapshot, state, glyphs);
       } else {
         state.cpu_history = cpu_history.values();
+        state.net_rx_history = net_rx_history.values();
+        state.net_tx_history = net_tx_history.values();
         plan = plan_cockpit(caps.width, caps.height, snapshot, state);
         build_cockpit_into(current_frame, caps.width, caps.height, snapshot, state, glyphs, plan,
                            state.baseline ? baseline_snapshot.get() : nullptr, &model_cache);

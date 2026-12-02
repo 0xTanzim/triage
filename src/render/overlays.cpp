@@ -193,7 +193,8 @@ void draw_explain(Frame& frame, const Box& box, const Snapshot& snapshot, const 
     push_line("\u2192 " + diagnosis.action, make_style(ColorRole::Accent));
   }
   lines.push_back(StyledLine{"", make_style(ColorRole::Dim)});
-  push_line("EVIDENCE", make_style(ColorRole::Accent, ColorRole::Panel, true));
+  push_line(ascii ? "-- EVIDENCE --" : "\u2500\u2500 EVIDENCE \u2500\u2500",
+            make_style(ColorRole::Accent, ColorRole::Panel, true));
   const std::string evidence = cockpit_explain_text(snapshot, ascii);
   std::size_t pos = 0;
   while (pos <= evidence.size()) {
@@ -205,7 +206,8 @@ void draw_explain(Frame& frame, const Box& box, const Snapshot& snapshot, const 
     pos = nl + 1;
   }
   lines.push_back(StyledLine{"", make_style(ColorRole::Dim)});
-  push_line("LIVE SUMMARY", make_style(ColorRole::Accent, ColorRole::Panel, true));
+  push_line(ascii ? "-- LIVE SUMMARY --" : "\u2500\u2500 LIVE SUMMARY \u2500\u2500",
+            make_style(ColorRole::Accent, ColorRole::Panel, true));
   if (snapshot.processes.available() && !(*snapshot.processes)->all.empty()) {
     const ProcessSample* top_cpu = nullptr;
     const ProcessSample* top_ram = nullptr;

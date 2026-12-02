@@ -1214,3 +1214,63 @@ VT_TEST(cockpit_network_shows_ipv6_when_ipv4_is_absent) {
   const std::string text = build_cockpit(180, 54, s, state, GlyphMode::Ascii).to_text();
   VT_CHECK(text.find("2001:db8::42") != std::string::npos);
 }
+
+VT_TEST(cockpit_multi_disk_server_renders_all_mounts_cleanly) {
+  Snapshot s = fake_snapshot();
+  auto make_disk = [](std::string mnt, std::string dev, double pct, double r_mb) {
+    DiskSample d;
+    d.mount_point = std::move(mnt);
+    d.mounts = {d.mount_point};
+    d.device = std::move(dev);
+    d.fstype = "ext4";
+    d.total = Bytes{200ULL * 1024 * 1024 * 1024};
+    d.used = Bytes{static_cast<std::uint64_t>(pct * 2.0) * 1024ULL * 1024ULL * 1024ULL};
+    d.available = Bytes{d.total.v - d.used.v};
+    d.use_percent = pct;
+    d.read_bps = r_mb * 1024.0 * 1024.0;
+    return d;
+  };
+  s.disks = Metric<std::vector<DiskSample>>::ok(
+      {make_disk("/", "/dev/nvme0n1p2", 52.0, 12.0),
+       make_disk("/home", "/dev/nvme0n1p3", 68.0, 4.0),
+       make_disk("/var/log", "/dev/sda1", 21.0, 0.0),
+       make_disk("/mnt/data", "/dev/sdb1", 84.0, 35.0),
+       make_disk("/mnt/backup", "/dev/sdc1", 39.0, 0.0)},
+      kFakeSource);
+
+  const CockpitState state = fake_state();
+  const CockpitPlan plan = plan_cockpit(180, 54, s, state);
+  const auto* mem_box = find_region(plan, PanelId::Memory);
+  const auto* cpu_box = find_region(plan, PanelId::Cpu);
+  VT_CHECK(mem_box != nullptr && mem_box->box.h >= 8);
+  VT_CHECK(cpu_box != nullptr && cpu_box->box.h >= 9);
+
+  const std::string text = build_cockpit(180, 54, s, state, GlyphMode::Ascii).to_text();
+  VT_CHECK(text.find("/mnt/data") != std::string::npos);
+  VT_CHECK(text.find("/mnt/backup") != std::string::npos);
+  VT_CHECK(text.find("all: : hidden") == std::string::npos);
+  VT_CHECK(text.find("Used") != std::string::npos);
+  VT_CHECK(text.find("Cache") != std::string::npos);
+  VT_CHECK(text.find("Avail") != std::string::npos);
+}
+
+VT_TEST(cockpit_tabs_3_and_4_render_upgraded_layout_and_ipv6_ifaces) {
+  Snapshot s = fake_snapshot();
+  NetSample net = (*s.net)[0];
+  net.ipv4.clear();
+  net.ipv6 = "2001:db8::99";
+  s.net = Metric<std::vector<NetSample>>::ok({net}, kFakeSource);
+
+  CockpitState state = fake_state();
+  state.workspace = 3;
+  const CockpitPlan plan3 = plan_cockpit(180, 54, s, state);
+  const auto* cpu3 = find_region(plan3, PanelId::Cpu);
+  VT_CHECK(cpu3 != nullptr && cpu3->box.h >= 10);
+
+  state.workspace = 4;
+  state.focus = PanelId::Ports;
+  state.port_lens = PortLens::Ifaces;
+  const std::string text4 = build_cockpit(180, 54, s, state, GlyphMode::Ascii).to_text();
+  VT_CHECK(text4.find("2001:db8::99") != std::string::npos);
+  VT_CHECK(text4.find("ACTIVE DISK I/O") != std::string::npos);
+}

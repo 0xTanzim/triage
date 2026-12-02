@@ -116,10 +116,14 @@ void draw_topbar(Frame& frame, const Box& box, const Snapshot& snapshot,
   }
   if (box.w >= 75 && snapshot.system.available() &&
       snapshot.system->uptime_seconds.has_value()) {
+    if (!optional.empty()) optional.push_back({ascii ? "|" : "\u2502", sep});
     optional.push_back({fmt_uptime(*snapshot.system->uptime_seconds), muted});
   }
   Segment clock_segment;
-  if (!state.clock.empty()) clock_segment = {state.clock, ghost};
+  if (!state.clock.empty()) {
+    if (box.w >= 90 && !optional.empty()) optional.push_back({ascii ? "|" : "\u2502", sep});
+    clock_segment = {state.clock, ghost};
+  }
 
   const int limit = box.w / 2 + box.w / 4;
   const auto width_of = [](const std::vector<Segment>& segments) {
@@ -418,11 +422,11 @@ CockpitPlan plan_cockpit(int width, int height, const Snapshot& snapshot,
   }
   if (state.workspace == 3) {
     if (ws.h >= 16) {
-      int wanted_cpu = ws.h * 55 / 100;
+      int wanted_cpu = ws.h * 34 / 100;
       if (snapshot.cpu.available() && snapshot.cpu->logical_cores <= 16) {
-        wanted_cpu = 4 + core_grid_rows(*snapshot.cpu, ws.w) + 1;
+        wanted_cpu = std::max(wanted_cpu, 4 + core_grid_rows(*snapshot.cpu, ws.w) + 3);
       }
-      const int cpu_h = clamp_int(wanted_cpu, 8, ws.h - 6);
+      const int cpu_h = clamp_int(wanted_cpu, 9, std::max(9, ws.h - 10));
       add(PanelId::Cpu, Box{ws.x, ws.y, ws.w, cpu_h});
       const Box bottom_area{ws.x, ws.y + cpu_h, ws.w, ws.h - cpu_h};
       const auto cols = split_columns(bottom_area, {60, 40});
@@ -451,14 +455,29 @@ CockpitPlan plan_cockpit(int width, int height, const Snapshot& snapshot,
   // Workspace 1: Overview.
   const auto overview_three_rows = [&] {
     const int cpu_w = (plan.show_gpu && ws.w >= 70) ? (ws.w - 1) * 66 / 100 : ws.w;
-    int wanted_top = ws.h * 42 / 100;
+    int wanted_top = ws.h * 34 / 100;
     if (snapshot.cpu.available() && snapshot.cpu->logical_cores <= 16) {
-      wanted_top = 4 + core_grid_rows(*snapshot.cpu, cpu_w) + 1;
+      wanted_top = 4 + core_grid_rows(*snapshot.cpu, cpu_w) + (ws.h >= 28 ? 3 : 1);
     }
-    // The top and middle rows are sized to their content, not to a percentage
-    // of the terminal: every spare row belongs to workloads and thermals.
-    const int top_h = clamp_int(wanted_top, 7, ws.h - 13);
-    const int mid_h = clamp_int(6, 5, std::max(5, ws.h - top_h - 7));
+    if (plan.show_gpu && ws.h >= 28) {
+      const int gpu_rows = 2 + static_cast<int>(snapshot.gpus->size()) * 3;
+      wanted_top = std::max(wanted_top, gpu_rows);
+    }
+    const int top_cap = ws.h >= 28 ? std::max(10, ws.h * 28 / 100) : ws.h - 13;
+    const int top_h = clamp_int(wanted_top, ws.h >= 28 ? 9 : 7, std::max(7, top_cap));
+
+    int visible_disks = 0;
+    if (snapshot.disks.available()) {
+      for (const auto& d : *snapshot.disks) {
+        if (state.show_hidden || !d.hidden_default) ++visible_disks;
+      }
+    }
+    int wanted_mid = ws.h >= 34 ? 9 : 6;
+    if (ws.h >= 34 && visible_disks >= 5) {
+      wanted_mid = std::min(11, 3 + visible_disks);
+    }
+    const int mid_cap = ws.h >= 34 ? std::max(9, ws.h * 24 / 100) : std::max(6, ws.h - top_h - 7);
+    const int mid_h = clamp_int(wanted_mid, ws.h >= 34 ? 8 : 6, std::max(6, mid_cap));
     const int bot_h = ws.h - top_h - mid_h;
     const Box top{ws.x, ws.y, ws.w, top_h};
     const Box mid{ws.x, ws.y + top_h, ws.w, mid_h};
