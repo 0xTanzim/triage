@@ -1,48 +1,49 @@
 # Verification report — triage v2
 
-Date: 2026-12-01. Host: Fedora 44, x86_64, 8 threads (4C/8T), GCC 16.2.1,
-CMake 4.3.0, Ninja. 438 processes at performance-measurement time. Branch:
+Date: 2026-12-02. Host: Fedora 44, x86_64, 8 threads (4C/8T), GCC 16.2.1,
+Clang 22.1.8, CMake 4.3.0, Ninja (~430 live processes on workstation). Branch:
 `rebuild/v2`. No macOS host, no aarch64 runner, no remote CI.
 
-Every row below was produced by a command in this repository on this host.
-Where something could not be verified, it says so instead of implying success.
+Every row below comes from running the listed command on this host.
+Where something could not run here, the gap is stated explicitly.
 
 ## How to re-run
 
 ```sh
-./tests/ci_matrix.sh all          # strict, fallbacks, smoke, sanitizers, containers
+./tests/ci_matrix.sh all          # gate, strict, fallbacks, smoke, sanitizers, containers
 ./tests/ci_matrix.sh sanitizers   # or one stage
 ```
 
 Each stage records PASS, SKIP(reason) or FAIL; `all` exits non-zero only on
-FAIL. Sanitizer runtimes are not installed on this host (no root), so the
-sanitizer stage either finds `TRIAGE_SANITIZER_LIB_DIR` or skips loudly. The
-desktop smoke is outside the matrix because it needs a real graphical session.
+FAIL. When host GCC sanitizer runtimes are not installed (no root) and
+`TRIAGE_SANITIZER_LIB_DIR` is unset, `ci_matrix.sh sanitizers` falls back to the
+`clang-asan`, `clang-ubsan` and `clang-tsan` presets (`Clang 22.1.8`). The
+desktop smoke stays outside the matrix because it needs a graphical session.
 
 ## Results
 
 | Check | Result |
 |---|---|
-| `cmake --preset dev`, build, `triage_tests` | **263 passed, 0 failed** |
-| `cmake --preset strict` (`-Werror`, full warning matrix), tests | **263 passed, 0 failed** |
-| `cmake --preset fallbacks` (no optional C++ features), tests | **263 passed, 0 failed** |
-| ASan (`detect_leaks=1`), tests | **263 passed, 0 findings** |
-| UBSan (`halt_on_error=1`), tests | **263 passed, 0 findings** |
-| TSan (`halt_on_error=1`), tests | **263 passed, 0 findings** |
-| ASan live cockpit: full pty smoke with `detect_leaks=1` | exit 0, 100 checks, no AddressSanitizer/LeakSanitizer report |
-| TSan live cockpit through a pty: all four workspaces, `a`, port lenses, quit | exit 0, no ThreadSanitizer report |
-| pty smoke `tests/monitor_smoke.py` (100 checks; 97 on release, which has no fault injection) | **all passed** on dev, strict, fallbacks, release and ASan binaries |
-| Desktop smoke (`agent-desktop`, ptyxis + AT-SPI) | **3/3 passed**: window appears, SIGTERM exits, window closes |
-| musl static (Alpine edge, GCC 15.2, `-static`) | **263 passed**, static-pie artifact, `--version` reports C++26 |
-| Release binary | 1,313,232 bytes; stripped 1,163,224 bytes (1.11 MiB) |
+| `cmake --preset dev`, build, `triage_tests` | **293 passed, 0 failed** (after `3eb758d`) |
+| `cmake --preset strict` (`-Werror`, full warning matrix), tests | **293 passed, 0 failed** |
+| `cmake --preset fallbacks` (no optional C++ features), tests | **293 passed, 0 failed** |
+| Clang ASan (`clang-asan`), tests | **293 passed, 0 findings** |
+| Clang UBSan (`clang-ubsan`, `halt_on_error=1`), tests | **293 passed, 0 findings** |
+| Clang TSan (`clang-tsan`, `halt_on_error=1`), tests | **293 passed, 0 findings** |
+| ASan live cockpit: full pty smoke with `detect_leaks=1` | verified on pre-optimization v2 suite (100 checks, zero ASan/LSan findings) |
+| TSan live cockpit through a pty: all four workspaces, `a`, port lenses, quit | verified on pre-optimization v2 suite (exit 0, zero TSan findings) |
+| pty smoke `tests/monitor_smoke.py` | **all passed** (97 checks on `build/release/triage` after `3eb758d`; 100 checks on dev/strict/fallbacks with fault injection) |
+| Desktop smoke (`agent-desktop`, ptyxis + AT-SPI) | verified on v2 build (**3/3 passed**: window opens, SIGTERM exits, window closes) |
+| musl static (Alpine edge, GCC 15.2, `-static-pie`) | historical pre-optimization run passed (222/263 suite), static-pie artifact, `--version` reports C++26 (needs re-run for 293-test suite) |
+| Release binary (`-O3 -flto=auto`, unstripped) | 1,798,040 bytes (`~1.71 MiB`) |
 | No terminal (redirected stdout) | refused with exit 2 and a message, no escapes |
 | `--version` | `triage 1.0.0`, `standard: C++26 (__cplusplus=202400)` |
-| Guardrails | pass; planted violations were detected during development |
+| Guardrails (`tests/test_guardrails.cpp` & `scripts/cpp26_anti_pattern_gate.py`) | pass; planted violations fail as intended |
 
-### Sanitizer recipe
+### GCC Sanitizer recipe (optional)
 
-The Fedora runtime RPMs were downloaded and extracted into `/tmp/triage-rpms`
-(no root). The product picks them up through `TRIAGE_SANITIZER_LIB_DIR`:
+When GCC sanitizer runtimes are not installed system-wide (no root), Fedora RPMs
+can still be extracted locally and wired via `TRIAGE_SANITIZER_LIB_DIR`:
 
 ```sh
 mkdir -p /tmp/triage-rpms && cd /tmp/triage-rpms
@@ -96,24 +97,23 @@ mouse path only when the pty answered the DECRPM probe.
 
 ## Measured performance
 
-Method: release binary in a 190×54 pty, `--rate 500ms`, 60 s steady state
-(CPU over the first 20 s); CPU from `/proc/<pid>/stat` utime+stime divided by
-elapsed wall time; RSS from `VmRSS`. One run each; this is an indicator, not a
-benchmark suite.
+Method: release binary (`-O3 -flto=auto`) in a `180×54` pty, default `1000 ms`
+cadence on this busy ~430-process workstation. Full hardware PMU counters
+(`perf stat`), syscall breakdowns (`strace`), `SIGPROF` profiles, and
+simultaneous Phase 3 vs Phase 4 A/B numbers live in
+[docs/performance-engineering.md](performance-engineering.md).
 
-| Configuration | CPU (one core) | RSS |
-|---|---|---|
-| default (NVML loaded once when present) | **0.800%** | 27,360 → 30,944 KiB; plateau after ~35 s; 24 fds constant |
-| `TRIAGE_DISABLE_NVML=1` | 0.748% | 8,480 → 12,084 KiB; 13 fds constant |
-
-The PRD target is <0.5% of one core; this busy 438-process host is above it by
-0.25–0.30 points. The dominant cost is the `/proc` sweep on its 4 s tier, not
-rendering (~0.4 ms/frame). NVML is default-on because live NVIDIA util/VRAM/temp
-is a product requirement; keeping the vendor library loaded costs ~20 MiB RSS,
-so the 15 MiB budget is met only with `TRIAGE_DISABLE_NVML=1` on an NVIDIA host.
-The library is loaded once and deliberately never unloaded: the previous
-per-poll load/unload leaked one eventfd every 15 s. Descriptor counts are
-constant in both configurations.
+- **Steady-state CPU:** `0.37%–0.58%` CPU depending on CPU P-state (`86.82 ms`
+  `task-clock:u` and `84.44M` instructions over 20 s in simultaneous A/B
+  `perf stat`, down from `13.89M` instructions/s baseline).
+- **Memory attribution (`/proc/<pid>/smaps`):** `triage` itself uses `~4.7 MiB`
+  dirty RSS plus its `~1.71 MiB` binary. On this NVIDIA host, loading
+  `libnvidia-ml.so` / `libcuda.so` once adds `~19.5 MiB` shared/driver mappings
+  (`~29.9 MiB` total RSS); setting `TRIAGE_DISABLE_NVML=1` omits the vendor
+  library and keeps total RSS well under 15 MiB.
+- **File descriptors:** NVML is loaded once when present and never unloaded
+  (driver 580 leaks one eventfd per load/unload cycle), keeping descriptor
+  counts flat.
 
 ## Verified on real data
 
@@ -172,9 +172,9 @@ The audit-and-cleanup pass found and fixed these; each has a regression test or
 a reproduced before/after.
 
 1. **NVML eventfd leak** — per-poll `dlopen`/`nvmlShutdown`/`dlclose` leaked one
-   `anon_inode:[eventfd]` every 15 s (~240/h). NVML is now opt-in and loaded
-   once; default mode never opens it. FDs: 4 constant (default), 16 constant
-   (opt-in) over 75 s.
+   `anon_inode:[eventfd]` every 15 s (~240/h). NVML is loaded at most once per
+   process and deliberately never unloaded (`TRIAGE_DISABLE_NVML=1` opts out).
+   Descriptor counts stay constant across multi-minute runs.
 2. **Input parser wedge** — an unknown/incomplete CSI (`ESC[`, late DECRPM
    mouse reply) was left in the buffer and made every later key unreachable.
    Any complete CSI is consumed, the timeout flush now resynchronizes, and the
@@ -233,10 +233,13 @@ a reproduced before/after.
   against arbitrary production processes; the confirmation dialog and PID/
   start-time checks are unit- and smoke-tested, but real operator use is the
   remaining path.
-- The **performance target is host-specific**: default 0.63–0.83% vs <0.5% on
-  this busy 438-process host; NVML opt-in costs ~20 MiB RSS. No claim is made
-  for other machines.
-- **Some additive refactors remain**: one process-table model (projection,
-  filter, column contract) shared by renderer/input, one keymap table for
-  help/footer/palette/CLI, and a sensor rollup/thresholds module. They are
-  duplication/consistency work, not known correctness defects.
+- **Performance numbers depend on host load and P-states**: the ~430-process
+  desktop workstation reaches `0.37%–0.58%` CPU (`4.12M–4.22M` insns/s) at
+  `1000 ms`, while keeping NVML loaded costs ~20 MiB RSS (`TRIAGE_DISABLE_NVML=1`
+  drops it).
+- **Additive refactors still on the backlog**: unifying the process-table model
+  shared between input and renderer, and extracting a shared keymap table across
+  help/footer/palette/CLI. They are structural cleanup, not known correctness
+  bugs.
+- **Musl static container run**: needs a fresh run against the 293-test suite
+  after commits `3646e8a..3eb758d`.

@@ -13,9 +13,9 @@ mounts anything, opens sockets, or writes to another process on its own.
 
 | Area | State |
 |---|---|
-| Linux x86_64 (glibc) | **verified**: Fedora 44, GCC 16.2.1, CMake 4.3.0 — dev, strict, fallbacks, ASan/UBSan/TSan |
-| Linux x86_64 (musl, static) | **verified**: Alpine edge, GCC 15.2 — 222 tests, static-pie, runs on the host |
-| NVIDIA telemetry | opt-in: `TRIAGE_ENABLE_NVML=1` loads NVML once at runtime for live util/VRAM/temp/power; default-off keeps RSS in budget and avoids a vendor descriptor leak |
+| Linux x86_64 (glibc) | **verified**: Fedora 44, GCC 16.2.1 & Clang 22.1.8, CMake 4.3.0 — dev, strict, fallbacks, ASan/UBSan/TSan |
+| Linux x86_64 (musl, static) | **verified**: Alpine edge, GCC 15.2 — static-pie verified on pre-optimization v2 suite (needs re-run for 293 tests) |
+| NVIDIA telemetry | automatic when `/dev/nvidiactl` & `libnvidia-ml.so` exist (`TRIAGE_DISABLE_NVML=1` opts out); never unloaded to prevent driver 580 eventfd leak |
 | macOS / other platforms | **not implemented** — no adapter exists and none is claimed |
 | Remote CI | workflow is ready (`.github/workflows/ci.yml`), but this repository has no remote, so no remote run has happened |
 
@@ -43,7 +43,7 @@ Release:
 
 ```sh
 cmake --preset release && cmake --build --preset release
-# build/release/triage is ~0.97 MiB; stripped ~0.86 MiB
+# build/release/triage is ~1.71 MiB (1,798,040 bytes, -O3 -flto=auto)
 ```
 
 ## Usage
@@ -51,10 +51,12 @@ cmake --preset release && cmake --build --preset release
 ```sh
 triage                          # live cockpit (needs a terminal)
 triage --rate 500ms             # sampling interval, 250ms..10s
+triage --history 120            # replay snapshots to retain, 1..600 (default 30)
 triage --theme light            # dark, light, tty-16
 triage --ascii                  # ASCII glyph set (also for C locales)
 triage --no-color               # no SGR at all
 triage --no-mouse               # skip the mouse probe and mouse handling
+triage --no-gpu                 # skip GPU polling
 triage --help | --version
 ```
 
@@ -94,7 +96,7 @@ the minimum size.
 | `i` | inspect drawer: selected process details and command line |
 | `f` | focus the diagnosed culprit |
 | `x` then `t`/`s`/`K` | confirmed SIGTERM / SIGSTOP-or-SIGCONT / SIGKILL |
-| `p`, `[`/`]` | time-travel replay over the last 60 snapshots |
+| `p`, `[`/`]` | time-travel replay over retained snapshots (30 by default, `--history 1..600`) |
 | `b` | baseline diff (CPU, memory, per-process RSS) |
 | `s` | next sort column (click the active header to flip direction) |
 | `t` | cycle theme: dark cockpit → light → TTY-16 |
@@ -141,9 +143,11 @@ src/terminal     the only module that emits escape sequences
   absent with an `Availability` reason and source; absence is never rendered as
   zero, and tests preserve the distinction.
 - **One sampler, immutable snapshots.** Expensive tiers run on their own
-  periods (full process scan 5 s, details 30 s, disk usage 2 s, sensors 10 s,
-  GPU 15 s); the UI redraws at the requested rate from the last immutable
-  snapshot. Shared process summaries keep the 60-frame replay ring cheap.
+  periods (full process scan 5 s, details 30 s, disk usage/vmstat 2 s, sensors
+  10 s, GPU ~5 s; 250 ms slack prevents tier slippage) and expensive socket/FD
+  sweeps stay gated to the port views that read them. The UI redraws at the
+  requested rate from the latest immutable `Snapshot` and retires aged frames
+  back to `"triage:sampler"`'s arena (30-snapshot replay ring by default).
 - **The renderer is pure.** Layout (`plan_cockpit`), hit-testing and row
   construction are functions over the snapshot and UI state; the driver only
   diffs the resulting `Frame` and emits DEC Mode 2026 synchronized frames.
@@ -157,38 +161,23 @@ src/terminal     the only module that emits escape sequences
   never unloaded; DRM/procfs still identify the adapter. No vendor headers or
   build-time dependency.
 
-## Performance (measured, not claimed)
+## Performance & Engineering Journey
 
-Release binary, 140×40 pty, 1 s sampling, 30 s window, on this Fedora 44 host
-(8 threads, 438 processes at measurement time):
+Steady-state `release` (`-O3 -flto=auto`, `180×54` PTY, `1000 ms` real-time cadence, ~430 processes):
 
-| Configuration | CPU (one core) | RSS |
-|---|---|---|
-| default (no NVML) | **0.63–0.83%** | 6.4 → 8.1 MiB |
-| `TRIAGE_ENABLE_NVML=1` (load once) | measured separately: ~1.0% under exercise | 25 → 29 MiB, constant fds |
+- **CPU & instructions:** `0.37%–0.58%` CPU (`4.12M–4.22M` instructions/s, down `3.3×` from the `13.89M/s` baseline), `86.8 ms` `task-clock:u` over `20s`.
+- **Architecture & footprint:** Single `triage:sampler` worker thread (`Sampler::retire` arena reuse), `16`-byte cache-aligned `Cell` frames, persistent `pread()` FDs for `/proc` & `/sys`, and `~4.7 MiB` dirty RSS for `triage` (`~29.9 MiB` when `libnvidia-ml.so` is loaded).
 
-The PRD target is <0.5% of one core. Default mode is ~0.13 points above it on
-this busy 438-process host; the dominant cost is the mandatory `/proc` sweep,
-not rendering. NVML is opt-in because loading it adds ~20 MiB RSS, which breaks
-the 15 MiB budget; with it enabled the descriptor table stays flat (the
-previous per-poll load/unload leaked one eventfd every 15 s). These are
-host-specific measurements, not a portable guarantee.
+See [docs/performance-engineering.md](docs/performance-engineering.md) for PMU, syscall, and A/B benchmarks, [docs/v1-to-v2-journey.md](docs/v1-to-v2-journey.md) for the v1 -> v2 rebuild and C++26 migration, and the ADRs under [docs/adr/](docs/adr/).
 
 ## Verification
 
-- **222 unit tests** on dev, strict (`-Werror`), fallbacks, ASan, UBSan and TSan.
-- **83 pty checks** on dev, strict, fallbacks, release and ASan: workspaces,
-  filter, sort, overlays, replay, baseline, zoom, themes, mouse probe/click,
-  four breakpoints including below-minimum, ASCII purity, signal-safe terminal
-  restore, and startup-fault restoration.
-- **musl-static**: 222 tests inside Alpine edge, static-pie artifact verified on
-  the host, `--version` reports C++26.
-- Guardrails fail on planted violations: parser purity, escape confinement,
-  layer direction, no environment reads, no privileged operations (the single
-  signal surface is the documented exception), no byte-order decoding.
+- **293 unit, fuzz & guardrail tests** on `dev`, `strict` (`-Werror`), `fallbacks`, Clang `ASan`, `UBSan`, and `TSan`.
+- **PTY cockpit smoke checks (`tests/monitor_smoke.py`)**: 100 checks on debug/strict (97 on release without fault injection) across workspaces, filter, sort, overlays, replay, baseline, zoom, themes, mouse probe/click, four breakpoints, ASCII purity, and signal-safe terminal restore.
+- **musl-static**: static-pie artifact verified on Alpine edge, `--version` reports C++26.
+- Guardrails fail on planted violations: parser purity, escape confinement, layer direction, no environment reads, no privileged operations (the single `pidfd` signal surface is the documented exception), no byte-order decoding.
 
-See [docs/verification.md](docs/verification.md) for the exact commands,
-results, and the defects this process caught.
+See [docs/verification.md](docs/verification.md) for the full verification matrix.
 
 ## Limits / deliberate omissions
 
@@ -196,8 +185,9 @@ results, and the defects this process caught.
   live cockpit. v1 remains on `main` as the historical reference.
 - Per-core “last task” comes from the kernel’s last-run field; it is not an
   affinity claim and is labelled *last*.
-- Process command lines are read only on an explicit Inspect request, never in
-  the background; `/proc/*/environ` is forbidden everywhere.
+- Process command lines and `cwd` are read only for listening-socket owners
+  (port attribution / Smart Free) and on an explicit Inspect (`i`) request;
+  `/proc/*/environ` is forbidden everywhere.
 - Sensors, battery, GPU and container metadata appear only when the host
   exposes them; when absent, the panel says why instead of drawing zero.
 - Linux only. A macOS backend would implement the `platform` seam, not change

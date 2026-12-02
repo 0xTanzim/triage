@@ -1,6 +1,6 @@
 # ADR-0002: C++26 for triage, not Rust
 
-- **Status:** accepted (2026-12-01)
+- **Status:** accepted (2026-12-01; updated 2026-12-02 for single-worker sampler and Clang sanitizers)
 - **Decides:** the implementation language of `triage`.
 - **Decision:** C++26 only. No Rust rewrite and no mixed C++/Rust build for v2.
 - **Related:** `docs/adr/0001-tui-technology.md` decides the terminal backend and
@@ -11,8 +11,7 @@
 `triage` is a Linux system monitor with an unusually specific execution
 environment:
 
-- one long-running process: a UI thread plus a sampler subsystem with a ticker
-  and one collection worker;
+- one long-running process: a UI thread plus one `"triage:sampler"` worker thread;
 - a read-only `/proc` and `/sys` data plane;
 - direct terminal ownership: `termios`, `ioctl(TIOCGWINSZ)`, `poll`,
   `eventfd`, raw ANSI output and guaranteed terminal restore;
@@ -94,10 +93,11 @@ is used today. C++26-only facilities such as `std::inplace_vector` or
 
 ### 3. The memory model matches the actual concurrency
 
-The concurrency model is deliberately small: a ticker requests work, one
-collector thread publishes an immutable `shared_ptr<const Snapshot>`, and the
-UI reads the latest snapshot. There is no task graph, no work stealing, no
-shared mutable domain model and no async runtime.
+The concurrency model is deliberately small: one `"triage:sampler"` worker schedules
+its own ticks, publishes an immutable `shared_ptr<const Snapshot>`, and frees
+snapshots retired by the UI thread so cross-thread allocations stay on the
+worker's arena. There is no task graph, no work stealing, no shared mutable domain
+model and no async runtime.
 
 C++ expresses this with `std::atomic`, `std::mutex`, `std::condition_variable`
 and immutable snapshots. The ownership rule is explicit: the sampler owns the
@@ -285,8 +285,8 @@ controls it explicitly:
 - `std::expected` for fallible operations instead of sentinel values;
 - RAII for every file descriptor, terminal state and pidfd;
 - immutable `shared_ptr<const Snapshot>` for cross-thread data;
-- ASan, UBSan and TSan on every relevant change;
-- 263 unit tests, 100 pty checks, a real-desktop smoke and guardrail scans;
+- ASan, UBSan and TSan on every relevant change (Clang 22.1.8 out of the box, or GCC 16 with `TRIAGE_SANITIZER_LIB_DIR`);
+- 293 unit, fuzz and guardrail tests, up to 100 pty checks, a real-desktop smoke and `-Werror` warning gates;
 - `-Werror` and a strict warning set, not "warnings are advisory".
 
 That is the trade: C++ requires discipline, but it keeps the platform boundary
@@ -305,7 +305,7 @@ boundary into handwritten unsafe FFI.
 | `dlopen` NVML | `<dlfcn.h>` | Manual ABI + `unsafe` | `libloading` dependency |
 | pidfd signal | `syscall(2)` | Manual syscall + `unsafe` | `rustix` dependency |
 | Zero third-party dependencies | Yes | Yes, but more unsafe code | No |
-| Stable ASan/UBSan/TSan | GCC options | Toolchain-gated | Toolchain-gated |
+| Stable ASan/UBSan/TSan | GCC / Clang options | Toolchain-gated | Toolchain-gated |
 | Static musl build | Verified on Alpine | Possible, must re-prove | Possible, must re-prove |
 | Memory safety in domain logic | Discipline + sanitizers | Stronger by default | Stronger by default |
 | Terminal/frame control | Direct | Direct | Framework may take over |
@@ -337,5 +337,5 @@ boundaries without removing the hard ones. The decision remains C++26.
 - `src/sampling/` — sampler subsystem, immutable snapshots and tiered collection.
 - `src/app/signal.cpp` — pidfd signal path.
 - `docs/adr/0001-tui-technology.md` — terminal backend/renderer decision.
-- `docs/verification.md` — 263 tests, 100 pty checks, sanitizer results,
-  static-musl result and measured idle cost.
+- `docs/verification.md` — 293 unit/fuzz/guardrail tests, 100 pty checks,
+  sanitizer results, static-musl check and measured steady-state cost.
