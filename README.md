@@ -54,19 +54,21 @@ Most terminal monitors dump live gauges and leave you hunting for what actually 
 
 ### Requirements
 
-- Linux `x86_64` (kernel interfaces: `/proc`, `/sys`, `termios`, `signalfd`, `eventfd`, `pidfd`)
+- Linux (`x86_64` and `aarch64`; kernel interfaces: `/proc`, `/sys`, `termios`, `signalfd`, `eventfd`, `pidfd`)
 - A C++26 compiler (`GCC 15+` or `Clang 22+`), `CMake >= 3.30`, `Ninja`
 - No root privileges and no external libraries
 
-### Install (`Linux x86_64`)
+### Install (`Linux x86_64` / `aarch64`)
 
 Install the latest release binary into `~/.local/bin` with SHA-256 verification:
 
 ```sh
+curl -fsSL https://0xtanzim.dev/triage/install.sh | sh
+# or directly from GitHub:
 curl -fsSL https://raw.githubusercontent.com/0xTanzim/triage/main/install.sh | sh
 ```
 
-The installer verifies `SHA256SUMS`, defaults to the universal static `musl` binary (zero runtime library dependencies across Linux distributions), and automatically picks the `glibc` build on NVIDIA hosts with compatible `libstdc++` (or pass `-- --gnu` / `-- --musl`). Inspect [install.sh](install.sh) or pass `-- --dry-run` before running.
+The installer detects `x86_64` or `aarch64`, verifies `SHA256SUMS`, defaults to the universal static `musl` binary (zero runtime library dependencies across Linux distributions), and automatically tries the `glibc` build on NVIDIA hosts with compatible `libstdc++` (falling back to `musl` if incompatible, or pass `-- --gnu` / `-- --musl`). Inspect [install.sh](install.sh) or pass `-- --dry-run` before running.
 
 ### Build from source
 

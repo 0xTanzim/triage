@@ -1,13 +1,15 @@
 #!/bin/sh
-# Install a release binary of `triage` on Linux x86_64.
+# Universal installer for `triage` on Linux (x86_64 and aarch64).
 #
+#   curl -fsSL https://0xtanzim.dev/triage/install.sh | sh
 #   curl -fsSL https://raw.githubusercontent.com/0xTanzim/triage/main/install.sh | sh
 #
 # Environment overrides:
 #   TRIAGE_VERSION       release tag to install (default: latest complete release), e.g. v1.0.0
 #   TRIAGE_INSTALL_DIR   target directory (default: ~/.local/bin)
 #   TRIAGE_INSTALL_NAME  binary file name (default: triage)
-#   TRIAGE_VARIANT       auto | musl | gnu (default: auto; musl static everywhere,
+#   TRIAGE_ARCH          override detected CPU arch (x86_64 | aarch64)
+#   TRIAGE_VARIANT       auto | musl | gnu (default: auto; universal static musl,
 #                        or gnu when /dev/nvidiactl is present with fallback to musl)
 #   TRIAGE_RELEASES_URL  releases base URL (default: https://github.com/0xTanzim/triage/releases)
 #   TRIAGE_DOWNLOAD_URL  direct asset directory URL (mirrors / local testing)
@@ -26,9 +28,10 @@ Options:
   -v, --version <tag>   Release tag to install (default: latest)
   -d, --dir <path>      Install directory (default: ~/.local/bin)
   -n, --name <name>     Installed binary name (default: triage)
-      --musl            Force static musl binary (works on any Linux x86_64 distro)
+      --arch <arch>     Override target arch (x86_64 | aarch64)
+      --musl            Force universal static musl binary (default on most hosts)
       --gnu             Prefer glibc binary (for runtime NVML GPU telemetry)
-      --dry-run         Resolve release and print what would be installed
+      --dry-run         Resolve target platform and print what would be installed
   -h, --help            Show this help
 EOF
 }
@@ -61,6 +64,14 @@ check_source() {
   esac
 }
 
+normalize_arch() {
+  case "$1" in
+    x86_64 | amd64) printf 'x86_64' ;;
+    aarch64 | arm64) printf 'aarch64' ;;
+    *) fail "unsupported architecture '$1'; prebuilt binaries target Linux x86_64 and aarch64 (build from source with cmake)" ;;
+  esac
+}
+
 compute_sha256() {
   if command -v sha256sum >/dev/null 2>&1; then
     sha256sum "$1" | awk '{ print $1 }'
@@ -76,6 +87,7 @@ main() {
   version="${TRIAGE_VERSION:-latest}"
   dir="${TRIAGE_INSTALL_DIR:-}"
   name="${TRIAGE_INSTALL_NAME:-triage}"
+  arch_override="${TRIAGE_ARCH:-}"
   variant="${TRIAGE_VARIANT:-auto}"
   dry_run=0
 
@@ -94,6 +106,11 @@ main() {
       -n | --name)
         [ "$#" -ge 2 ] || fail "$1 requires a value"
         name="$2"
+        shift 2
+        ;;
+      --arch)
+        [ "$#" -ge 2 ] || fail "$1 requires a value"
+        arch_override="$2"
         shift 2
         ;;
       --musl)
@@ -119,12 +136,13 @@ main() {
   done
 
   os=$(uname -s)
-  arch=$(uname -m)
-  [ "$os" = "Linux" ] || fail "unsupported OS '$os'; triage supports Linux x86_64"
-  case "$arch" in
-    x86_64 | amd64) arch="x86_64" ;;
-    *) fail "unsupported architecture '$arch'; prebuilt binaries target Linux x86_64 (build from source with cmake)" ;;
-  esac
+  [ "$os" = "Linux" ] || fail "unsupported OS '$os'; triage supports Linux (x86_64 and aarch64)"
+
+  if [ -n "$arch_override" ]; then
+    arch=$(normalize_arch "$arch_override")
+  else
+    arch=$(normalize_arch "$(uname -m)")
+  fi
 
   case "$variant" in
     auto | musl | gnu) ;;
@@ -171,8 +189,8 @@ main() {
     fi
   }
 
-  # Pick variant order: gnu runs NVML dlopen on compatible glibc hosts;
-  # musl is static-pie and runs on any Linux x86_64 host.
+  # Static musl works everywhere regardless of glibc/libstdc++; gnu enables
+  # runtime NVML dlopen on NVIDIA systems with compatible libstdc++.
   try_variants="musl"
   if [ "$variant" = "gnu" ]; then
     try_variants="gnu"
@@ -240,13 +258,13 @@ main() {
     tar -xzf "$tmp/$archive" -C "$tmp/unpack-$cand" triage || fail "failed to unpack $archive"
     chmod 755 "$tmp/unpack-$cand/triage"
 
-    if ver_out=$("$tmp/unpack-$cand/triage" --version 2>/dev/null | head -n 1); then
-      installed="$ver_out"
+    if raw_ver=$("$tmp/unpack-$cand/triage" --version 2>/dev/null) && [ -n "$raw_ver" ]; then
+      installed=$(printf '%s\n' "$raw_ver" | head -n 1)
       chosen_variant="$cand"
       mv -f "$tmp/unpack-$cand/triage" "$dir/$name"
       break
     elif [ "$variant" = "auto" ] && [ "$cand" = "gnu" ]; then
-      printf 'Host C++ runtime is older than glibc build requirements; falling back to static musl build...\n'
+      printf 'Host C++ runtime is incompatible with gnu build; falling back to static musl build...\n'
     else
       fail "downloaded $archive could not execute on this host"
     fi
@@ -254,7 +272,7 @@ main() {
 
   [ -n "$installed" ] || fail "could not find a runnable triage release archive"
 
-  printf 'Installed %s (%s) -> %s/%s\n' "$installed" "$chosen_variant" "$dir" "$name"
+  printf 'Installed %s (%s/%s) -> %s/%s\n' "$installed" "$arch" "$chosen_variant" "$dir" "$name"
   case ":$PATH:" in
     *":$dir:"*) ;;
     *)

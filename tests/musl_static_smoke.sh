@@ -17,7 +17,13 @@ out="$(mktemp -d)"
 trap 'rm -rf "$out"' EXIT
 chmod 777 "$out"
 
-docker run --rm --platform linux/amd64 --security-opt label=disable \
+case "$(uname -m)" in
+  x86_64|amd64) docker_platform="linux/amd64" ;;
+  aarch64|arm64) docker_platform="linux/arm64" ;;
+  *) echo "FAIL: unsupported host architecture $(uname -m)" >&2; exit 1 ;;
+esac
+
+docker run --rm --platform "$docker_platform" --security-opt label=disable \
   -v "$PWD":/src:ro -v "$out":/out:rw \
   alpine:edge sh -c '
   set -e

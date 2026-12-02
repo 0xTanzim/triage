@@ -57,6 +57,8 @@ else()
   )
   if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64" AND NOT CMAKE_EXE_LINKER_FLAGS MATCHES "-static")
     list(APPEND TRIAGE_HARDENING -fcf-protection=full)
+  elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64|ARM64" AND NOT CMAKE_EXE_LINKER_FLAGS MATCHES "-static")
+    list(APPEND TRIAGE_HARDENING -mbranch-protection=standard)
   endif()
   if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     list(APPEND TRIAGE_HARDENING -D_GLIBCXX_ASSERTIONS)
@@ -194,3 +196,7 @@ add_custom_target(print_features
   COMMAND triage --version
   DEPENDS triage
   COMMENT "Prints version and active feature set")
+
+include(GNUInstallDirs)
+install(TARGETS triage RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(FILES LICENSE DESTINATION ${CMAKE_INSTALL_DOCDIR})

@@ -5,7 +5,7 @@ name: ci
 # means; this file only schedules it. To add a check, add it to the script.
 #
 # The product requires C++26, so the toolchain jobs run in the official GCC 16
-# image rather than the Ubuntu 24.04 default (GCC 14).
+# image on native x86_64 and ARM64 runners.
 
 on:
   push:
@@ -13,7 +13,11 @@ on:
 
 jobs:
   linux:
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
     container: gcc:16
     steps:
       - uses: actions/checkout@v4
@@ -27,7 +31,11 @@ jobs:
         run: tests/ci_matrix.sh smoke
 
   fallbacks:
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
     container: gcc:16
     steps:
       - uses: actions/checkout@v4
@@ -47,7 +55,11 @@ jobs:
         run: tests/ci_matrix.sh sanitizers
 
   musl-static:
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
       - name: musl static build + tests inside Alpine edge

@@ -11,7 +11,15 @@ permissions:
 
 jobs:
   build-musl:
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+          - runner: ubuntu-24.04-arm
+            arch: aarch64
+    runs-on: ${{ matrix.runner }}
     container: alpine:edge
     steps:
       - name: install build dependencies
@@ -19,7 +27,7 @@ jobs:
 
       - uses: actions/checkout@v4
 
-      - name: build & test static-pie musl binary
+      - name: build & test static-pie musl binary (${{ matrix.arch }})
         run: |
           cmake --preset musl-static
           cmake --build --preset musl-static
@@ -27,19 +35,27 @@ jobs:
           ./build/musl/triage --version
           file build/musl/triage | grep -Eq "statically linked|static-pie linked"
 
-      - name: package musl tarball
+      - name: package musl tarball (${{ matrix.arch }})
         run: |
           mkdir -p dist
           strip build/musl/triage
-          tar -C build/musl -czf dist/triage-linux-x86_64-musl.tar.gz triage
+          tar -C build/musl -czf "dist/triage-linux-${{ matrix.arch }}-musl.tar.gz" triage
 
       - uses: actions/upload-artifact@v4
         with:
-          name: dist-musl
-          path: dist/triage-linux-x86_64-musl.tar.gz
+          name: dist-musl-${{ matrix.arch }}
+          path: dist/triage-linux-${{ matrix.arch }}-musl.tar.gz
 
   build-gnu:
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+          - runner: ubuntu-24.04-arm
+            arch: aarch64
+    runs-on: ${{ matrix.runner }}
     container: gcc:16
     steps:
       - uses: actions/checkout@v4
@@ -47,27 +63,27 @@ jobs:
       - name: install build tools
         run: apt-get update && apt-get install -y --no-install-recommends cmake ninja-build python3
 
-      - name: C++26 anti-pattern gate & strict tests
+      - name: C++26 anti-pattern gate & strict tests (${{ matrix.arch }})
         run: |
           python3 scripts/cpp26_anti_pattern_gate.py --json
           tests/ci_matrix.sh strict
 
-      - name: build release glibc binary
+      - name: build release glibc binary (${{ matrix.arch }})
         run: |
           cmake --preset release
           cmake --build --preset release
           ./build/release/triage --version
 
-      - name: package gnu tarball
+      - name: package gnu tarball (${{ matrix.arch }})
         run: |
           mkdir -p dist
           strip build/release/triage
-          tar -C build/release -czf dist/triage-linux-x86_64-gnu.tar.gz triage
+          tar -C build/release -czf "dist/triage-linux-${{ matrix.arch }}-gnu.tar.gz" triage
 
       - uses: actions/upload-artifact@v4
         with:
-          name: dist-gnu
-          path: dist/triage-linux-x86_64-gnu.tar.gz
+          name: dist-gnu-${{ matrix.arch }}
+          path: dist/triage-linux-${{ matrix.arch }}-gnu.tar.gz
 
   publish-release:
     needs: [build-musl, build-gnu]
@@ -82,7 +98,7 @@ jobs:
       - name: generate SHA256SUMS
         working-directory: artifacts
         run: |
-          sha256sum triage-linux-x86_64-*.tar.gz > SHA256SUMS
+          sha256sum triage-linux-*.tar.gz > SHA256SUMS
           cat SHA256SUMS
 
       - name: attach release artifacts
@@ -92,4 +108,6 @@ jobs:
           files: |
             artifacts/triage-linux-x86_64-musl.tar.gz
             artifacts/triage-linux-x86_64-gnu.tar.gz
+            artifacts/triage-linux-aarch64-musl.tar.gz
+            artifacts/triage-linux-aarch64-gnu.tar.gz
             artifacts/SHA256SUMS
