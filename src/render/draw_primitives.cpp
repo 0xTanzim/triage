@@ -248,6 +248,71 @@ void draw_split_bar(Frame& frame, int x, int y, int length, double used_fraction
   }
 }
 
+void draw_meter(Frame& frame, int x, int y, int length, double fraction, ColorRole fill,
+                bool ascii, ColorRole bg) {
+  if (length <= 0 || y < 0 || y >= frame.height()) return;
+  const double clamped = std::clamp(fraction, 0.0, 1.0);
+  const int filled_cells =
+      clamped > 0.0
+          ? std::clamp(static_cast<int>(std::lround(clamped * static_cast<double>(length))), 1,
+                       length)
+          : 0;
+  for (int i = 0; i < length; ++i) {
+    if (x + i < 0 || x + i >= frame.width()) continue;
+    Cell& cell = frame.at(x + i, y);
+    const bool on = i < filled_cells;
+    cell.set_sv(ascii ? (on ? "=" : "-") : (on ? "\u2501" : "\u2500"));
+    cell.style = make_style(on ? fill : ColorRole::Ghost, bg);
+    cell.width = 1;
+    cell.continuation = false;
+  }
+}
+
+void draw_split_meter(Frame& frame, int x, int y, int length, double used_fraction,
+                      double cache_fraction, bool ascii) {
+  if (length <= 0 || y < 0 || y >= frame.height()) return;
+  const double clamped_used = std::clamp(used_fraction, 0.0, 1.0);
+  const double clamped_cache = std::clamp(cache_fraction, 0.0, clamped_used);
+  const int used_cells =
+      clamped_used > 0.0
+          ? std::clamp(static_cast<int>(std::lround(clamped_used * static_cast<double>(length))),
+                       1, length)
+          : 0;
+  const int cache_cells =
+      clamped_cache > 0.0
+          ? std::clamp(static_cast<int>(std::lround(clamped_cache * static_cast<double>(length))),
+                       0, used_cells)
+          : 0;
+  const int active_cells = std::max(0, used_cells - cache_cells);
+  for (int i = 0; i < length; ++i) {
+    if (x + i < 0 || x + i >= frame.width()) continue;
+    Cell& cell = frame.at(x + i, y);
+    const bool on = i < used_cells;
+    const ColorRole fg =
+        !on ? ColorRole::Ghost : (i < active_cells ? ColorRole::Bar : ColorRole::Dim);
+    cell.set_sv(ascii ? (on ? "=" : "-") : (on ? "\u2501" : "\u2500"));
+    cell.style = make_style(fg, ColorRole::Panel);
+    cell.width = 1;
+    cell.continuation = false;
+  }
+}
+
+void draw_rule(Frame& frame, int x, int y, int width, bool ascii, std::string_view label) {
+  if (width <= 0 || y < 0 || y >= frame.height()) return;
+  for (int i = 0; i < width; ++i) {
+    if (x + i < 0 || x + i >= frame.width()) continue;
+    Cell& cell = frame.at(x + i, y);
+    cell.set_sv(ascii ? "-" : "\u2500");
+    cell.style = make_style(ColorRole::Ghost, ColorRole::Panel);
+    cell.width = 1;
+    cell.continuation = false;
+  }
+  if (!label.empty() && width >= 6) {
+    const std::string tag = " " + std::string(label) + " ";
+    put(frame, x + 1, y, width - 2, tag, make_style(ColorRole::Dim, ColorRole::Panel), ascii);
+  }
+}
+
 ColorRole severity_role(double percent) {
   if (percent >= 90.0) return ColorRole::Critical;
   if (percent >= 75.0) return ColorRole::Warn;

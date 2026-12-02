@@ -58,6 +58,11 @@ PanelContent draw_panel(Frame& frame, const Box& box, std::string_view title,
 void draw_bar(Frame& frame, int x, int y, int length, double fraction, ColorRole fill, bool ascii);
 void draw_split_bar(Frame& frame, int x, int y, int length, double used_fraction,
                     double cache_fraction, bool ascii);
+void draw_meter(Frame& frame, int x, int y, int length, double fraction, ColorRole fill, bool ascii,
+                ColorRole bg = ColorRole::Panel);
+void draw_split_meter(Frame& frame, int x, int y, int length, double used_fraction,
+                      double cache_fraction, bool ascii);
+void draw_rule(Frame& frame, int x, int y, int width, bool ascii, std::string_view label = {});
 ColorRole severity_role(double percent);
 ColorRole cpu_color(double percent);
 std::string fmt_compact_bytes(std::uint64_t bytes);

@@ -170,8 +170,8 @@ void render_storage_detail(Frame& frame, const PanelContent& area, const Snapsho
         }
         if (area.w >= 64) {
           line.add(" ", make_style(ColorRole::Dim));
-          draw_bar(frame, line.col, line.y, 8, row.mount->use_percent / 100.0,
-                   severity_role(row.mount->use_percent), ascii);
+          draw_meter(frame, line.col, line.y, 8, row.mount->use_percent / 100.0,
+                     severity_role(row.mount->use_percent), ascii);
           line.col += 8;
         }
         line.add(std::format(" {:>3.0f}%", row.mount->use_percent),
@@ -191,7 +191,7 @@ void render_storage_detail(Frame& frame, const PanelContent& area, const Snapsho
   // Bottom section: who is actually driving this disk right now?
   if (y + 2 < bottom) {
     ++y;
-    put(frame, area.x, y++, area.w, "ACTIVE DISK I/O", make_style(ColorRole::Dim), ascii);
+    draw_rule(frame, area.x, y++, area.w, ascii, "ACTIVE DISK I/O");
     const auto culprits = build_io_culprits(snapshot, state);
     if (culprits.empty()) {
       put(frame, area.x, y, area.w, "no active disk I/O", make_style(ColorRole::Dim), ascii);
@@ -283,7 +283,7 @@ void render_disk(Frame& frame, const Box& box, const Snapshot& snapshot,
       if (detail && !real_block) detail_mounts.push_back(&disk);
     }
   }
-  std::string meta = hidden > 0 ? std::format("+{} snap/sys (:all)", hidden) : "all mounts";
+  std::string meta = hidden > 0 ? std::format("+{} (:all)", hidden) : "all mounts";
   if (detail) {
     const std::size_t devices = snapshot.devices.available() ? snapshot.devices->size() : 0;
     meta = std::format("{} {} \u00b7 {} {}", visible.size(),
@@ -322,48 +322,87 @@ void render_disk(Frame& frame, const Box& box, const Snapshot& snapshot,
     return;
   }
   int y = area.y;
-  const bool two_lines = area.h >= static_cast<int>(visible.size()) * 2;
+  const int n_disks = static_cast<int>(visible.size());
+  const bool two_lines = area.h >= n_disks * 2;
+  const bool gap_between = two_lines && n_disks > 1 && area.h >= n_disks * 3 - 1;
   const bool overflow =
-      visible.size() > static_cast<std::size_t>(std::max(1, area.h / (two_lines ? 2 : 1)));
+      n_disks > std::max(1, area.h / (two_lines ? 2 : 1));
   const int bottom = area.y + area.h - (overflow ? 1 : 0);
   std::size_t drawn = 0;
-  for (const auto* disk : visible) {
+  for (std::size_t di = 0; di < visible.size(); ++di) {
+    const auto* disk = visible[di];
+    if (di > 0 && gap_between && y < bottom) ++y;
     if (y >= bottom) break;
     ++drawn;
-    const int bar_w = std::max(8, area.w / 3);
-    {
+    if (two_lines) {
+      const int bar_w = clamp_int(area.w - 28, 6, std::max(8, area.w / 3));
+      {
+        Pen row(frame, area.x, y++, area.w, ascii);
+        row.add(std::format("{:<11}", clip_text(mounts_text(*disk), 11, ascii)),
+                make_style(ColorRole::Default));
+        row.add(" ", make_style(ColorRole::Default));
+        draw_meter(frame, row.col, row.y, bar_w, disk->use_percent / 100.0,
+                   severity_role(disk->use_percent), ascii);
+        row.col += bar_w + 1;
+        row.add(std::format("{:>3.0f}%", disk->use_percent),
+                make_style(severity_role(disk->use_percent)));
+        if (disk->total.v > 0 && area.w >= 34) {
+          row.right(std::format("{}/{}", fmt_compact_bytes(disk->used.v),
+                                fmt_compact_bytes(disk->total.v)),
+                    make_style(ColorRole::Dim));
+        }
+      }
+      if (y < bottom) {
+        Pen row(frame, area.x, y++, area.w, ascii);
+        row.add(std::format("{} \u00b7 {}", clip_text(disk->device, 18, ascii),
+                            clip_text(disk->fstype, 10, ascii)),
+                make_style(ColorRole::Dim));
+        row.add("  R:", make_style(ColorRole::Dim));
+        row.add(fmt_rate(disk->read_bps, ascii), make_style(ColorRole::Dim));
+        row.add(" W:", make_style(ColorRole::Dim));
+        row.add(fmt_rate(disk->write_bps, ascii), make_style(ColorRole::Dim));
+        if (disk->latency_ms.has_value()) {
+          row.add(std::format("  {:.1f}ms", *disk->latency_ms),
+                  make_style(*disk->latency_ms > 15.0 ? ColorRole::Critical : ColorRole::Dim));
+        }
+      }
+    } else {
+      // Multi-disk server mode: preserve mount, gauge, %, used/total, and I/O on 1 row.
+      const int bar_w = clamp_int(area.w - 40, 5, 10);
       Pen row(frame, area.x, y++, area.w, ascii);
       row.add(std::format("{:<12}", clip_text(mounts_text(*disk), 12, ascii)),
               make_style(ColorRole::Default));
-      draw_bar(frame, row.col, row.y, bar_w, disk->use_percent / 100.0,
-               severity_role(disk->use_percent), ascii);
+      row.add(" ", make_style(ColorRole::Default));
+      draw_meter(frame, row.col, row.y, bar_w, disk->use_percent / 100.0,
+                 severity_role(disk->use_percent), ascii);
       row.col += bar_w + 1;
-      row.add(std::format("{:.0f}%", disk->use_percent), make_style(ColorRole::Default));
-      if (!two_lines && y - 1 < bottom) {
-        row.add("  ", make_style(ColorRole::Dim));
-        row.add(fmt_rate(disk->read_bps, ascii), make_style(ColorRole::Dim));
-        row.add(" ", make_style(ColorRole::Dim));
-        row.add(fmt_rate(disk->write_bps, ascii), make_style(ColorRole::Dim));
+      row.add(std::format("{:>3.0f}%", disk->use_percent),
+              make_style(severity_role(disk->use_percent)));
+      if (disk->total.v > 0 && area.w >= 36) {
+        row.add(std::format(" {:>9}", std::format("{}/{}", fmt_compact_bytes(disk->used.v),
+                                                  fmt_compact_bytes(disk->total.v))),
+                make_style(ColorRole::Dim));
       }
-    }
-    if (two_lines && y < bottom) {
-      Pen row(frame, area.x, y++, area.w, ascii);
-      row.add(std::format("{} \u00b7 {}", clip_text(disk->device, 18, ascii),
-                          clip_text(disk->fstype, 12, ascii)),
-              make_style(ColorRole::Dim));
-      row.add("  R:", make_style(ColorRole::Dim));
-      row.add(fmt_rate(disk->read_bps, ascii), make_style(ColorRole::Dim));
-      row.add(" W:", make_style(ColorRole::Dim));
-      row.add(fmt_rate(disk->write_bps, ascii), make_style(ColorRole::Dim));
-      if (disk->latency_ms.has_value()) {
-        row.add(std::format("  {:.1f}ms", *disk->latency_ms),
-                make_style(*disk->latency_ms > 15.0 ? ColorRole::Critical : ColorRole::Dim));
+      if (area.w >= 46) {
+        std::string io_tag;
+        if (disk->write_bps.value_or(0.0) >= disk->read_bps.value_or(0.0) &&
+            disk->write_bps.value_or(0.0) >= 1.0) {
+          io_tag = "W:" + fmt_rate(disk->write_bps, ascii);
+        } else if (disk->read_bps.value_or(0.0) >= 1.0) {
+          io_tag = "R:" + fmt_rate(disk->read_bps, ascii);
+        } else if (disk->latency_ms.has_value()) {
+          io_tag = std::format("{:.1f}ms", *disk->latency_ms);
+        } else {
+          io_tag = std::string(dot(ascii));
+        }
+        row.right(io_tag, make_style(disk->latency_ms.value_or(0.0) > 15.0 ? ColorRole::Critical
+                                                                           : ColorRole::Dim));
       }
     }
   }
   if (overflow && drawn < visible.size()) {
     put(frame, area.x, area.y + area.h - 1, area.w,
-        std::format("+{} more (all: : hidden)", visible.size() - drawn),
+        std::format("+{} more (:all)", visible.size() - drawn),
         make_style(ColorRole::Dim), ascii);
   }
 }
@@ -396,7 +435,7 @@ void render_network(Frame& frame, const Box& box, const Snapshot& snapshot,
   }
   const PanelContent area =
       draw_panel(frame, box, "NETWORK",
-                 hidden > 0 ? std::format("+{} hidden (:all)", hidden) : "all ifaces", focused,
+                 hidden > 0 ? std::format("+{} (:all)", hidden) : "all ifaces", focused,
                  ascii);
   if (!snapshot.net.available()) {
     put(frame, area.x, area.y, area.w,
@@ -429,6 +468,35 @@ void render_network(Frame& frame, const Box& box, const Snapshot& snapshot,
     row.right(std::format("{} {} {} {}", arrow_down(ascii), fmt_rate(iface->rx_bps, ascii),
                           arrow_up(ascii), fmt_rate(iface->tx_bps, ascii)),
               make_style(ColorRole::Default));
+  }
+  if (y + 2 <= area.y + area.h &&
+      (!state.net_rx_history.empty() || !state.net_tx_history.empty() ||
+       snapshot.tcp_health.has_value())) {
+    draw_rule(frame, area.x, y++, area.w, ascii);
+    auto draw_hist_row = [&](std::string_view label, std::span<const double> hist, ColorRole role) {
+      if (y >= area.y + area.h || hist.empty()) return;
+      double peak = 1.0;
+      for (const double v : hist) peak = std::max(peak, v);
+      std::vector<double> norm;
+      norm.reserve(hist.size());
+      for (const double v : hist) norm.push_back(std::clamp(v / peak, 0.0, 1.0));
+      Pen line(frame, area.x, y, area.w, ascii);
+      line.add(label, make_style(ColorRole::Dim));
+      const int spark_w = clamp_int(area.w - 18, 6, 24);
+      frame.sparkline(line.col, y, spark_w, norm, make_style(role), ascii);
+      line.right("pk " + fmt_rate(peak, ascii), make_style(ColorRole::Dim));
+      ++y;
+    };
+    draw_hist_row(ascii ? "v RX " : "\u2193 RX ", state.net_rx_history, ColorRole::Accent);
+    draw_hist_row(ascii ? "^ TX " : "\u2191 TX ", state.net_tx_history, ColorRole::Good);
+    if (y < area.y + area.h && snapshot.tcp_health.has_value()) {
+      const auto& th = *snapshot.tcp_health;
+      std::string summary = std::format("TCP {} estab · {} tw", th.established, th.time_wait);
+      if (th.retrans_per_sec.has_value() && *th.retrans_per_sec > 0.0) {
+        summary += std::format(" · {:.1f}/s retr", *th.retrans_per_sec);
+      }
+      put(frame, area.x, y++, area.w, summary, make_style(ColorRole::Dim), ascii);
+    }
   }
 }
 
@@ -613,7 +681,9 @@ void render_ifaces(Frame& frame, const PanelContent& area, const Snapshot& snaps
     const bool up = net.state == "up";
     add(net.name, iface_width, up ? ColorRole::Default : ColorRole::Dim, focused);
     add(up ? "up" : "down", 5, up ? ColorRole::Good : ColorRole::Warn);
-    add(net.ipv4.empty() ? std::string(dash(ascii)) : net.ipv4, 16, ColorRole::Dim);
+    const std::string& net_ip = !net.ipv4.empty() ? net.ipv4 : net.ipv6;
+    add(net_ip.empty() ? std::string(dash(ascii)) : clip_text(net_ip, 16, ascii), 16,
+        ColorRole::Dim);
     if (show_speed) {
       const std::string speed =
           net.speed_mbps.has_value()
@@ -633,6 +703,7 @@ void render_ifaces(Frame& frame, const PanelContent& area, const Snapshot& snaps
     }
   }
   if (snapshot.default_route.has_value() && area.h >= 3) {
+    if (area.h >= 5) draw_rule(frame, area.x, area.y + area.h - 2, area.w, ascii);
     std::string route_info =
         std::format("GW {} ({})", snapshot.default_route->gateway, snapshot.default_route->iface);
     if (!snapshot.dns_servers.empty()) {
@@ -651,7 +722,7 @@ void render_connections(Frame& frame, const PanelContent& area, const Snapshot& 
   if (area.h <= 0) return;
   int y = area.y;
   if (area.h >= 3) {
-    std::string sub = "Active outbound/client flows by app (ports 1-65535)";
+    std::string sub = "Active flows";
     if (snapshot.tcp_health.has_value()) {
       const auto& th = *snapshot.tcp_health;
       sub += std::format(" \u00b7 ESTAB {} \u00b7 TW {} \u00b7 CW {} \u00b7 SYN {}",

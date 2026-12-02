@@ -1,11 +1,14 @@
 #include "terminal/driver.hpp"
 
+#include <fcntl.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include <array>
 #include <cerrno>
 #include <charconv>
 #include <cstddef>
+#include <cstdlib>
 #include <string>
 #include <string_view>
 
@@ -196,6 +199,64 @@ bool write_all(int fd, std::string_view data) {
   return true;
 }
 
+namespace {
+
+bool run_clipboard_helper(char* const argv[], std::string_view text) {
+  int pipefd[2]{-1, -1};
+  if (pipe2(pipefd, O_CLOEXEC) != 0) return false;
+  const pid_t pid = fork();
+  if (pid < 0) {
+    ::close(pipefd[0]);
+    ::close(pipefd[1]);
+    return false;
+  }
+  if (pid == 0) {
+    ::dup2(pipefd[0], STDIN_FILENO);
+    ::close(pipefd[0]);
+    ::close(pipefd[1]);
+    const int devnull = ::open("/dev/null", O_WRONLY | O_CLOEXEC);
+    if (devnull >= 0) {
+      ::dup2(devnull, STDOUT_FILENO);
+      ::dup2(devnull, STDERR_FILENO);
+      if (devnull > STDERR_FILENO) ::close(devnull);
+    }
+    ::execvp(argv[0], argv);
+    ::_exit(127);
+  }
+  ::close(pipefd[0]);
+  const bool wrote = write_all(pipefd[1], text);
+  ::close(pipefd[1]);
+  int status = 0;
+  while (::waitpid(pid, &status, 0) < 0) {
+    if (errno != EINTR) return false;
+  }
+  return wrote && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
+bool try_native_clipboard(std::string_view text) {
+  if (const char* wayland = std::getenv("WAYLAND_DISPLAY"); wayland && *wayland != '\0') {
+    char cmd[] = "wl-copy";
+    char* const argv[] = {cmd, nullptr};
+    if (run_clipboard_helper(argv, text)) return true;
+  }
+  if (const char* x11 = std::getenv("DISPLAY"); x11 && *x11 != '\0') {
+    char xclip[] = "xclip";
+    char sel[] = "-selection";
+    char clip[] = "clipboard";
+    char* const xclip_argv[] = {xclip, sel, clip, nullptr};
+    if (run_clipboard_helper(xclip_argv, text)) return true;
+
+    char xsel[] = "xsel";
+    char xsel_clip[] = "--clipboard";
+    char xsel_in[] = "--input";
+    char* const xsel_argv[] = {xsel, xsel_clip, xsel_in, nullptr};
+    if (run_clipboard_helper(xsel_argv, text)) return true;
+  }
+  return false;
+}
+
+}  // namespace
+
 bool copy_to_clipboard(int fd, std::string_view text) {
   if (text.empty()) return true;
   if (text.size() > 4096) return false;
@@ -208,7 +269,9 @@ bool copy_to_clipboard(int fd, std::string_view text) {
   sequence.append("\x1b]52;c;");
   sequence.append(base64_encode(text));
   sequence.push_back('\a');  // BEL terminates the OSC string; terminals accept it
-  return write_all(fd, sequence);
+  const bool osc_ok = write_all(fd, sequence);
+  const bool native_ok = (::isatty(fd) == 1) && try_native_clipboard(text);
+  return native_ok || osc_ok;
 }
 
 }  // namespace vt

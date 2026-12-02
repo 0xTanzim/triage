@@ -201,7 +201,7 @@ void render_processes(Frame& frame, const Box& box, const Snapshot& snapshot,
       meta += std::format(" \u00b7 +{} dropped", (*snapshot.processes)->dropped);
     }
     if (!state.filter.empty()) meta += std::format(" \u00b7 filter \"{}\"", state.filter);
-    if (state.order_locked) meta += " \u00b7 ORDER LOCKED";
+    if (state.order_locked) meta += " \u00b7 locked";
   }
   PanelContent area;
   if (ports_panel) {
@@ -365,10 +365,17 @@ void render_processes(Frame& frame, const Box& box, const Snapshot& snapshot,
         make_style(row.state == 'D' ? ColorRole::Critical : ColorRole::Default, row_bg, selected);
     const int base_name_w = display_width(base_name);
     if (base_name_w + badge_width + port_width <= name_width) {
-      line.add(pad_field(base_name, name_width - badge_width - port_width, ascii), name_style);
+      // Gestalt proximity: place :port immediately after the process name rather
+      // than detached across empty padding.
+      line.add(base_name, name_style);
       if (port_width > 0) {
         line.add(" ", make_style(ColorRole::Default, row_bg));
         line.add(port_tag, make_style(ColorRole::Accent, row_bg, selected));
+      }
+      const int used_w = base_name_w + port_width;
+      const int pad_after = std::max(0, name_width - badge_width - used_w);
+      if (pad_after > 0) {
+        line.add(std::string(static_cast<std::size_t>(pad_after), ' '), name_style);
       }
       if (badge_width > 0) {
         line.add(container_badge, make_style(badge_role, row_bg, selected));

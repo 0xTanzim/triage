@@ -134,6 +134,8 @@ struct CockpitState {
   std::string inspect_cwd;
   int overlay_scroll{0};
   std::span<const double> cpu_history{};
+  std::span<const double> net_rx_history{};
+  std::span<const double> net_tx_history{};
 };
 
 struct PanelRegion {

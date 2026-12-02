@@ -34,10 +34,16 @@ int draw_core_grid(Frame& frame, const PanelContent& area, const CpuSample& cpu,
   const int n = static_cast<int>(cpu.cores.size());
   if (n <= 0 || area.h <= 0) return 0;
   const int columns = clamp_int(area.w / 22, 1, 4);
-  const int cell_w = std::max(14, area.w / columns);
-  // Reserve prefix ("c00 " = 4 or "c100 " = 5), bar trailing space (1),
-  // percent ("100.0%" = 6), and Pen right margin (2): 13 or 14 cells total.
-  const int bar_w = cell_w - (n >= 100 ? 14 : 13);
+  const int sep_total = columns - 1;
+  const int cell_w = std::max(14, (area.w - sep_total) / columns);
+  const bool show_temp = cell_w >= 26 &&
+                         std::any_of(cpu.cores.begin(), cpu.cores.end(), [](const CoreSample& c) {
+                           return c.temp_celsius.has_value();
+                         });
+  // Reserve prefix ("c00 " = 4 or "c100 " = 5), bar space (1), percent ("100.0%" = 6),
+  // optional temp (" 58C" = 5), and right margin (1): 12/13 or 17/18 cells total.
+  const int temp_reserve = show_temp ? 5 : 0;
+  const int bar_w = cell_w - (n >= 100 ? 13 : 12) - temp_reserve;
   int drawn_rows = 0;
   for (int i = 0; i < n; ++i) {
     const int row = i / columns;
@@ -45,25 +51,38 @@ int draw_core_grid(Frame& frame, const PanelContent& area, const CpuSample& cpu,
     if (row >= area.h) break;
     const auto& core = cpu.cores[static_cast<std::size_t>(i)];
     const double pct = core.percent.value_or(0.0);
-    const int x = area.x + col * cell_w;
+    const int x = area.x + col * (cell_w + 1);
     const int y = area.y + row;
+    if (col > 0) {
+      put(frame, x - 1, y, 1, line_v(ascii), make_style(ColorRole::Ghost), ascii);
+    }
     const bool selected = core.index == selected_core;
     if (selected) {
       frame.fill_rect(x, y, cell_w - 1, 1, make_style(ColorRole::Default, ColorRole::Selected));
     }
     const ColorRole bg = selected ? ColorRole::Selected : ColorRole::Panel;
-    Pen pen(frame, x, y, cell_w - 2, ascii);
+    Pen pen(frame, x, y, cell_w - 1, ascii);
     pen.add(pad_core(core.index, n), make_style(ColorRole::Dim, bg));
     pen.add(" ", make_style(ColorRole::Default, bg));
     if (bar_w >= 4) {
-      draw_bar(frame, pen.col, y, bar_w, pct / 100.0,
-               pct >= 85.0 ? ColorRole::Critical : pct >= 65.0 ? ColorRole::Warn : ColorRole::Bar,
-               ascii);
+      draw_meter(frame, pen.col, y, bar_w, pct / 100.0,
+                 pct >= 85.0 ? ColorRole::Critical : pct >= 65.0 ? ColorRole::Warn : ColorRole::Bar,
+                 ascii, bg);
       pen.col += bar_w + 1;
     }
-    pen.add(fmt_percent(core.percent, ascii),
+    pen.add(std::format("{:>6}", fmt_percent(core.percent, ascii)),
             make_style(core.percent.has_value() ? cpu_color(pct) : ColorRole::Dim, bg,
                        selected));
+    if (show_temp) {
+      const std::string t =
+          core.temp_celsius.has_value()
+              ? std::format(" {:>2.0f}{}", *core.temp_celsius, ascii ? "C" : "\u00b0")
+              : std::string("    ");
+      pen.add(t, make_style(core.temp_celsius.value_or(0.0) >= 85.0 ? ColorRole::Critical
+                            : core.temp_celsius.value_or(0.0) >= 75.0 ? ColorRole::Warn
+                                                                      : ColorRole::Dim,
+                            bg));
+    }
     drawn_rows = row + 1;
   }
   return drawn_rows;
@@ -85,6 +104,8 @@ void draw_heatmap(Frame& frame, const PanelContent& area, const CpuSample& cpu,
 
   // Group by NUMA node when the kernel exposes it; otherwise draw chunks of
   // eight so the CCX/CCD pattern is visible on a uniform topology.
+  const int label_w = 8;
+  const int max_per_row = std::max(8, ((left_w - label_w - 2) / 2 / 8) * 8);
   std::vector<std::pair<std::string, std::vector<const CoreSample*>>> groups;
   if (cpu.numa_nodes.has_value() && *cpu.numa_nodes > 1) {
     std::vector<int> nodes;
@@ -94,25 +115,33 @@ void draw_heatmap(Frame& frame, const PanelContent& area, const CpuSample& cpu,
     std::sort(nodes.begin(), nodes.end());
     nodes.erase(std::unique(nodes.begin(), nodes.end()), nodes.end());
     for (const int node : nodes) {
-      std::vector<const CoreSample*> members;
+      std::vector<const CoreSample*> all_node;
       for (const auto& core : cpu.cores) {
-        if (core.numa_node.value_or(-1) == node) members.push_back(&core);
+        if (core.numa_node.value_or(-1) == node) all_node.push_back(&core);
       }
-      groups.emplace_back("N" + std::to_string(node), std::move(members));
+      for (std::size_t off = 0; off < all_node.size(); off += static_cast<std::size_t>(max_per_row)) {
+        const std::size_t end =
+            std::min(all_node.size(), off + static_cast<std::size_t>(max_per_row));
+        std::vector<const CoreSample*> chunk(all_node.begin() + static_cast<std::ptrdiff_t>(off),
+                                             all_node.begin() + static_cast<std::ptrdiff_t>(end));
+        const std::string lbl =
+            off == 0 ? ("N" + std::to_string(node)) : ("N" + std::to_string(node) + "+");
+        groups.emplace_back(lbl, std::move(chunk));
+      }
     }
   }
   if (groups.empty()) {
-    for (int start = 0; start < n; start += 8) {
+    const int step = std::min(16, max_per_row);
+    for (int start = 0; start < n; start += step) {
       std::vector<const CoreSample*> members;
-      for (int i = start; i < std::min(n, start + 8); ++i) {
+      for (int i = start; i < std::min(n, start + step); ++i) {
         members.push_back(&cpu.cores[static_cast<std::size_t>(i)]);
       }
-      groups.emplace_back("CCD" + std::to_string(start / 8), std::move(members));
+      groups.emplace_back("CCD" + std::to_string(start / step), std::move(members));
     }
   }
 
   int y = area.y;
-  const int label_w = 7;
   for (const auto& [label, members] : groups) {
     if (y >= area.y + rows) break;
     int total = 0;
@@ -205,8 +234,9 @@ void draw_cpu_table(Frame& frame, const PanelContent& area, const CpuSample& cpu
     const auto* core = sorted[static_cast<std::size_t>(i)];
     const double pct = core->percent.value_or(0.0);
     Pen row(frame, area.x, area.y + 1 + i, area.w, ascii);
-    row.add(pad_core(core->index, n), make_style(ColorRole::Default));
-    row.add(std::format("  N{}", core->numa_node.value_or(0)), make_style(ColorRole::Dim));
+    row.add(pad_field(pad_core(core->index, n), 4, ascii), make_style(ColorRole::Default));
+    row.add(pad_field("  N" + std::to_string(core->numa_node.value_or(0)), 5, ascii),
+            make_style(ColorRole::Dim));
     const std::string total_text = fmt_percent(core->percent, ascii);
     const int total_pad = std::max(0, 5 - display_width(total_text));
     std::string total_field(static_cast<std::size_t>(total_pad), ' ');
@@ -225,15 +255,23 @@ void draw_cpu_table(Frame& frame, const PanelContent& area, const CpuSample& cpu
 void draw_cpu_numeric(Frame& frame, const PanelContent& area, const CpuSample& cpu, bool ascii) {
   const int n = static_cast<int>(cpu.cores.size());
   if (n <= 0) return;
-  const int cells_w = 13;
+  const int cells_w = n >= 100 ? 15 : 14;
   const int columns = std::max(1, area.w / cells_w);
   for (int i = 0; i < n && i / columns < area.h; ++i) {
     const auto& core = cpu.cores[static_cast<std::size_t>(i)];
-    const int x = area.x + (i % columns) * cells_w;
+    const int col = i % columns;
+    const int x = area.x + col * cells_w;
     const int y = area.y + i / columns;
     const double pct = core.percent.value_or(0.0);
-    Pen pen(frame, x, y, cells_w - 1, ascii);
-    pen.add(pad_core(core.index, n), make_style(ColorRole::Dim));
+    if (col > 0) {
+      put(frame, x - 1, y, 1, line_v(ascii), make_style(ColorRole::Ghost), ascii);
+    }
+    Pen pen(frame, x, y, cells_w - 2, ascii);
+    pen.add(pad_core(core.index, n) + " ", make_style(ColorRole::Dim));
+    draw_meter(frame, pen.col, y, 4, pct / 100.0,
+               pct >= 85.0 ? ColorRole::Critical : pct >= 65.0 ? ColorRole::Warn : ColorRole::Bar,
+               ascii);
+    pen.col += 4;
     pen.add(std::format(" {:>3.0f}%", pct), make_style(cpu_color(pct)));
   }
 }
@@ -309,9 +347,6 @@ void render_cpu(Frame& frame, const Box& box, const Snapshot& snapshot, const Co
         high = std::max(high, value);
       }
       frame.sparkline(spark_x, area.y, spark_w, normalized, make_style(ColorRole::Accent), ascii);
-      put_right(frame, area.x, area.y, area.w,
-                std::format("({:.0f}-{:.0f}%)", low * 100.0, high * 100.0),
-                make_style(ColorRole::Dim), ascii);
     }
   }
 
@@ -357,10 +392,13 @@ void render_cpu(Frame& frame, const Box& box, const Snapshot& snapshot, const Co
       put(frame, area.x, area.y + 1, area.w, summary, make_style(ColorRole::Dim), ascii);
     }
   } else {
-    const int used = draw_core_grid(frame, PanelContent{area.x, area.y + 1, area.w, body_rows},
-                                    cpu, state.selected_core, ascii);
+    const int grid_rows = core_grid_rows(cpu, area.w);
+    const int top_pad = body_rows >= grid_rows + 3 ? 1 : 0;
+    const int used =
+        draw_core_grid(frame, PanelContent{area.x, area.y + 1 + top_pad, area.w, body_rows - top_pad},
+                       cpu, state.selected_core, ascii);
     const int position = core_position(cpu, state.selected_core);
-    if (position >= 0 && used + 1 < body_rows) {
+    if (position >= 0 && top_pad + used < body_rows) {
       const auto& core = cpu.cores[static_cast<std::size_t>(position)];
       const std::string line = std::format(
           "> Core {} (N{}): {:.0f}% (usr {} sys {} iow {}) \u00b7 {} \u00b7 {} \u00b7 last {}",
@@ -368,7 +406,9 @@ void render_cpu(Frame& frame, const Box& box, const Snapshot& snapshot, const Co
           fmt_percent(core.usr_percent, ascii), fmt_percent(core.sys_percent, ascii),
           fmt_percent(core.iow_percent, ascii), fmt_ghz(core.mhz, ascii),
           fmt_temp(core.temp_celsius, ascii), core_last_text(core, ascii));
-      put(frame, area.x, area.y + used + 1, area.w, line, make_style(ColorRole::Dim), ascii);
+      const int footer_gap = (top_pad + used + 1 < body_rows) ? 1 : 0;
+      put(frame, area.x, area.y + 1 + top_pad + used + footer_gap, area.w, line,
+          make_style(ColorRole::Dim), ascii);
     }
   }
 }
@@ -396,7 +436,12 @@ void render_gpu(Frame& frame, const Box& box, const Snapshot& snapshot, const Co
   bool dgpu_awake_on_battery = false;
   const bool on_battery = snapshot.sensors.available() && snapshot.sensors->battery.has_value() &&
                           snapshot.sensors->battery->state == "Discharging";
-  for (const auto& gpu : *snapshot.gpus) {
+  const bool space_between =
+      !workbench && snapshot.gpus->size() > 1 &&
+      area.h >= static_cast<int>(snapshot.gpus->size()) * 3 - 1;
+  for (std::size_t gi = 0; gi < snapshot.gpus->size(); ++gi) {
+    const auto& gpu = (*snapshot.gpus)[gi];
+    if (gi > 0 && space_between && y < bottom) ++y;
     if (y + 1 >= bottom) break;
     const std::string name = gpu.model_known && !gpu.model.empty()
                                  ? gpu.model
@@ -434,8 +479,8 @@ void render_gpu(Frame& frame, const Box& box, const Snapshot& snapshot, const Co
     if (gpu.util_percent.has_value()) {
       util.add("UTIL ", make_style(ColorRole::Dim));
       const int bar_w = clamp_int(area.w - 30, 4, std::max(6, area.w / 3));
-      draw_bar(frame, util.col, util.y, bar_w, *gpu.util_percent / 100.0,
-               *gpu.util_percent > 85.0 ? ColorRole::Warn : ColorRole::Bar, ascii);
+      draw_meter(frame, util.col, util.y, bar_w, *gpu.util_percent / 100.0,
+                 *gpu.util_percent > 85.0 ? ColorRole::Warn : ColorRole::Bar, ascii);
       util.col += bar_w + 1;
       util.add(fmt_percent(gpu.util_percent, ascii), make_style(ColorRole::Default));
     } else if (gpu.freq_mhz.has_value()) {
@@ -453,16 +498,17 @@ void render_gpu(Frame& frame, const Box& box, const Snapshot& snapshot, const Co
       util.add("UTIL ", make_style(ColorRole::Dim));
       util.add(std::string(dash(ascii)), make_style(ColorRole::Dim));
     }
-    util.add("  " + gpu.memory_label + " ", make_style(ColorRole::Dim));
     if (gpu.vram_used_mb.has_value() && gpu.vram_total_mb.has_value() &&
         *gpu.vram_total_mb > 0.0) {
+      util.add("  " + gpu.memory_label + " ", make_style(ColorRole::Dim));
       util.add(std::format("{:.1f}/{:.1f}G", *gpu.vram_used_mb / 1024.0,
                            *gpu.vram_total_mb / 1024.0),
                make_style(ColorRole::Default));
       util.add(std::format(" ({:.0f}%)", *gpu.vram_used_mb / *gpu.vram_total_mb * 100.0),
                make_style(ColorRole::Dim));
     } else {
-      util.add(std::string(dash(ascii)), make_style(ColorRole::Dim));
+      util.add("  " + gpu.memory_label + " ", make_style(ColorRole::Dim));
+      util.add("shared", make_style(ColorRole::Dim));
     }
     if (workbench && y < bottom &&
         (gpu.freq_mhz.has_value() || gpu.mem_freq_mhz.has_value() ||
@@ -506,7 +552,7 @@ void render_gpu(Frame& frame, const Box& box, const Snapshot& snapshot, const Co
         "[!] Discrete GPU is awake (D0) while on battery",
         make_style(ColorRole::Warn), ascii);
   }
-  put(frame, area.x, y++, area.w, "GPU PROCESSES", make_style(ColorRole::Dim), ascii);
+  draw_rule(frame, area.x, y++, area.w, ascii, "GPU PROCESSES");
   if (!snapshot.gpu_processes.available() || snapshot.gpu_processes->empty()) {
     put(frame, area.x, y, area.w,
         snapshot.gpu_processes.available() ? "no active GPU processes"
@@ -585,16 +631,68 @@ void render_memory(Frame& frame, const Box& box, const Snapshot& snapshot,
   const double total = static_cast<double>(mem.total.v);
   const double used = static_cast<double>(mem.used.v);
   const double cache = static_cast<double>(mem.cached.v);
+  const double avail = static_cast<double>(mem.available.v);
+  const double active = std::max(0.0, used - cache);
   const double used_frac = total > 0.0 ? used / total : 0.0;
   const double cache_frac = total > 0.0 ? std::min(used_frac, cache / total) : 0.0;
+  const double active_frac = total > 0.0 ? std::min(1.0, active / total) : 0.0;
+  const double avail_frac = total > 0.0 ? std::min(1.0, avail / total) : 0.0;
+  constexpr double kGib = 1024.0 * 1024.0 * 1024.0;
+
+  if (area.h >= 6) {
+    const int bar_w = std::max(6, area.w - 26);
+    auto mem_row = [&](int y, std::string_view label, double frac, ColorRole fill,
+                       bool split, std::string_view right_text) {
+      Pen row(frame, area.x, y, area.w, ascii);
+      row.add(pad_field(label, 6, ascii), make_style(ColorRole::Dim));
+      if (split) {
+        draw_split_meter(frame, row.col, row.y, bar_w, used_frac, cache_frac, ascii);
+      } else {
+        draw_meter(frame, row.col, row.y, bar_w, frac, fill, ascii);
+      }
+      row.col += bar_w + 1;
+      row.right(right_text, make_style(ColorRole::Default));
+    };
+    int y = area.y;
+    mem_row(y++, "RAM", used_frac, ColorRole::Bar, true,
+            std::format("{:>2.0f}%  {:.1f}/{:.1f}G", mem.used_percent, used / kGib, total / kGib));
+    mem_row(y++, "Used", active_frac, ColorRole::Accent, false,
+            std::format("{:>2.0f}%  {:.1f}G", active_frac * 100.0, active / kGib));
+    mem_row(y++, "Cache", cache_frac, ColorRole::Dim, false,
+            std::format("{:>2.0f}%  {:.1f}G", cache_frac * 100.0, cache / kGib));
+    mem_row(y++, "Avail", avail_frac, ColorRole::Good, false,
+            std::format("{:>2.0f}%  {:.1f}G", avail_frac * 100.0, avail / kGib));
+    draw_rule(frame, area.x, y++, area.w, ascii);
+    if (y < area.y + area.h) {
+      if (mem.swap_total.v > 0) {
+        const double swap_frac =
+            static_cast<double>(mem.swap_used.v) / static_cast<double>(mem.swap_total.v);
+        mem_row(y++, "Swap", swap_frac, severity_role(swap_frac * 100.0), false,
+                std::format("{:>2.0f}%  {:.1f}/{:.1f}G", swap_frac * 100.0,
+                            static_cast<double>(mem.swap_used.v) / kGib,
+                            static_cast<double>(mem.swap_total.v) / kGib));
+      } else {
+        Pen row(frame, area.x, y++, area.w, ascii);
+        row.add("Swap  disabled", make_style(ColorRole::Dim));
+      }
+    }
+    if (y < area.y + area.h) {
+      Pen row(frame, area.x, y++, area.w, ascii);
+      row.add("SwIn ", make_style(ColorRole::Dim));
+      const bool hot_swap = mem.swap_in_bps.value_or(0.0) > 10.0 * 1024.0 * 1024.0;
+      row.add(fmt_rate(mem.swap_in_bps, ascii),
+              make_style(hot_swap ? ColorRole::Critical : ColorRole::Dim));
+    }
+    return;
+  }
+
   const int bar_w = std::max(10, area.w - 26);
   {
     Pen row(frame, area.x, area.y, area.w, ascii);
     row.add("RAM ", make_style(ColorRole::Dim));
-    draw_split_bar(frame, row.col, row.y, bar_w, used_frac, cache_frac, ascii);
+    draw_split_meter(frame, row.col, row.y, bar_w, used_frac, cache_frac, ascii);
     row.col += bar_w + 1;
-    row.add(std::format("{:.1f}/{:.1f}G", used / (1024.0 * 1024.0 * 1024.0),
-                        total / (1024.0 * 1024.0 * 1024.0)),
+    row.add(std::format("{:.1f}/{:.1f}G", used / kGib, total / kGib),
             make_style(ColorRole::Default));
   }
   if (area.h >= 2) {
@@ -604,11 +702,10 @@ void render_memory(Frame& frame, const Box& box, const Snapshot& snapshot,
     if (mem.swap_total.v > 0) {
       const double swap_frac =
           static_cast<double>(mem.swap_used.v) / static_cast<double>(mem.swap_total.v);
-      draw_bar(frame, row.col, row.y, bar_w, swap_frac, severity_role(swap_frac * 100.0), ascii);
+      draw_meter(frame, row.col, row.y, bar_w, swap_frac, severity_role(swap_frac * 100.0), ascii);
       row.col += bar_w + 1;
-      row.add(std::format("{:.1f}/{:.1f}G", static_cast<double>(mem.swap_used.v) /
-                                                (1024.0 * 1024.0 * 1024.0),
-                          static_cast<double>(mem.swap_total.v) / (1024.0 * 1024.0 * 1024.0)),
+      row.add(std::format("{:.1f}/{:.1f}G", static_cast<double>(mem.swap_used.v) / kGib,
+                          static_cast<double>(mem.swap_total.v) / kGib),
               make_style(ColorRole::Default));
     } else {
       row.add("disabled", make_style(ColorRole::Dim));
@@ -616,11 +713,8 @@ void render_memory(Frame& frame, const Box& box, const Snapshot& snapshot,
   }
   if (area.h >= 3) {
     Pen row(frame, area.x, area.y + 2, area.w, ascii);
-    row.add(std::format("Avail {:.1f}G", static_cast<double>(mem.available.v) /
-                                             (1024.0 * 1024.0 * 1024.0)),
-            make_style(ColorRole::Dim));
-    row.add(std::format("  Cache {:.1f}G", cache / (1024.0 * 1024.0 * 1024.0)),
-            make_style(ColorRole::Dim));
+    row.add(std::format("Avail {:.1f}G", avail / kGib), make_style(ColorRole::Dim));
+    row.add(std::format("  Cache {:.1f}G", cache / kGib), make_style(ColorRole::Dim));
     row.add("  SwIn ", make_style(ColorRole::Dim));
     const bool hot_swap = mem.swap_in_bps.value_or(0.0) > 10.0 * 1024.0 * 1024.0;
     row.add(fmt_rate(mem.swap_in_bps, ascii),

@@ -25,7 +25,7 @@ void render_thermals(Frame& frame, const Box& box, const Snapshot& snapshot,
                      const CockpitState& state, bool ascii) {
   const bool focused = state.focus == PanelId::Thermals;
   const PanelContent area =
-      draw_panel(frame, box, "THERMALS & POWER", "rolled up \u00b7 [3] all", focused, ascii);
+      draw_panel(frame, box, "THERMALS & POWER", "[3] matrix", focused, ascii);
   struct Rollup {
     std::string category;
     std::string label;
@@ -122,26 +122,70 @@ void render_thermals(Frame& frame, const Box& box, const Snapshot& snapshot,
     if (ra != rb) return ra < rb;
     return a.category < b.category;
   });
-  const int battery_rows = has_battery ? 1 : 0;
+  const int battery_rows = has_battery ? (area.h >= 12 ? 2 : 1) : 0;
   int y = area.y;
   for (const auto& roll : rollups) {
     if (y >= area.y + area.h - battery_rows) break;
     Pen row(frame, area.x, y++, area.w, ascii);
     if (roll.hot) row.add("[!] ", make_style(ColorRole::Critical, ColorRole::Panel, true));
     row.add(roll.category + " ", make_style(ColorRole::Dim));
-    row.add(clip_text(roll.label, std::max(4, area.w - 22), ascii),
-            make_style(ColorRole::Default));
+    const bool draw_gauge = area.w >= 38 && roll.category != "Cooling" && roll.numeric > 0.0;
+    const int label_max = std::max(4, area.w - (draw_gauge ? 22 : 16));
+    row.add(clip_text(roll.label, label_max, ascii), make_style(ColorRole::Default));
+    if (draw_gauge) {
+      const int gauge_x = area.x + area.w - 16;
+      if (gauge_x > row.col + 1) {
+        draw_meter(frame, gauge_x, row.y, 6, roll.numeric / 100.0,
+                   roll.hot ? ColorRole::Critical : roll.warn ? ColorRole::Warn : ColorRole::Bar,
+                   ascii);
+      }
+    }
     row.right(roll.value, make_style(roll.hot ? ColorRole::Critical
                                              : roll.warn ? ColorRole::Warn : ColorRole::Default,
                                      ColorRole::Panel, roll.hot));
   }
+  if (snapshot.sensors.available() && y + 2 < area.y + area.h - battery_rows && area.h >= 10) {
+    const auto& sens = *snapshot.sensors;
+    const bool has_power = !sens.power_rails.empty() || sens.cpu_policy.has_value();
+    if (has_power) {
+      ++y;
+      draw_rule(frame, area.x, y++, area.w, ascii, "POWER & POLICY");
+      if (y < area.y + area.h - battery_rows && !sens.power_rails.empty()) {
+        std::string p_str;
+        for (const auto& rail : sens.power_rails) {
+          if (!rail.watts.has_value()) continue;
+          if (!p_str.empty()) p_str += " \u00b7 ";
+          p_str += std::format("{}: {:.1f}W", rail.name, *rail.watts);
+        }
+        if (!p_str.empty()) {
+          put(frame, area.x, y++, area.w, p_str, make_style(ColorRole::Default), ascii);
+        }
+      }
+      if (y < area.y + area.h - battery_rows && sens.cpu_policy.has_value()) {
+        const auto& pol = *sens.cpu_policy;
+        std::string pol_str = pol.governor.empty() ? std::string(dash(ascii)) : pol.governor;
+        if (!pol.epp.empty()) pol_str += " \u00b7 " + pol.epp;
+        if (pol.cur_mhz.has_value()) pol_str += std::format(" \u00b7 {:.0f}MHz", *pol.cur_mhz);
+        put(frame, area.x, y++, area.w, pol_str, make_style(ColorRole::Dim), ascii);
+      }
+    }
+  }
   if (area.h >= 1 && snapshot.sensors.available() && snapshot.sensors->battery.has_value()) {
     const auto& battery = *snapshot.sensors->battery;
+    if (battery_rows == 2) {
+      draw_rule(frame, area.x, area.y + area.h - 2, area.w, ascii);
+    }
     Pen row(frame, area.x, area.y + area.h - 1, area.w, ascii);
     row.add("Battery ", make_style(ColorRole::Dim));
     row.add(battery.percent.has_value() ? std::format("{}%", *battery.percent)
                                         : std::string(dash(ascii)),
             make_style(ColorRole::Default));
+    if (battery.percent.has_value() && area.w >= 38) {
+      row.add("  ", make_style(ColorRole::Default));
+      draw_meter(frame, row.col, row.y, 6, static_cast<double>(*battery.percent) / 100.0,
+                 *battery.percent <= 20 ? ColorRole::Warn : ColorRole::Good, ascii);
+      row.col += 6;
+    }
     row.right(std::format("{}{}", battery.power_watts.has_value()
                                      ? std::format("{:.1f}W \u00b7 ", *battery.power_watts)
                                      : std::string(),
@@ -329,6 +373,7 @@ void render_sensor_matrix(Frame& frame, const Box& box, const Snapshot& snapshot
   }
 
   if (!has_strip) return;
+  draw_rule(frame, area.x, area.y + table_h, area.w, ascii, "POWER & POLICY");
   int sy = area.y + table_h + 1;
   const int bottom = area.y + area.h;
   if (sy < bottom) {
