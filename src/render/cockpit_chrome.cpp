@@ -422,9 +422,9 @@ CockpitPlan plan_cockpit(int width, int height, const Snapshot& snapshot,
   }
   if (state.workspace == 3) {
     if (ws.h >= 16) {
-      int wanted_cpu = ws.h * 34 / 100;
+      int wanted_cpu = ws.h * 42 / 100;
       if (snapshot.cpu.available() && snapshot.cpu->logical_cores <= 16) {
-        wanted_cpu = std::max(wanted_cpu, 4 + core_grid_rows(*snapshot.cpu, ws.w) + 3);
+        wanted_cpu = 4 + core_grid_rows(*snapshot.cpu, ws.w) + 3;
       }
       const int cpu_h = clamp_int(wanted_cpu, 9, std::max(9, ws.h - 10));
       add(PanelId::Cpu, Box{ws.x, ws.y, ws.w, cpu_h});

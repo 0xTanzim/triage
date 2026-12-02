@@ -104,6 +104,8 @@ void draw_heatmap(Frame& frame, const PanelContent& area, const CpuSample& cpu,
 
   // Group by NUMA node when the kernel exposes it; otherwise draw chunks of
   // eight so the CCX/CCD pattern is visible on a uniform topology.
+  const int label_w = 8;
+  const int max_per_row = std::max(8, ((left_w - label_w - 2) / 2 / 8) * 8);
   std::vector<std::pair<std::string, std::vector<const CoreSample*>>> groups;
   if (cpu.numa_nodes.has_value() && *cpu.numa_nodes > 1) {
     std::vector<int> nodes;
@@ -113,25 +115,33 @@ void draw_heatmap(Frame& frame, const PanelContent& area, const CpuSample& cpu,
     std::sort(nodes.begin(), nodes.end());
     nodes.erase(std::unique(nodes.begin(), nodes.end()), nodes.end());
     for (const int node : nodes) {
-      std::vector<const CoreSample*> members;
+      std::vector<const CoreSample*> all_node;
       for (const auto& core : cpu.cores) {
-        if (core.numa_node.value_or(-1) == node) members.push_back(&core);
+        if (core.numa_node.value_or(-1) == node) all_node.push_back(&core);
       }
-      groups.emplace_back("N" + std::to_string(node), std::move(members));
+      for (std::size_t off = 0; off < all_node.size(); off += static_cast<std::size_t>(max_per_row)) {
+        const std::size_t end =
+            std::min(all_node.size(), off + static_cast<std::size_t>(max_per_row));
+        std::vector<const CoreSample*> chunk(all_node.begin() + static_cast<std::ptrdiff_t>(off),
+                                             all_node.begin() + static_cast<std::ptrdiff_t>(end));
+        const std::string lbl =
+            off == 0 ? ("N" + std::to_string(node)) : ("N" + std::to_string(node) + "+");
+        groups.emplace_back(lbl, std::move(chunk));
+      }
     }
   }
   if (groups.empty()) {
-    for (int start = 0; start < n; start += 8) {
+    const int step = std::min(16, max_per_row);
+    for (int start = 0; start < n; start += step) {
       std::vector<const CoreSample*> members;
-      for (int i = start; i < std::min(n, start + 8); ++i) {
+      for (int i = start; i < std::min(n, start + step); ++i) {
         members.push_back(&cpu.cores[static_cast<std::size_t>(i)]);
       }
-      groups.emplace_back("CCD" + std::to_string(start / 8), std::move(members));
+      groups.emplace_back("CCD" + std::to_string(start / step), std::move(members));
     }
   }
 
   int y = area.y;
-  const int label_w = 7;
   for (const auto& [label, members] : groups) {
     if (y >= area.y + rows) break;
     int total = 0;
@@ -224,8 +234,9 @@ void draw_cpu_table(Frame& frame, const PanelContent& area, const CpuSample& cpu
     const auto* core = sorted[static_cast<std::size_t>(i)];
     const double pct = core->percent.value_or(0.0);
     Pen row(frame, area.x, area.y + 1 + i, area.w, ascii);
-    row.add(pad_core(core->index, n), make_style(ColorRole::Default));
-    row.add(std::format("  N{}", core->numa_node.value_or(0)), make_style(ColorRole::Dim));
+    row.add(pad_field(pad_core(core->index, n), 4, ascii), make_style(ColorRole::Default));
+    row.add(pad_field("  N" + std::to_string(core->numa_node.value_or(0)), 5, ascii),
+            make_style(ColorRole::Dim));
     const std::string total_text = fmt_percent(core->percent, ascii);
     const int total_pad = std::max(0, 5 - display_width(total_text));
     std::string total_field(static_cast<std::size_t>(total_pad), ' ');
@@ -244,15 +255,23 @@ void draw_cpu_table(Frame& frame, const PanelContent& area, const CpuSample& cpu
 void draw_cpu_numeric(Frame& frame, const PanelContent& area, const CpuSample& cpu, bool ascii) {
   const int n = static_cast<int>(cpu.cores.size());
   if (n <= 0) return;
-  const int cells_w = 13;
+  const int cells_w = n >= 100 ? 15 : 14;
   const int columns = std::max(1, area.w / cells_w);
   for (int i = 0; i < n && i / columns < area.h; ++i) {
     const auto& core = cpu.cores[static_cast<std::size_t>(i)];
-    const int x = area.x + (i % columns) * cells_w;
+    const int col = i % columns;
+    const int x = area.x + col * cells_w;
     const int y = area.y + i / columns;
     const double pct = core.percent.value_or(0.0);
-    Pen pen(frame, x, y, cells_w - 1, ascii);
-    pen.add(pad_core(core.index, n), make_style(ColorRole::Dim));
+    if (col > 0) {
+      put(frame, x - 1, y, 1, line_v(ascii), make_style(ColorRole::Ghost), ascii);
+    }
+    Pen pen(frame, x, y, cells_w - 2, ascii);
+    pen.add(pad_core(core.index, n) + " ", make_style(ColorRole::Dim));
+    draw_meter(frame, pen.col, y, 4, pct / 100.0,
+               pct >= 85.0 ? ColorRole::Critical : pct >= 65.0 ? ColorRole::Warn : ColorRole::Bar,
+               ascii);
+    pen.col += 4;
     pen.add(std::format(" {:>3.0f}%", pct), make_style(cpu_color(pct)));
   }
 }
@@ -379,7 +398,7 @@ void render_cpu(Frame& frame, const Box& box, const Snapshot& snapshot, const Co
         draw_core_grid(frame, PanelContent{area.x, area.y + 1 + top_pad, area.w, body_rows - top_pad},
                        cpu, state.selected_core, ascii);
     const int position = core_position(cpu, state.selected_core);
-    if (position >= 0 && top_pad + used + 1 < body_rows) {
+    if (position >= 0 && top_pad + used < body_rows) {
       const auto& core = cpu.cores[static_cast<std::size_t>(position)];
       const std::string line = std::format(
           "> Core {} (N{}): {:.0f}% (usr {} sys {} iow {}) \u00b7 {} \u00b7 {} \u00b7 last {}",
@@ -387,7 +406,9 @@ void render_cpu(Frame& frame, const Box& box, const Snapshot& snapshot, const Co
           fmt_percent(core.usr_percent, ascii), fmt_percent(core.sys_percent, ascii),
           fmt_percent(core.iow_percent, ascii), fmt_ghz(core.mhz, ascii),
           fmt_temp(core.temp_celsius, ascii), core_last_text(core, ascii));
-      put(frame, area.x, area.y + used + 1, area.w, line, make_style(ColorRole::Dim), ascii);
+      const int footer_gap = (top_pad + used + 1 < body_rows) ? 1 : 0;
+      put(frame, area.x, area.y + 1 + top_pad + used + footer_gap, area.w, line,
+          make_style(ColorRole::Dim), ascii);
     }
   }
 }

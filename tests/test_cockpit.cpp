@@ -1265,7 +1265,7 @@ VT_TEST(cockpit_tabs_3_and_4_render_upgraded_layout_and_ipv6_ifaces) {
   state.workspace = 3;
   const CockpitPlan plan3 = plan_cockpit(180, 54, s, state);
   const auto* cpu3 = find_region(plan3, PanelId::Cpu);
-  VT_CHECK(cpu3 != nullptr && cpu3->box.h >= 10);
+  VT_CHECK(cpu3 != nullptr && cpu3->box.h >= 9);
 
   state.workspace = 4;
   state.focus = PanelId::Ports;
@@ -1273,4 +1273,28 @@ VT_TEST(cockpit_tabs_3_and_4_render_upgraded_layout_and_ipv6_ifaces) {
   const std::string text4 = build_cockpit(180, 54, s, state, GlyphMode::Ascii).to_text();
   VT_CHECK(text4.find("2001:db8::99") != std::string::npos);
   VT_CHECK(text4.find("ACTIVE DISK I/O") != std::string::npos);
+}
+
+VT_TEST(cockpit_eight_and_128_core_cpus_never_overlap_or_truncate_cores) {
+  // 8-core: all c00..c07 must appear cleanly alongside the Core 0 telemetry line.
+  {
+    const Snapshot s = fake_snapshot(8);
+    const CockpitState state = fake_state();
+    const std::string text = build_cockpit(180, 54, s, state, GlyphMode::Ascii).to_text();
+    for (int i = 0; i < 8; ++i) {
+      VT_CHECK(text.find(std::format("c{:02d}", i)) != std::string::npos);
+    }
+    VT_CHECK(text.find("> Core 0") != std::string::npos);
+  }
+  // 128-core NUMA server: heatmap chunks NUMA nodes cleanly and numeric grid shows c127.
+  {
+    const Snapshot s = fake_snapshot(128);
+    CockpitState state = fake_state();
+    const std::string heat = build_cockpit(180, 54, s, state, GlyphMode::Ascii).to_text();
+    VT_CHECK(heat.find("N0+") != std::string::npos);
+    state.cpu_view = CpuView::Grid;
+    state.workspace = 3;
+    const std::string grid = build_cockpit(180, 54, s, state, GlyphMode::Ascii).to_text();
+    VT_CHECK(grid.find("c127") != std::string::npos);
+  }
 }
