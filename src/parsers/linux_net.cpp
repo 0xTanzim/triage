@@ -1,0 +1,307 @@
+#include "parsers/linux.hpp"
+#include "parsers/linux_internal.hpp"
+
+#include <algorithm>
+#include <array>
+#include <charconv>
+#include <span>
+
+#include "parsers/tokenize.hpp"
+
+namespace vt::parsers {
+using namespace detail;
+namespace {
+
+constexpr SourceId kNetDev{"/proc/net/dev"};
+
+std::optional<std::uint64_t> parse_hex_token(std::string_view token) {
+  std::uint64_t value = 0;
+  const auto result = std::from_chars(token.data(), token.data() + token.size(), value, 16);
+  if (result.ec != std::errc{} || result.ptr != token.data() + token.size()) return std::nullopt;
+  return value;
+}
+
+int hex_digit(char c) noexcept {
+  if (c >= '0' && c <= '9') return c - '0';
+  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+  return -1;
+}
+
+bool decode_hex_bytes(std::string_view text, std::span<std::uint8_t> out) {
+  if (text.size() != out.size() * 2) return false;
+  for (std::size_t i = 0; i < out.size(); ++i) {
+    const int high = hex_digit(text[i * 2]);
+    const int low = hex_digit(text[i * 2 + 1]);
+    if (high < 0 || low < 0) return false;
+    out[i] = static_cast<std::uint8_t>(high * 16 + low);
+  }
+  return true;
+}
+
+std::string format_ipv4(std::span<const std::uint8_t, 4> bytes) {
+  std::string out;
+  for (std::size_t i = 4; i > 0; --i) {
+    if (!out.empty()) out.push_back('.');
+    out += std::to_string(static_cast<unsigned>(bytes[i - 1]));
+  }
+  return out;
+}
+
+std::string format_ipv6_word(std::uint16_t value) {
+  std::array<char, 8> buffer{};
+  const auto result = std::to_chars(buffer.data(), buffer.data() + buffer.size(), value, 16);
+  if (result.ec != std::errc{}) return "0";
+  return std::string(buffer.data(), result.ptr);
+}
+
+std::array<std::uint16_t, 8> ipv6_words(std::span<const std::uint8_t, 16> bytes) noexcept {
+  std::array<std::uint16_t, 8> words{};
+  for (std::size_t group = 0; group < 4; ++group) {
+    const std::size_t off = group * 4;
+    words[group * 2] = static_cast<std::uint16_t>((bytes[off + 3] << 8) | bytes[off + 2]);
+    words[group * 2 + 1] = static_cast<std::uint16_t>((bytes[off + 1] << 8) | bytes[off]);
+  }
+  return words;
+}
+
+std::string format_ipv6(std::span<const std::uint16_t, 8> words) {
+  std::size_t run_start = 8;
+  std::size_t run_length = 0;
+  for (std::size_t i = 0; i < 8;) {
+    if (words[i] != 0) {
+      ++i;
+      continue;
+    }
+    std::size_t end = i;
+    while (end < 8 && words[end] == 0) ++end;
+    if (end - i > run_length) {
+      run_length = end - i;
+      run_start = i;
+    }
+    i = end;
+  }
+  const bool compress = run_length >= 2;
+  std::string out;
+  std::size_t i = 0;
+  while (i < 8) {
+    if (compress && i == run_start) {
+      out += "::";
+      i += run_length;
+      continue;
+    }
+    if (!out.empty() && out.back() != ':') out.push_back(':');
+    out += format_ipv6_word(words[i]);
+    ++i;
+  }
+  return out.empty() ? std::string{"::"} : out;
+}
+
+void present_local_address(TcpSocket& socket) {
+  if (socket.local_address.size() == 8) {
+    std::array<std::uint8_t, 4> bytes{};
+    if (!decode_hex_bytes(socket.local_address, bytes)) return;
+    socket.local_ip = format_ipv4(bytes);
+    socket.bind_any = bytes[0] == 0 && bytes[1] == 0 && bytes[2] == 0 && bytes[3] == 0;
+    socket.bind_loopback = bytes[3] == 127;
+    return;
+  }
+  if (socket.local_address.size() == 32) {
+    std::array<std::uint8_t, 16> bytes{};
+    if (!decode_hex_bytes(socket.local_address, bytes)) return;
+    const auto words = ipv6_words(bytes);
+    socket.local_ip = format_ipv6(words);
+    socket.bind_any = true;
+    socket.bind_loopback = true;
+    for (std::size_t i = 0; i < 8; ++i) {
+      if (words[i] != 0) socket.bind_any = false;
+      if (i < 7 && words[i] != 0) socket.bind_loopback = false;
+    }
+    if (words[7] != 1) socket.bind_loopback = false;
+  }
+}
+
+bool all_zero_hex(std::string_view text) noexcept {
+  if (text.empty()) return false;
+  for (const char c : text) {
+    if (c != '0') return false;
+  }
+  return true;
+}
+
+SocketState tcp_state(std::string_view state) noexcept {
+  if (state == "0A") return SocketState::Listening;
+  if (state == "01") return SocketState::Established;
+  if (state == "02") return SocketState::SynSent;
+  if (state == "03") return SocketState::SynRecv;
+  if (state == "06") return SocketState::TimeWait;
+  if (state == "08") return SocketState::CloseWait;
+  return SocketState::Other;
+}
+
+}  // namespace
+
+Result<NetDev> parse_net_dev(std::string_view text) {
+  if (too_large(text)) return fail(Availability::ParseFailure, kNetDev, "input too large");
+  NetDev out;
+  for (const auto line : split_lines(text)) {
+    if (line.find('|') != std::string_view::npos) continue;
+    const auto colon = line.find(':');
+    if (colon == std::string_view::npos) continue;
+    const auto name = trim(line.substr(0, colon));
+    const auto t = split_ws(line.substr(colon + 1));
+    if (name.empty() || t.size() < 16) continue;
+    NetIfaceStat s;
+    s.name = std::string(name);
+    s.rx_bytes = parse_u64(t[0]).value_or(0);
+    s.rx_packets = parse_u64(t[1]).value_or(0);
+    s.rx_errs = parse_u64(t[2]).value_or(0);
+    s.rx_drop = parse_u64(t[3]).value_or(0);
+    s.tx_bytes = parse_u64(t[8]).value_or(0);
+    s.tx_packets = parse_u64(t[9]).value_or(0);
+    s.tx_errs = parse_u64(t[10]).value_or(0);
+    s.tx_drop = parse_u64(t[11]).value_or(0);
+    out.ifaces.push_back(std::move(s));
+  }
+  if (out.ifaces.empty()) {
+    return fail(Availability::ParseFailure, kNetDev, "no interface lines");
+  }
+  return out;
+}
+
+Result<std::vector<TcpSocket>> parse_proc_net_sockets(std::string_view text, bool udp) {
+  const SourceId id = udp ? SourceId{"/proc/net/udp"} : SourceId{"/proc/net/tcp"};
+  constexpr std::size_t kMaxSocketBytes = 32U << 20;  // 32 MiB streaming cap
+  if (text.size() > kMaxSocketBytes) {
+    return fail(Availability::ParseFailure, id, "input too large");
+  }
+  std::vector<TcpSocket> out;
+  bool saw_header = false;
+  for_each_line(text, [&](std::string_view line) {
+    std::array<std::string_view, 12> t{};
+    const std::size_t nt = split_ws_fixed(line, t);
+    if (!saw_header) {
+      if (nt >= 2 && t[0] == "sl" && t[1] == "local_address") saw_header = true;
+      return;
+    }
+    if (nt < 10) return;
+    const auto colon = t[1].rfind(':');
+    if (colon == std::string_view::npos) return;
+    const auto port = parse_hex_token(t[1].substr(colon + 1));
+    const auto inode = parse_u64(t[9]);
+    if (!port || *port == 0 || *port > 65535) return;
+    if (!inode) return;
+    TcpSocket socket;
+    socket.local_address = std::string(t[1].substr(0, colon));
+    socket.local_port = static_cast<std::uint16_t>(*port);
+    socket.inode = *inode;
+    if (const auto uid = parse_u64(t[7]); uid && *uid <= 0xFFFFFFFFULL) {
+      socket.uid = static_cast<std::uint32_t>(*uid);
+    }
+    socket.udp = udp;
+    if (udp) {
+      const auto remote_colon = t[2].rfind(':');
+      const bool remote_unbound =
+          remote_colon != std::string_view::npos &&
+          t[2].substr(remote_colon + 1) == "0000" &&
+          all_zero_hex(t[2].substr(0, remote_colon));
+      socket.listening = remote_unbound;
+      if (remote_unbound) {
+        socket.state = SocketState::Listening;
+      } else {
+        socket.state = t[3] == "01" ? SocketState::Established : SocketState::Other;
+      }
+    } else {
+      socket.state = tcp_state(t[3]);
+      socket.listening = socket.state == SocketState::Listening;
+    }
+    present_local_address(socket);
+    const auto rcolon = t[2].rfind(':');
+    if (rcolon != std::string_view::npos) {
+      const auto raddr = t[2].substr(0, rcolon);
+      std::uint16_t rport = 0;
+      const auto rport_sv = t[2].substr(rcolon + 1);
+      if (const auto [ptr, ec] =
+              std::from_chars(rport_sv.data(), rport_sv.data() + rport_sv.size(), rport, 16);
+          ec == std::errc{}) {
+        socket.remote_port = rport;
+      }
+      if (raddr.size() == 8) {
+        std::array<std::uint8_t, 4> rbytes{};
+        if (decode_hex_bytes(raddr, rbytes)) socket.remote_ip = format_ipv4(rbytes);
+      } else if (raddr.size() == 32) {
+        std::array<std::uint8_t, 16> rbytes{};
+        if (decode_hex_bytes(raddr, rbytes)) {
+          const auto words = ipv6_words(rbytes);
+          socket.remote_ip = format_ipv6(words);
+        }
+      }
+    }
+    out.push_back(std::move(socket));
+  });
+  if (!saw_header) return fail(Availability::ParseFailure, id, "header missing");
+  return out;
+}
+
+Result<TcpSnmpStats> parse_proc_net_snmp(std::string_view text) {
+  constexpr SourceId id{"/proc/net/snmp"};
+  if (too_large(text)) return fail(Availability::ParseFailure, id, "input too large");
+  std::vector<std::string_view> headers;
+  for (const auto line : split_lines(text)) {
+    const auto t = split_ws(line);
+    if (t.size() < 2 || t[0] != "Tcp:") continue;
+    if (headers.empty()) {
+      headers = t;
+      continue;
+    }
+    TcpSnmpStats out;
+    bool found = false;
+    const std::size_t n = std::min(headers.size(), t.size());
+    for (std::size_t i = 1; i < n; ++i) {
+      if (headers[i] == "RetransSegs") {
+        if (const auto v = parse_u64(t[i])) {
+          out.retrans_segs = *v;
+          found = true;
+        }
+      } else if (headers[i] == "OutSegs") {
+        if (const auto v = parse_u64(t[i])) out.out_segs = *v;
+      }
+    }
+    if (!found) return fail(Availability::ParseFailure, id, "RetransSegs missing");
+    return out;
+  }
+  return fail(Availability::ParseFailure, id, "Tcp line missing");
+}
+
+Result<DefaultRoute> parse_proc_net_route(std::string_view text) {
+  constexpr SourceId id{"/proc/net/route"};
+  if (too_large(text)) return fail(Availability::ParseFailure, id, "input too large");
+  bool first = true;
+  for (const auto line : split_lines(text)) {
+    if (first) { first = false; continue; }
+    const auto t = split_ws(line);
+    if (t.size() < 3) continue;
+    if (t[1] != "00000000") continue;
+    std::array<std::uint8_t, 4> bytes{};
+    if (t[2].size() == 8 && decode_hex_bytes(t[2], bytes)) {
+      return DefaultRoute{std::string(t[0]), format_ipv4(bytes)};
+    }
+  }
+  return fail(Availability::ParseFailure, id, "no default route");
+}
+
+Result<std::vector<std::string>> parse_resolv_conf(std::string_view text) {
+  constexpr SourceId id{"/etc/resolv.conf"};
+  if (too_large(text)) return fail(Availability::ParseFailure, id, "input too large");
+  std::vector<std::string> servers;
+  for (const auto line : split_lines(text)) {
+    const auto t = split_ws(line);
+    if (t.size() >= 2 && t[0] == "nameserver" && !t[1].starts_with('#')) {
+      servers.emplace_back(t[1]);
+      if (servers.size() >= 3) break;
+    }
+  }
+  return servers;
+}
+
+}  // namespace vt::parsers

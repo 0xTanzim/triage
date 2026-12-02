@@ -26,14 +26,14 @@ struct DirCloser {
 };
 using UniqueDir = std::unique_ptr<DIR, DirCloser>;
 
-UniqueFd open_proc_dir();
+[[nodiscard]] UniqueFd open_proc_dir();
 
-Result<std::string> read_proc_entry(int dirfd, std::string_view name, SourceId id);
+[[nodiscard]] Result<std::string> read_proc_entry(int dirfd, std::string_view name, SourceId id);
 
 #if TRIAGE_HAS_GENERATOR
-std::generator<Pid> enumerate_pids();
+[[nodiscard]] std::generator<Pid> enumerate_pids();
 #else
-std::vector<Pid> enumerate_pids();
+[[nodiscard]] std::vector<Pid> enumerate_pids();
 #endif
 
 }  // namespace vt::platform

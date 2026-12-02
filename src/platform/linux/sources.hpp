@@ -17,15 +17,15 @@
 
 namespace vt::linux_sources {
 
-Metric<CpuStat> cpu_stat();
-Metric<CpuInfo> cpu_info();
-Metric<std::map<int, int>> numa_nodes();
-Metric<std::map<int, int>> numa_nodes_at(std::string_view sys_root);
-Metric<std::set<int>> cpu_cpuset();
-Metric<std::set<int>> cpu_cpuset_at(std::string_view cgroup_root);
+[[nodiscard]] Metric<CpuStat> cpu_stat();
+[[nodiscard]] Metric<CpuInfo> cpu_info();
+[[nodiscard]] Metric<std::map<int, int>> numa_nodes();
+[[nodiscard]] Metric<std::map<int, int>> numa_nodes_at(std::string_view sys_root);
+[[nodiscard]] Metric<std::set<int>> cpu_cpuset();
+[[nodiscard]] Metric<std::set<int>> cpu_cpuset_at(std::string_view cgroup_root);
 // Exposed so the /proc/self/cgroup resolution can be tested with fixture text.
-Metric<std::set<int>> cpu_cpuset_from(std::string_view cgroup_root,
-                                      std::string_view self_cgroup);
+[[nodiscard]] Metric<std::set<int>> cpu_cpuset_from(std::string_view cgroup_root,
+                                                    std::string_view self_cgroup);
 
 // Timing one cpufreq read distinguishes a healthy sysfs from the multi-second
 // stalls seen on very large EPYC/Threadripper hosts.

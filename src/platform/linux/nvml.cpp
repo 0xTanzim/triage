@@ -5,10 +5,16 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstdint>
 #include <cstdlib>
+#include <limits>
+#include <numeric>
 #include <string>
+#include <type_traits>
 #include <unordered_map>
+
+#include "compat/features.hpp"
 
 namespace vt::linux_sources {
 namespace {
@@ -31,13 +37,13 @@ struct NvmlMemory {
 };
 
 struct NvmlPciInfo {
-  char busIdLegacy[16];
+  std::array<char, 16> busIdLegacy;
   unsigned int domain;
   unsigned int bus;
   unsigned int device;
   unsigned int pciDeviceId;
   unsigned int pciSubSystemId;
-  char busId[32];
+  std::array<char, 32> busId;
 };
 
 struct NvmlProcessInfoV3 {
@@ -59,8 +65,9 @@ constexpr unsigned int kNvmlClockGraphics = 0;
 constexpr unsigned int kNvmlClockMem = 2;
 
 template <class T>
+  requires(sizeof(T) == sizeof(void*) && std::is_trivially_copyable_v<T>)
 T symbol(void* library, const char* name) {
-  return reinterpret_cast<T>(::dlsym(library, name));
+  return std::bit_cast<T>(::dlsym(library, name));  // NOLINT(bugprone-bitwise-pointer-cast)
 }
 
 // One library load for the whole process. The vendor library maps roughly
@@ -238,7 +245,7 @@ Metric<std::vector<GpuInfo>> nvml_gpus() {
       if (s.pci_info != nullptr) {
         NvmlPciInfo pci{};
         if (s.pci_info(device, &pci) == kNvmlSuccess) {
-          info.pci_slot = normalize_pci_bus_id(pci.busId);
+          info.pci_slot = normalize_pci_bus_id(pci.busId.data());
         }
       }
       if (s.utilization != nullptr) {
@@ -363,7 +370,7 @@ Metric<std::vector<GpuProcessSample>> nvml_gpu_processes() {
     if (s.pci_info != nullptr) {
       NvmlPciInfo pci{};
       if (s.pci_info(device, &pci) == kNvmlSuccess) {
-        pci_slot = normalize_pci_bus_id(pci.busId);
+        pci_slot = normalize_pci_bus_id(pci.busId.data());
       }
     }
 
@@ -388,7 +395,12 @@ Metric<std::vector<GpuProcessSample>> nvml_gpu_processes() {
             existing.type = "Gfx+Comp";
           }
           if (mem > 0 && mem != ~0ULL) {
-            existing.vram_bytes = existing.vram_bytes.value_or(0) + static_cast<std::uint64_t>(mem);
+            const auto prev = existing.vram_bytes.value_or(0);
+            const auto add = static_cast<std::uint64_t>(mem);
+            existing.vram_bytes =
+                prev > std::numeric_limits<std::uint64_t>::max() - add
+                    ? std::numeric_limits<std::uint64_t>::max()
+                    : prev + add;
           }
         }
       };

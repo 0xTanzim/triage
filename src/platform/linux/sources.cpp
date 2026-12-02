@@ -21,6 +21,7 @@
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 #include "parsers/linux.hpp"
@@ -105,9 +106,17 @@ std::string pci_device_name(std::string_view vendor_id, std::string_view device_
   const std::string device = lower_hex(device_id.starts_with("0x") ? device_id.substr(2)
                                                                   : device_id);
   if (vendor.size() != 4 || device.size() != 4) return {};
+  std::uint32_t key = 0;
+  std::uint16_t v_num = 0;
+  std::uint16_t d_num = 0;
+  if (std::from_chars(vendor.data(), vendor.data() + vendor.size(), v_num, 16).ec != std::errc{} ||
+      std::from_chars(device.data(), device.data() + device.size(), d_num, 16).ec != std::errc{}) {
+    return {};
+  }
+  key = (static_cast<std::uint32_t>(v_num) << 16) | d_num;
   static std::mutex cache_mutex;
-  static std::map<std::string, std::string> cache;
-  const std::string key = vendor + ":" + device;
+  static std::unordered_map<std::uint32_t, std::string> cache;
+  constexpr std::size_t kMaxPciCacheEntries = 512;
   {
     const std::lock_guard lock(cache_mutex);
     if (const auto it = cache.find(key); it != cache.end()) return it->second;
@@ -139,6 +148,7 @@ std::string pci_device_name(std::string_view vendor_id, std::string_view device_
     if (!found.empty()) break;
   }
   const std::lock_guard lock(cache_mutex);
+  if (cache.size() >= kMaxPciCacheEntries) cache.clear();
   cache.emplace(key, found);
   return found;
 }

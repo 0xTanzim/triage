@@ -48,12 +48,15 @@ int proc_dir_fd() {
 Result<bool> read_proc_pid_into(Pid pid, std::string_view suffix, std::string& out, SourceId id) {
   const int pfd = proc_dir_fd();
   if (pfd < 0) return fail(Availability::NotExposed, id, "/proc unavailable");
-  char rel[48];
-  const auto num = std::to_chars(rel, rel + sizeof rel - suffix.size() - 1, pid.v);
+  if (out.capacity() > 65536) {
+    std::string{}.swap(out);
+  }
+  std::array<char, 48> rel{};
+  const auto num = std::to_chars(rel.data(), rel.data() + rel.size() - suffix.size() - 1, pid.v);
   if (num.ec != std::errc{}) return fail(Availability::TransientFailure, id, "bad pid");
   std::memcpy(num.ptr, suffix.data(), suffix.size());
   num.ptr[suffix.size()] = '\0';
-  const int fd = ::openat(pfd, rel, O_RDONLY | O_CLOEXEC);
+  const int fd = ::openat(pfd, rel.data(), O_RDONLY | O_CLOEXEC);
   if (fd < 0) {
     const int err = errno;
     Availability why = Availability::TransientFailure;
@@ -129,12 +132,12 @@ Metric<ProcessScan> processes() {
       ++scan.dropped;
       continue;
     }
-    char relative[32];
-    const auto number = std::to_chars(relative, relative + sizeof relative - 6, pid.v);
+    std::array<char, 32> relative{};
+    const auto number = std::to_chars(relative.data(), relative.data() + relative.size() - 6, pid.v);
     if (number.ec != std::errc{}) continue;
     char* end = number.ptr;
     std::memcpy(end, "/stat", 6);  // includes the terminator
-    const int fd = ::openat(dir.get(), relative, O_RDONLY | O_CLOEXEC);
+    const int fd = ::openat(dir.get(), relative.data(), O_RDONLY | O_CLOEXEC);
     if (fd < 0) continue;  // vanished mid-scan
     ssize_t n = 0;
     do {
@@ -155,12 +158,12 @@ Metric<ProcessScan> processes() {
 std::optional<std::int32_t> process_uid(Pid pid) {
   const int pfd = proc_dir_fd();
   if (pfd < 0) return std::nullopt;
-  char name[24];
-  const auto res = std::to_chars(name, name + sizeof name - 1, pid.v);
+  std::array<char, 24> name{};
+  const auto res = std::to_chars(name.data(), name.data() + name.size() - 1, pid.v);
   if (res.ec != std::errc{}) return std::nullopt;
   *res.ptr = '\0';
   struct stat dir_stat {};
-  if (::fstatat(pfd, name, &dir_stat, 0) != 0) return std::nullopt;
+  if (::fstatat(pfd, name.data(), &dir_stat, 0) != 0) return std::nullopt;
   return static_cast<std::int32_t>(dir_stat.st_uid);
 }
 
@@ -283,11 +286,11 @@ Metric<ProcessFds> process_fds(Pid pid) {
   ProcessFds out;
   const int pfd = proc_dir_fd();
   if (pfd < 0) return Metric<ProcessFds>::absent(Availability::NotExposed, kPidFds);
-  char rel[32];
-  const auto num = std::to_chars(rel, rel + sizeof rel - 4, pid.v);
+  std::array<char, 32> rel{};
+  const auto num = std::to_chars(rel.data(), rel.data() + rel.size() - 4, pid.v);
   if (num.ec != std::errc{}) return Metric<ProcessFds>::absent(Availability::TransientFailure, kPidFds);
   std::memcpy(num.ptr, "/fd", 4);
-  const int dir_fd_raw = ::openat(pfd, rel, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  const int dir_fd_raw = ::openat(pfd, rel.data(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
   platform::UniqueDir guard(dir_fd_raw >= 0 ? ::fdopendir(dir_fd_raw) : nullptr);
   if (!guard) {
     const int err = errno;
@@ -304,11 +307,11 @@ Metric<ProcessFds> process_fds(Pid pid) {
     if (name == "." || name == "..") continue;
     if (out.count < 65535) ++out.count;
     if (out.socket_inodes.size() >= 4096 && out.drm_fds.size() >= 16) continue;
-    char target[128]{};
-    const ssize_t n = dir_fd >= 0 ? ::readlinkat(dir_fd, ent->d_name, target, sizeof target - 1)
+    std::array<char, 128> target{};
+    const ssize_t n = dir_fd >= 0 ? ::readlinkat(dir_fd, ent->d_name, target.data(), target.size() - 1)
                                   : -1;
     if (n <= 0) continue;
-    const std::string_view link(target, static_cast<std::size_t>(n));
+    const std::string_view link(target.data(), static_cast<std::size_t>(n));
     constexpr std::string_view kSocket = "socket:[";
     if (link.starts_with(kSocket) && link.back() == ']' && out.socket_inodes.size() < 4096) {
       const auto inode = parse_u64(link.substr(kSocket.size(), link.size() - kSocket.size() - 1));

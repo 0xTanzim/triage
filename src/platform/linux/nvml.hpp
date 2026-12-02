@@ -9,7 +9,7 @@
 
 namespace vt::linux_sources {
 
-Metric<std::vector<GpuInfo>> nvml_gpus();
-Metric<std::vector<GpuProcessSample>> nvml_gpu_processes();
+[[nodiscard]] Metric<std::vector<GpuInfo>> nvml_gpus();
+[[nodiscard]] Metric<std::vector<GpuProcessSample>> nvml_gpu_processes();
 
 }  // namespace vt::linux_sources
