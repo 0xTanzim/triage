@@ -245,23 +245,57 @@ struct CpuInfo {
   return res.ec == std::errc{} ? port : std::uint16_t{0};
 }
 
-[[nodiscard]] inline constexpr bool is_watcher_process(std::string_view name) {
-  constexpr std::array<std::string_view, 18> kWatchers{
-      "npm",      "pnpm",       "yarn",         "bun",          "nodemon",    "tsx",
-      "vite",     "cargo-watch","watchexec",    "air",          "make",       "ninja",
-      "pm2",      "PM2",        "supervisord",  "gunicorn",     "s6-supervise","runsv"};
+[[nodiscard]] inline bool is_watcher_process(std::string_view name) {
+  if (name.empty()) return false;
+  std::string lower;
+  lower.reserve(name.size());
+  for (const char c : name) {
+    lower.push_back(c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c);
+  }
+  // Pattern-based supervisor / reloader / FPM detection (language-agnostic).
+  for (const std::string_view pat : {"watch", "reload", "supervis", "-fpm"}) {
+    if (lower.find(pat) != std::string::npos) return true;
+  }
+  // Versioned or comm-rewritten managers (e.g. "PM2 v5.3.0: Go", "php-fpm8.2", "gunicorn3").
+  for (const std::string_view prefix :
+       {"pm2", "gunicorn", "uvicorn", "hypercorn", "php-fpm", "s6-", "celery", "gradle"}) {
+    if (lower.starts_with(prefix)) return true;
+  }
+  static constexpr auto kWatchers = std::to_array<std::string_view>({
+      // JS / TS
+      "npm", "pnpm", "yarn", "bun", "deno", "tsx", "tsup", "vite", "turbo", "nx",
+      "forever", "node-dev", "ts-node-dev",
+      // Go
+      "air", "reflex", "compiledaemon", "realize", "modd", "wgo",
+      // Rust
+      "bacon", "trunk", "dx", "systemfd", "catflap",
+      // Python
+      "daphne", "honcho", "circusd", "hupper", "uwsgi",
+      // JVM / Ruby / PHP / Elixir / .NET / Build
+      "mvn", "mvnw", "gradlew", "sbt", "mill", "puma", "unicorn", "foreman",
+      "overmind", "rerun", "guard", "frankenphp", "mix",
+      // General / Infra
+      "entr", "tilt", "skaffold", "make", "ninja", "just", "bazel", "buck2",
+      "runsv", "supervise", "monit"});
   for (const auto candidate : kWatchers) {
-    if (name == candidate) return true;
+    if (lower == candidate) return true;
   }
   return false;
 }
 
-[[nodiscard]] inline constexpr bool is_watcher_stop_process(std::string_view name) {
-  constexpr std::array<std::string_view, 12> kStops{
-      "bash", "zsh", "fish", "tmux", "screen", "sshd", "systemd",
-      "init", "login", "gnome-terminal", "ptyxis", "kgx"};
+[[nodiscard]] inline bool is_watcher_stop_process(std::string_view name) {
+  std::string lower;
+  lower.reserve(name.size());
+  for (const char c : name) {
+    lower.push_back(c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c);
+  }
+  static constexpr auto kStops = std::to_array<std::string_view>({
+      "sh",       "dash",    "ash",      "bash",           "zsh",       "fish",
+      "tmux",     "tmux: server", "screen", "sshd",        "systemd",   "init",
+      "login",    "su",      "sudo",     "gnome-terminal", "ptyxis",    "kgx",
+      "alacritty","kitty",   "wezterm",  "kubelet"});
   for (const auto candidate : kStops) {
-    if (name == candidate) return true;
+    if (lower == candidate) return true;
   }
   return false;
 }

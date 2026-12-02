@@ -69,7 +69,7 @@ std::vector<ProcTarget> build_tree_targets(const Snapshot& snapshot, Pid owner_p
     if (parent_it == by_pid.end()) break;
     const auto& ancestor = *parent_it->second;
     if (is_watcher_stop_process(ancestor.name)) break;
-    if (is_watcher_process(ancestor.name)) {
+    if (is_watcher_process(ancestor.name) || ancestor.name == current->second->name) {
       root = parent;
       break;
     }

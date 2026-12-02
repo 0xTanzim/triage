@@ -295,7 +295,7 @@ void collect_ports(Snapshot& s, Baselines& baselines, const CollectOptions& opti
         const auto* ancestor = find_proc(parent);
         if (ancestor == nullptr) break;
         if (is_watcher_stop_process(ancestor->name)) break;
-        if (is_watcher_process(ancestor->name)) {
+        if (is_watcher_process(ancestor->name) || ancestor->name == proc->name) {
           row.parent = std::format("\u2190 {} (+{})", ancestor->name, descendant_count(parent));
           break;
         }

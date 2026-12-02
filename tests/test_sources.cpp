@@ -312,8 +312,24 @@ VT_TEST(environment_composes_nested_container_and_vm_detail) {
 }
 
 VT_TEST(watcher_classification_includes_server_process_managers) {
+  // JS/TS, PM2 comm-rewrites, Go, Rust, Python, JVM, Ruby, PHP, Elixir, pattern matching
   VT_CHECK(is_watcher_process("pm2"));
+  VT_CHECK(is_watcher_process("PM2 v5.3.0: Go"));
   VT_CHECK(is_watcher_process("supervisord"));
-  VT_CHECK(is_watcher_process("gunicorn"));
+  VT_CHECK(is_watcher_process("gunicorn3"));
+  VT_CHECK(is_watcher_process("uvicorn"));
   VT_CHECK(is_watcher_process("s6-supervise"));
+  VT_CHECK(is_watcher_process("php-fpm8.2"));
+  VT_CHECK(is_watcher_process("GradleDaemon"));
+  VT_CHECK(is_watcher_process("CompileDaemon"));
+  VT_CHECK(is_watcher_process("reflex"));
+  VT_CHECK(is_watcher_process("bacon"));
+  VT_CHECK(is_watcher_process("puma"));
+  VT_CHECK(is_watcher_process("mix"));
+  VT_CHECK(is_watcher_process("custom-hot-reload"));
+  VT_CHECK(is_watcher_process("file-watcher"));
+  VT_CHECK(!is_watcher_process("postgres"));
+  VT_CHECK(!is_watcher_process("nginx"));
+  VT_CHECK(is_watcher_stop_process("sh"));
+  VT_CHECK(is_watcher_stop_process("kubelet"));
 }
