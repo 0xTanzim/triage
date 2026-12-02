@@ -1,0 +1,21 @@
+---
+Checks: >
+  -*,
+  bugprone-*,
+  concurrency-*,
+  modernize-use-nullptr,
+  modernize-use-override,
+  modernize-use-using,
+  modernize-loop-convert,
+  modernize-make-unique,
+  modernize-make-shared,
+  modernize-deprecated-headers,
+  performance-*,
+  -bugprone-easily-swappable-parameters,
+  -bugprone-unchecked-optional-access,
+  -concurrency-mt-unsafe
+HeaderFilterRegex: '^src/.*\.(hpp|h)$'
+CheckOptions:
+  - key: performance-for-range-copy.WarnOnAllAutoCopies
+    value: true
+...
