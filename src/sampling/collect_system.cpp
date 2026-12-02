@@ -12,9 +12,11 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <format>
 #include <limits>
 #include <map>
@@ -27,6 +29,11 @@
 #include <unordered_set>
 #include <utility>
 #include <vector>
+#include "compat/features.hpp"
+#if TRIAGE_HAS_FLAT_MAP
+#include <flat_map>
+#include <flat_set>
+#endif
 
 #include "parsers/tokenize.hpp"
 #include "platform/fd.hpp"
@@ -38,7 +45,7 @@ using namespace collect_internal;
 namespace {
 
 bool virtual_iface(std::string_view name) {
-  static constexpr std::string_view kPrefixes[] = {
+  static constexpr std::array<std::string_view, 10> kPrefixes{
       "veth", "docker", "br-", "virbr", "tun", "tap", "wg", "dummy", "vmnet", "cni"};
   for (const auto prefix : kPrefixes) {
     if (name.starts_with(prefix)) return true;
@@ -46,10 +53,10 @@ bool virtual_iface(std::string_view name) {
   return false;
 }
 bool pseudo_fs(std::string_view type) {
-  static constexpr std::string_view kPseudo[] = {
-      "proc",    "sysfs",   "devtmpfs", "devpts",   "tmpfs",    "cgroup",
-      "cgroup2", "securityfs", "debugfs", "tracefs", "pstore",   "bpf",
-      "configfs", "mqueue", "hugetlbfs", "fusectl", "autofs",   "ramfs",
+  static constexpr std::array<std::string_view, 23> kPseudo{
+      "proc",     "sysfs",    "devtmpfs",   "devpts",     "tmpfs",       "cgroup",
+      "cgroup2",  "securityfs", "debugfs",  "tracefs",    "pstore",      "bpf",
+      "configfs", "mqueue",   "hugetlbfs",  "fusectl",    "autofs",      "ramfs",
       "efivarfs", "binfmt_misc", "rpc_pipefs", "selinuxfs", "nsfs"};
   for (const auto t : kPseudo) {
     if (type == t) return true;
@@ -176,8 +183,8 @@ std::string device_basename(std::string_view device) {
 void collect_system(Snapshot& s, Baselines& baselines) {
   SystemInfo info;
   if (baselines.cached_hostname.empty()) {
-    char host[256]{};
-    if (::gethostname(host, sizeof host) == 0) baselines.cached_hostname = host;
+    std::array<char, 256> host{};
+    if (::gethostname(host.data(), host.size()) == 0) baselines.cached_hostname = host.data();
   }
   info.hostname = baselines.cached_hostname;
 
@@ -303,7 +310,11 @@ void collect_cpu(Snapshot& s, Baselines& baselines) {
   // Node count is only reported when every online CPU could be mapped; a
   // partial map would understate the machine.
   bool all_mapped = !sample.cores.empty();
+#if TRIAGE_HAS_FLAT_MAP
+  std::flat_set<int> nodes;
+#else
   std::set<int> nodes;
+#endif
   for (const auto& core : sample.cores) {
     if (!core.numa_node.has_value()) {
       all_mapped = false;
@@ -410,8 +421,13 @@ void collect_disks(Snapshot& s, Baselines& baselines, const CollectOptions& opti
   }
 
   const auto stats = linux_sources::diskstats();
+#if TRIAGE_HAS_FLAT_MAP
+  std::flat_map<std::string, const DiskStat*> current;
+  std::flat_map<std::string, const DiskStat*> previous;
+#else
   std::map<std::string, const DiskStat*> current;
   std::map<std::string, const DiskStat*> previous;
+#endif
   if (stats.available()) {
     for (const auto& d : stats->devices) current[d.name] = &d;
     if (baselines.valid && baselines.disks) {
@@ -535,23 +551,26 @@ void collect_network(Snapshot& s, Baselines& baselines, const CollectOptions& op
         if (it->ifa_addr == nullptr) continue;
         auto& entry = baselines.net_identity[it->ifa_name];
         if (it->ifa_addr->sa_family == AF_INET) {
-          char buf[INET_ADDRSTRLEN]{};
-          const auto* addr = reinterpret_cast<const sockaddr_in*>(it->ifa_addr);
-          if (::inet_ntop(AF_INET, &addr->sin_addr, buf, sizeof buf) != nullptr) {
-            entry.ipv4 = buf;
+          std::array<char, INET_ADDRSTRLEN> buf{};
+          sockaddr_in addr{};
+          std::memcpy(&addr, it->ifa_addr, sizeof addr);
+          if (::inet_ntop(AF_INET, &addr.sin_addr, buf.data(), buf.size()) != nullptr) {
+            entry.ipv4 = buf.data();
           }
         } else if (it->ifa_addr->sa_family == AF_INET6) {
-          char buf[INET6_ADDRSTRLEN]{};
-          const auto* addr = reinterpret_cast<const sockaddr_in6*>(it->ifa_addr);
-          if (::inet_ntop(AF_INET6, &addr->sin6_addr, buf, sizeof buf) != nullptr) {
-            entry.ipv6 = buf;
+          std::array<char, INET6_ADDRSTRLEN> buf{};
+          sockaddr_in6 addr{};
+          std::memcpy(&addr, it->ifa_addr, sizeof addr);
+          if (::inet_ntop(AF_INET6, &addr.sin6_addr, buf.data(), buf.size()) != nullptr) {
+            entry.ipv6 = buf.data();
           }
         } else if (it->ifa_addr->sa_family == AF_PACKET) {
-          const auto* addr = reinterpret_cast<const sockaddr_ll*>(it->ifa_addr);
-          if (addr->sll_halen == 6) {
+          sockaddr_ll addr{};
+          std::memcpy(&addr, it->ifa_addr, sizeof addr);
+          if (addr.sll_halen == 6) {
             entry.mac = std::format("{:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
-                                    addr->sll_addr[0], addr->sll_addr[1], addr->sll_addr[2],
-                                    addr->sll_addr[3], addr->sll_addr[4], addr->sll_addr[5]);
+                                    addr.sll_addr[0], addr.sll_addr[1], addr.sll_addr[2],
+                                    addr.sll_addr[3], addr.sll_addr[4], addr.sll_addr[5]);
           }
         }
       }

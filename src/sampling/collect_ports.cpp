@@ -25,6 +25,10 @@
 #include <unordered_set>
 #include <utility>
 #include <vector>
+#include "compat/features.hpp"
+#if TRIAGE_HAS_FLAT_MAP
+#include <flat_map>
+#endif
 
 #include "parsers/tokenize.hpp"
 #include "platform/fd.hpp"
@@ -65,7 +69,11 @@ void collect_ports(Snapshot& s, Baselines& baselines, const CollectOptions& opti
     int time_wait{0};
     int close_wait{0};
   };
+#if TRIAGE_HAS_FLAT_MAP
+  std::flat_map<std::pair<std::uint16_t, bool>, Counts> counts;
+#else
   std::map<std::pair<std::uint16_t, bool>, Counts> counts;
+#endif
   TcpHealthStats tcp_health = s.tcp_health.value_or(TcpHealthStats{});
   std::unordered_map<std::uint64_t, const TcpSocket*> listening;
   for (const auto& socket : *sockets) {
@@ -205,8 +213,27 @@ void collect_ports(Snapshot& s, Baselines& baselines, const CollectOptions& opti
     return count;
   };
 
+  struct PortMergeKey {
+    std::uint16_t port{0};
+    std::int32_t pid{0};
+    bool udp{false};
+    bool mapped{false};
+    std::string_view label;
+    bool operator==(const PortMergeKey&) const = default;
+  };
+  struct PortMergeHash {
+    std::size_t operator()(const PortMergeKey& k) const noexcept {
+      std::size_t h = std::hash<std::uint16_t>{}(k.port);
+      h ^= std::hash<std::int32_t>{}(k.pid) + 0x9e3779b9U + (h << 6) + (h >> 2);
+      h ^= std::hash<std::string_view>{}(k.label) + 0x9e3779b9U + (h << 6) + (h >> 2);
+      h ^= static_cast<std::size_t>((k.udp ? 2U : 0U) | (k.mapped ? 1U : 0U));
+      return h;
+    }
+  };
+
   std::vector<PortSample> rows;
-  std::unordered_map<std::string, std::size_t> index_of;
+  rows.reserve(listening.size());
+  std::unordered_map<PortMergeKey, std::size_t, PortMergeHash> index_of;
   for (const auto& [inode, socket] : listening) {
     (void)inode;
     PortSample row;
@@ -216,10 +243,7 @@ void collect_ports(Snapshot& s, Baselines& baselines, const CollectOptions& opti
     row.bind_address = socket->local_ip;
     row.bind_any = socket->bind_any;
     row.bind_loopback = socket->bind_loopback;
-    row.hidden_default = row.port >= 32768 || row.port == 53 || row.port == 68 ||
-                         row.port == 123 || row.port == 323 || row.port == 631 ||
-                         row.port == 1900 || row.port == 5353 || row.port == 5355 ||
-                         row.port == 3702 || row.port == 27500;
+    row.hidden_default = is_hidden_default_port(row.port);
     const auto owner = owner_by_inode.find(socket->inode);
     if (owner != owner_by_inode.end()) {
       const auto& detail = *owner->second;
@@ -313,13 +337,25 @@ void collect_ports(Snapshot& s, Baselines& baselines, const CollectOptions& opti
     }
     // IPv4/IPv6 duplicates, and multiple sockets of one service, are one row
     // with a socket count. Exposure merges upward: any wildcard bind wins.
-    const std::string key = std::format(
-        "{}:{}:{}:{}:{}", row.udp, row.port, row.mapped ? row.pid.v : 0,
-        row.mapped ? row.container : row.user, row.mapped ? "m" : "p");
+    const PortMergeKey key{
+        row.port,
+        row.mapped ? row.pid.v : 0,
+        row.udp,
+        row.mapped,
+        row.mapped ? std::string_view{row.container} : std::string_view{row.user},
+    };
     const auto existing = index_of.find(key);
     if (existing == index_of.end()) {
-      index_of.emplace(key, rows.size());
       rows.push_back(std::move(row));
+      const PortMergeKey stable_key{
+          rows.back().port,
+          rows.back().mapped ? rows.back().pid.v : 0,
+          rows.back().udp,
+          rows.back().mapped,
+          rows.back().mapped ? std::string_view{rows.back().container}
+                             : std::string_view{rows.back().user},
+      };
+      index_of.emplace(stable_key, rows.size() - 1);
     } else {
       auto& merged = rows[existing->second];
       ++merged.sockets;
@@ -355,16 +391,46 @@ void collect_ports(Snapshot& s, Baselines& baselines, const CollectOptions& opti
       }
     }
     std::unordered_map<std::uint64_t, const ProcessSample*> owner_of_active;
-    for (const auto& process : processes->all) {
-      if (process.kernel_thread) continue;
-      const auto fds = linux_sources::process_fds(process.pid);
-      if (!fds.available()) continue;
-      for (const auto inode : fds->socket_inodes) {
-        if (active_by_inode.contains(inode)) owner_of_active.emplace(inode, &process);
+    // Reuse cached process_details socket inodes before falling back to live fd walks.
+    for (const auto& [pkey, detail] : baselines.process_details) {
+      (void)pkey;
+      if (detail.socket_inodes.empty()) continue;
+      const auto pit = by_pid.find(detail.pid.v);
+      if (pit == by_pid.end() || pit->second->starttime != detail.starttime) continue;
+      for (const auto inode : detail.socket_inodes) {
+        if (active_by_inode.contains(inode)) owner_of_active.emplace(inode, pit->second);
       }
     }
+    if (owner_of_active.size() < active_by_inode.size()) {
+      for (const auto& process : processes->all) {
+        if (process.kernel_thread) continue;
+        const auto fds = linux_sources::process_fds(process.pid);
+        if (!fds.available()) continue;
+        for (const auto inode : fds->socket_inodes) {
+          if (active_by_inode.contains(inode)) owner_of_active.try_emplace(inode, &process);
+        }
+      }
+    }
+    struct ConnMergeKey {
+      std::int32_t pid{0};
+      std::uint16_t remote_port{0};
+      SocketState state{SocketState::Other};
+      bool udp{false};
+      std::string_view remote_ip;
+      bool operator==(const ConnMergeKey&) const = default;
+    };
+    struct ConnMergeHash {
+      std::size_t operator()(const ConnMergeKey& k) const noexcept {
+        std::size_t h = std::hash<std::int32_t>{}(k.pid);
+        h ^= std::hash<std::uint16_t>{}(k.remote_port) + 0x9e3779b9U + (h << 6) + (h >> 2);
+        h ^= std::hash<std::string_view>{}(k.remote_ip) + 0x9e3779b9U + (h << 6) + (h >> 2);
+        h ^= static_cast<std::size_t>(k.state) << 1 | (k.udp ? 1U : 0U);
+        return h;
+      }
+    };
     std::vector<ConnectionSample> conns;
-    std::unordered_map<std::string, std::size_t> conn_idx;
+    conns.reserve(sockets->size());
+    std::unordered_map<ConnMergeKey, std::size_t, ConnMergeHash> conn_idx;
     for (const auto& socket : *sockets) {
       if (socket.listening) continue;
       if (socket.state != SocketState::Established && socket.state != SocketState::CloseWait &&
@@ -388,12 +454,14 @@ void collect_ports(Snapshot& s, Baselines& baselines, const CollectOptions& opti
       } else {
         c.process = socket.uid == 0 ? "root (perm)" : "unmapped";
       }
-      const std::string ckey = std::format(
-          "{}:{}:{}:{}:{}", c.pid.v, c.udp, static_cast<int>(c.state), c.remote_ip, c.remote_port);
+      const ConnMergeKey ckey{c.pid.v, c.remote_port, c.state, c.udp, c.remote_ip};
       const auto found = conn_idx.find(ckey);
       if (found == conn_idx.end()) {
-        conn_idx.emplace(ckey, conns.size());
         conns.push_back(std::move(c));
+        const ConnMergeKey stable_ckey{conns.back().pid.v, conns.back().remote_port,
+                                       conns.back().state, conns.back().udp,
+                                       conns.back().remote_ip};
+        conn_idx.emplace(stable_ckey, conns.size() - 1);
       } else {
         ++conns[found->second].count;
       }

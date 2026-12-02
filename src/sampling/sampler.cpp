@@ -3,8 +3,8 @@
 #include <sys/eventfd.h>
 #include <unistd.h>
 
-#include <cerrno>
 #include <algorithm>
+#include <cerrno>
 #include <condition_variable>
 #include <cstdint>
 #include <utility>
@@ -15,10 +15,11 @@ struct Sampler::Shared {
   ~Shared() {
     if (notify_fd >= 0) ::close(notify_fd);
   }
-  int notify_fd{-1};  // owned here so a detached worker cannot write a closed fd
+  int notify_fd{-1};
+  CollectStopFn collect;
   mutable std::mutex mutex;
-  std::condition_variable request_cv;
-  std::condition_variable done_cv;
+  std::condition_variable_any request_cv;
+  std::condition_variable_any done_cv;
   std::shared_ptr<const Snapshot> latest;
   Baselines baselines;
   bool busy{false};
@@ -37,34 +38,39 @@ SamplerOptions make_sampler_options(std::int64_t interval_ms) {
   SamplerOptions options;
   options.interval = interval;
   options.deadline = std::chrono::milliseconds{std::min<std::int64_t>(interval_ms * 3, 2000)};
-  // The expensive sources (a /proc scan, the hwmon walk) are refreshed on their
-  // own cadence; the panels say how old their value is instead of pretending.
   options.collect.process_period =
       std::clamp(interval * 5, std::chrono::milliseconds{2000}, std::chrono::milliseconds{15000});
   options.collect.sensor_period =
       std::clamp(interval * 10, std::chrono::milliseconds{10000}, std::chrono::milliseconds{60000});
-  // Sensors feed the dashboard's one-row strip; the walk runs on its own
-  // period, so the cost stays off the fast tick.
   options.collect.include_sensors = true;
   return options;
 }
 
 Sampler::Sampler(SamplerOptions options, CollectFn fn)
-    : options_(options),
-      collect_(std::move(fn)),
-      shared_(std::make_shared<Shared>()) {
+    : options_(options), shared_(std::make_shared<Shared>()) {
   shared_->notify_fd = ::eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
-  if (!collect_) {
+  if (fn) {
+    shared_->collect = [fn = std::move(fn)](Baselines& baselines, const std::stop_token&) mutable {
+      return fn(baselines);
+    };
+  } else {
     const CollectOptions collect_options = options_.collect;
-    auto shared = shared_;
-    collect_ = [collect_options, shared = std::move(shared)](Baselines& baselines) {
-      baselines.collect_connections = shared->collect_connections.load(std::memory_order_relaxed);
-      baselines.collect_gpu_processes =
-          shared->collect_gpu_processes.load(std::memory_order_relaxed);
-      baselines.disable_gpu = shared->disable_gpu.load(std::memory_order_relaxed);
+    std::weak_ptr<Shared> weak = shared_;
+    shared_->collect = [collect_options, weak](Baselines& baselines, const std::stop_token&) {
+      if (const auto s = weak.lock()) {
+        baselines.collect_connections = s->collect_connections.load(std::memory_order_relaxed);
+        baselines.collect_gpu_processes = s->collect_gpu_processes.load(std::memory_order_relaxed);
+        baselines.disable_gpu = s->disable_gpu.load(std::memory_order_relaxed);
+      }
       return collect(collect_options, baselines);
     };
   }
+}
+
+Sampler::Sampler(SamplerOptions options, CollectStopFn fn)
+    : options_(options), shared_(std::make_shared<Shared>()) {
+  shared_->notify_fd = ::eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+  shared_->collect = std::move(fn);
 }
 
 void Sampler::set_collect_connections(bool enabled) {
@@ -82,56 +88,47 @@ Sampler::~Sampler() { stop(); }
 void Sampler::start() {
   if (started_) return;
   started_ = true;
-  auto shared = shared_;
-  auto collect_fn = collect_;
-  SamplerOptions options = options_;
-  worker_ = std::thread([shared, collect_fn = std::move(collect_fn)]() mutable {
-    work(std::move(shared), collect_fn);
+  {
+    const std::scoped_lock lock{shared_->mutex};
+    shared_->stop = false;
+    shared_->request = false;
+    shared_->busy = false;
+  }
+  auto shared_work = shared_;
+  auto shared_tick = shared_;
+  const SamplerOptions options = options_;
+  worker_ = std::jthread([shared_work = std::move(shared_work)](std::stop_token st) mutable {
+    work(std::move(shared_work), std::move(st));
   });
-  ticker_ = std::thread([shared = std::move(shared), options]() mutable {
-    tick(std::move(shared), options);
+  ticker_ = std::jthread([shared_tick = std::move(shared_tick), options](std::stop_token st) mutable {
+    tick(std::move(shared_tick), options, std::move(st));
   });
 }
 
 void Sampler::stop() {
   if (!started_) return;
-  std::unique_lock lock(shared_->mutex);
-  if (shared_->stop) {
-    lock.unlock();
-  } else {
+  {
+    const std::scoped_lock lock{shared_->mutex};
     shared_->stop = true;
-    lock.unlock();
-    shared_->request_cv.notify_all();
-    shared_->done_cv.notify_all();
   }
-  if (ticker_.joinable()) ticker_.join();
+  ticker_.request_stop();
+  worker_.request_stop();
+  shared_->request_cv.notify_all();
+  shared_->done_cv.notify_all();
 
-  if (worker_.joinable()) {
-    std::unique_lock done(shared_->mutex);
-    const bool finished = shared_->done_cv.wait_for(done, std::chrono::milliseconds{250},
-                                                    [this] { return !shared_->busy; });
-    done.unlock();
-    if (finished) {
-      worker_.join();
-    } else {
-      // A syscall is still blocked. The worker owns only shared state, which
-      // outlives this object, so detaching is safe; one thread exits with the
-      // process.
-      worker_.detach();
-    }
-  }
+  if (ticker_.joinable()) ticker_.join();
+  if (worker_.joinable()) worker_.join();
   started_ = false;
 }
 
-void Sampler::tick(std::shared_ptr<Shared> shared, SamplerOptions options) {
+void Sampler::tick(std::shared_ptr<Shared> shared, SamplerOptions options, std::stop_token stop) {
   std::unique_lock lock(shared->mutex);
   bool first = true;
-  while (!shared->stop) {
-    // The first sample is requested immediately: waiting a whole interval
-    // first leaves the dashboard saying "collecting" for up to 10 s.
+  while (!shared->stop && !stop.stop_requested()) {
     if (!first) {
-      shared->done_cv.wait_for(lock, options.interval, [&] { return shared->stop; });
-      if (shared->stop) break;
+      shared->done_cv.wait_for(lock, stop, options.interval,
+                               [&] { return shared->stop || stop.stop_requested(); });
+      if (shared->stop || stop.stop_requested()) break;
     }
     first = false;
     if (shared->busy) {
@@ -143,26 +140,28 @@ void Sampler::tick(std::shared_ptr<Shared> shared, SamplerOptions options) {
     shared->request_cv.notify_one();
 
     const bool finished = shared->done_cv.wait_for(
-        lock, options.deadline, [&] { return !shared->busy || shared->stop; });
-    if (!finished) {
+        lock, stop, options.deadline,
+        [&] { return !shared->busy || shared->stop || stop.stop_requested(); });
+    if (!finished && !shared->stop && !stop.stop_requested()) {
       shared->stale = true;
       ++shared->skipped;
     }
   }
 }
 
-void Sampler::work(std::shared_ptr<Shared> shared, const CollectFn& collect) {
+void Sampler::work(std::shared_ptr<Shared> shared, std::stop_token stop) {
   std::unique_lock lock(shared->mutex);
-  while (!shared->stop) {
-    shared->request_cv.wait(lock, [&] { return shared->stop || shared->request; });
-    if (shared->stop) break;
+  while (!shared->stop && !stop.stop_requested()) {
+    shared->request_cv.wait(lock, stop,
+                            [&] { return shared->stop || shared->request || stop.stop_requested(); });
+    if (shared->stop || stop.stop_requested()) break;
     shared->request = false;
     lock.unlock();
 
     Snapshot snapshot;
     bool ok = true;
     try {
-      snapshot = collect(shared->baselines);
+      snapshot = shared->collect(shared->baselines, stop);
     } catch (...) {
       ok = false;
     }
@@ -177,35 +176,34 @@ void Sampler::work(std::shared_ptr<Shared> shared, const CollectFn& collect) {
     }
     if (shared->notify_fd >= 0) {
       const std::uint64_t one = 1;
-      // A full counter just means a wakeup is already pending; nothing is lost.
       const ssize_t ignored = ::write(shared->notify_fd, &one, sizeof one);
       (void)ignored;
     }
     shared->busy = false;
     shared->done_cv.notify_all();
-    if (shared->stop) break;
+    if (shared->stop || stop.stop_requested()) break;
   }
 }
 
 std::shared_ptr<const Snapshot> Sampler::latest() const {
-  std::lock_guard lock(shared_->mutex);
+  const std::scoped_lock lock{shared_->mutex};
   return shared_->latest;
 }
 
 bool Sampler::stale() const {
-  std::lock_guard lock(shared_->mutex);
+  const std::scoped_lock lock{shared_->mutex};
   return shared_->stale;
 }
 
-int Sampler::notify_fd() const { return shared_->notify_fd; }
+int Sampler::notify_fd() const noexcept { return shared_->notify_fd; }
 
 std::uint64_t Sampler::completed_ticks() const {
-  std::lock_guard lock(shared_->mutex);
+  const std::scoped_lock lock{shared_->mutex};
   return shared_->completed;
 }
 
 std::uint64_t Sampler::skipped_ticks() const {
-  std::lock_guard lock(shared_->mutex);
+  const std::scoped_lock lock{shared_->mutex};
   return shared_->skipped;
 }
 

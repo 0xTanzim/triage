@@ -12,6 +12,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -161,9 +162,9 @@ const std::string& username_of(std::int32_t uid, std::unordered_map<std::int32_t
   std::string name;
   passwd pw{};
   passwd* result = nullptr;
-  char buffer[1024]{};
+  std::array<char, 1024> buffer{};
   const auto id = static_cast<uid_t>(uid);
-  if (uid >= 0 && getpwuid_r(id, &pw, buffer, sizeof buffer, &result) == 0 &&
+  if (uid >= 0 && getpwuid_r(id, &pw, buffer.data(), buffer.size(), &result) == 0 &&
       result != nullptr) {
     name = result->pw_name;
   } else {
