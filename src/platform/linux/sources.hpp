@@ -47,6 +47,8 @@ Metric<ProcessScan> processes();
 std::optional<std::int32_t> process_uid(Pid pid);
 Metric<SensorSet> sensors();
 Metric<std::vector<GpuInfo>> gpus(bool detailed = true);
+[[nodiscard]] bool should_skip_nvml_for_d3cold(const std::vector<GpuInfo>& drm_gpus,
+                                               bool detailed) noexcept;
 Metric<std::vector<GpuProcessSample>> nvml_gpu_processes();
 Metric<EnvironmentInfo> environment();
 

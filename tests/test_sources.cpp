@@ -287,3 +287,16 @@ VT_TEST(process_fds_count_only_skips_socket_inodes) {
   VT_CHECK(count_only->socket_inodes.empty());
   VT_CHECK(count_only->drm_fds.empty());
 }
+
+VT_TEST(gpu_d3cold_skips_nvml_when_not_detailed) {
+  GpuInfo igpu;
+  igpu.vendor = "Intel";
+  igpu.power_state = "D0";
+  GpuInfo dgpu;
+  dgpu.vendor = "NVIDIA";
+  dgpu.power_state = "D3cold";
+  VT_CHECK(should_skip_nvml_for_d3cold({igpu, dgpu}, false));
+  VT_CHECK(!should_skip_nvml_for_d3cold({igpu, dgpu}, true));
+  dgpu.power_state = "D0";
+  VT_CHECK(!should_skip_nvml_for_d3cold({igpu, dgpu}, false));
+}

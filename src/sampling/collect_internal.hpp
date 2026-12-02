@@ -25,6 +25,7 @@ std::string service_from_cgroup(std::string_view cgroup);
 std::string stop_command_for(std::string_view cgroup, std::string_view service,
                              std::string_view container);
 std::string device_basename(std::string_view device);
+[[nodiscard]] bool is_remote_fs(std::string_view type) noexcept;
 const std::string& username_of(std::int32_t uid,
                                std::unordered_map<std::int32_t, std::string>& cache);
 std::uint64_t process_key(const ProcStat& stat);

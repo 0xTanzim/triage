@@ -297,10 +297,24 @@ Metric<SocketSummary> read_socket_table_summary(bool include_active) {
 
 using namespace detail;
 
+bool should_skip_nvml_for_d3cold(const std::vector<GpuInfo>& drm_gpus, bool detailed) noexcept {
+  if (detailed) return false;
+  bool has_nvidia = false;
+  for (const auto& gpu : drm_gpus) {
+    if (gpu.vendor != "NVIDIA") continue;
+    has_nvidia = true;
+    if (gpu.power_state != "D3cold") return false;
+  }
+  return has_nvidia;
+}
+
 Metric<std::vector<GpuInfo>> gpus(bool detailed) {
   // NVML owns NVIDIA telemetry when it is installed; DRM still supplies the
   // Intel/AMD adapters and remains the only source when NVML is absent.
   auto drm = gpus_at("/sys");
+  if (drm.available() && should_skip_nvml_for_d3cold(*drm, detailed)) {
+    return drm;
+  }
   const auto nvml = nvml_gpus(detailed);
   if (!nvml.available()) return drm;
   std::vector<GpuInfo> out = *nvml;

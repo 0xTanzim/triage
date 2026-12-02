@@ -13,7 +13,9 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -21,10 +23,12 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <set>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -63,6 +67,44 @@ bool pseudo_fs(std::string_view type) {
   }
   return false;
 }
+bool probe_remote_statfs(const std::string& path, struct statfs& out_st,
+                         struct stat& out_meta) {
+  struct ProbeState {
+    std::mutex mutex;
+    std::condition_variable cv;
+    bool done{false};
+    bool ok{false};
+    struct statfs st {};
+    struct stat meta {};
+  };
+  static std::atomic<bool> busy{false};
+  if (busy.exchange(true, std::memory_order_acq_rel)) return false;
+  auto state = std::make_shared<ProbeState>();
+  std::thread([state, path]() {
+    struct statfs st {};
+    struct stat meta {};
+    const bool ok = (::statfs(path.c_str(), &st) == 0) && (::stat(path.c_str(), &meta) == 0);
+    {
+      const std::lock_guard lock(state->mutex);
+      state->st = st;
+      state->meta = meta;
+      state->ok = ok;
+      state->done = true;
+    }
+    busy.store(false, std::memory_order_release);
+    state->cv.notify_one();
+  }).detach();
+  std::unique_lock lock(state->mutex);
+  if (!state->cv.wait_for(lock, std::chrono::milliseconds{150},
+                          [&] { return state->done; }) ||
+      !state->ok) {
+    return false;
+  }
+  out_st = state->st;
+  out_meta = state->meta;
+  return true;
+}
+
 std::vector<DiskSample> build_disk_usage(const MountTable& table, bool show_hidden_mounts) {
   // One row per backing filesystem. Btrfs subvolumes and bind mounts share a
   // device path, so / and /home become one row with both mount points named.
@@ -82,15 +124,20 @@ std::vector<DiskSample> build_disk_usage(const MountTable& table, bool show_hidd
   std::vector<MountStat> mounts;
   mounts.reserve(table.mounts.size());
   for (const auto& mount : table.mounts) {
+    const bool remote = is_remote_fs(mount.fstype);
     const bool pseudo = pseudo_fs(mount.fstype) || mount.fstype.rfind("fuse.", 0) == 0 ||
                         mount.device.starts_with("/dev/loop");
-    const bool hidden_default = pseudo || mount.mount_point.starts_with("/boot");
-    if (pseudo && !show_hidden_mounts) continue;
+    const bool hidden_default = pseudo || remote || mount.mount_point.starts_with("/boot");
+    if ((pseudo || remote) && !show_hidden_mounts) continue;
     struct statfs st {};
-    if (::statfs(mount.mount_point.c_str(), &st) != 0) continue;
-    if (st.f_blocks == 0) continue;  // pseudo or empty view
     struct stat meta {};
-    if (::stat(mount.mount_point.c_str(), &meta) != 0) continue;
+    if (remote) {
+      if (!probe_remote_statfs(mount.mount_point, st, meta)) continue;
+    } else {
+      if (::statfs(mount.mount_point.c_str(), &st) != 0) continue;
+      if (::stat(mount.mount_point.c_str(), &meta) != 0) continue;
+    }
+    if (st.f_blocks == 0) continue;  // pseudo or empty view
     MountStat entry;
     entry.mount = mount.mount_point;
     entry.device = mount.device;
@@ -153,6 +200,17 @@ std::vector<DiskSample> build_disk_usage(const MountTable& table, bool show_hidd
 }  // namespace
 
 namespace collect_internal {
+bool is_remote_fs(std::string_view type) noexcept {
+  static constexpr std::array<std::string_view, 15> kRemote{
+      "nfs",   "nfs4",  "cifs",   "smb3",   "smbfs",
+      "sshfs", "9p",    "ceph",   "glusterfs", "lustre",
+      "afs",   "ncpfs", "davfs",  "fuse.sshfs", "fuse.rclone"};
+  for (const auto candidate : kRemote) {
+    if (type == candidate) return true;
+  }
+  return false;
+}
+
 std::optional<double> cpu_percent_between(const CpuTimes& prev, const CpuTimes& cur) {
   if (cur.total() < prev.total() || cur.idle_total() < prev.idle_total()) return std::nullopt;
   const auto delta_total = cur.total() - prev.total();
