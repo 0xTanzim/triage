@@ -20,26 +20,22 @@ jobs:
           - runner: ubuntu-24.04-arm
             arch: aarch64
     runs-on: ${{ matrix.runner }}
-    container: alpine:edge
     steps:
-      - name: install build dependencies
-        run: apk add --no-cache build-base cmake ninja linux-headers git tar gzip
-
       - uses: actions/checkout@v4
 
-      - name: build & test static-pie musl binary (${{ matrix.arch }})
-        run: |
-          cmake --preset musl-static
-          cmake --build --preset musl-static
-          ./build/musl/triage_tests
-          ./build/musl/triage --version
-          file build/musl/triage | grep -Eq "statically linked|static-pie linked"
-
-      - name: package musl tarball (${{ matrix.arch }})
+      - name: build, test & package static-pie musl binary (${{ matrix.arch }})
         run: |
           mkdir -p dist
-          strip build/musl/triage
-          tar -C build/musl -czf "dist/triage-linux-${{ matrix.arch }}-musl.tar.gz" triage
+          docker run --rm -v "${{ github.workspace }}:/src" -w /src alpine:edge sh -eu -c '
+            apk add --no-cache build-base cmake ninja linux-headers git tar gzip
+            cmake --preset musl-static
+            cmake --build --preset musl-static
+            ./build/musl/triage_tests
+            ./build/musl/triage --version
+            file build/musl/triage | grep -Eq "statically linked|static-pie linked"
+            strip build/musl/triage
+            tar -C build/musl -czf "dist/triage-linux-${{ matrix.arch }}-musl.tar.gz" triage
+          '
 
       - uses: actions/upload-artifact@v4
         with:

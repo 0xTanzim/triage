@@ -50,3 +50,12 @@ For a memory or threading change, also run the sanitizers:
 ```
 
 Historical `v1` prototype commits live under tag `v1-final` (`archive/v1`); active development happens on `main`.
+
+## Versioning and Releases
+
+- Follow **Semantic Versioning** (`vMAJOR.MINOR.PATCH`, with pre-release tags
+  such as `-alpha.1`, `-beta.1`, `-rc.1` during stabilization).
+- Do not bump stable release versions repeatedly when testing or fixing CI/release
+  pipelines; use pre-release tags until the release is verified.
+- Verify workflow changes locally with `act` before pushing, and obtain explicit
+  maintainer approval before creating or bumping any release tag.

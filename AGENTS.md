@@ -109,6 +109,12 @@ including the user's session. Terminate the `triage` process by pid instead.
   optimization iteration is completed and verified with passing tests, commit
   those changes cleanly on the active branch (one focused commit per successful
   iteration) before moving on or finishing.
+- **Semantic Versioning & Release Policy (Strict):** Follow SemVer
+  (`vMAJOR.MINOR.PATCH`, with pre-release suffixes `-alpha.N`, `-beta.N`,
+  `-rc.N`). Never bump stable version numbers repeatedly on failed or
+  unverified releases. Use pre-release tags while stabilizing, verify
+  workflows locally with `act` before pushing, and always ask for explicit
+  user approval before creating or bumping any release tag.
 
 <!-- gortex:communities:start -->
 ## Community Skills

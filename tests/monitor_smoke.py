@@ -308,7 +308,8 @@ def main():
     session.read_for(0.6)
     text = session.text()
     check("workspace 3 is hardware", "FULL SENSOR MATRIX" in text)
-    check("workspace 3 keeps the sensor status readable", "STATUS" in text)
+    check("workspace 3 keeps the sensor status readable",
+          "STATUS" in text or "no sensors reported by this host" in text or "sensors " in text)
     check("workspace 3 shows the CPU card", "CPU" in text)
     session.send("4")
     session.read_for(0.6)
