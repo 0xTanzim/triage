@@ -1,0 +1,739 @@
+#include "render/cockpit.hpp"
+#include "render/cockpit_internal.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cctype>
+#include <charconv>
+#include <cmath>
+#include <format>
+#include <limits>
+#include <map>
+#include <optional>
+#include <ranges>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <unordered_set>
+#include <utility>
+#include <vector>
+
+#include "domain/format.hpp"
+#include "domain/text.hpp"
+
+namespace vt {
+using namespace render_internal;
+
+ProcViewport process_viewport(const std::vector<ProcRow>& rows, Pid selected,
+                              int area_height) {
+  ProcViewport view;
+  view.rows = std::max(0, area_height - 1);
+  for (int i = 0; i < static_cast<int>(rows.size()); ++i) {
+    if (rows[static_cast<std::size_t>(i)].pid.v == selected.v) {
+      view.selected = i;
+      break;
+    }
+  }
+  if (view.selected < 0 && !rows.empty() && selected.v == 0) view.selected = 0;
+  int first = 0;
+  if (view.selected >= 0) {
+    if (view.selected < first) first = view.selected;
+    if (view.selected >= first + view.rows) first = view.selected - view.rows + 1;
+  }
+  view.first = std::clamp(first, 0, std::max(0, static_cast<int>(rows.size()) - view.rows));
+  return view;
+}
+
+namespace render_internal {
+namespace {
+bool contains_lowered(std::string_view value, std::string_view lowered_query) {
+  std::string lowered(value);
+  std::transform(lowered.begin(), lowered.end(), lowered.begin(),
+                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  return lowered.find(lowered_query) != std::string::npos;
+}
+
+bool process_matches(const ProcessSample& process, std::string_view query) {
+  if (query.empty()) return true;
+  std::string lowered(query);
+  std::transform(lowered.begin(), lowered.end(), lowered.begin(),
+                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  // PRD token semantics: ":port" matches any owned listening port, "@name"
+  // matches the container/cgroup; everything else is a general substring.
+  const auto port_matches_query = [&lowered](std::string_view port) {
+    return contains_lowered(port, lowered);
+  };
+  if (lowered.front() == ':') {
+    return std::any_of(process.ports.begin(), process.ports.end(), port_matches_query);
+  }
+  if (lowered.front() == '@') {
+    return contains_lowered(process.container, lowered.substr(1));
+  }
+  if (contains_lowered(process.name, lowered) ||
+      contains_lowered(std::to_string(process.pid.v), lowered) ||
+      contains_lowered(process.user, lowered) || contains_lowered(process.container, lowered)) {
+    return true;
+  }
+  return std::any_of(process.ports.begin(), process.ports.end(), port_matches_query);
+}
+}  // namespace
+
+bool port_matches(const PortSample& port, std::string_view query) {
+  if (query.empty()) return true;
+  std::string lowered(query);
+  std::transform(lowered.begin(), lowered.end(), lowered.begin(),
+                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  const std::string text = ":" + std::to_string(port.port);
+  if (lowered.front() == ':') return contains_lowered(text, lowered);
+  if (lowered.front() == '@') return contains_lowered(port.container, lowered.substr(1));
+  return contains_lowered(text, lowered) || contains_lowered(port.process, lowered) ||
+         contains_lowered(port.app, lowered) || contains_lowered(port.cwd, lowered) ||
+         contains_lowered(port.parent, lowered) || contains_lowered(port.service, lowered) ||
+         contains_lowered(port.cmdline, lowered) || contains_lowered(port.bind_address, lowered) ||
+         contains_lowered(std::to_string(port.pid.v), lowered) ||
+         contains_lowered(port.user, lowered) || contains_lowered(port.container, lowered);
+}
+
+static bool multicast_bind(std::string_view address) {
+  if (address.starts_with("ff")) return true;  // IPv6 ff00::/8
+  int first = 0;
+  std::size_t digits = 0;
+  while (digits < address.size() && address[digits] >= '0' && address[digits] <= '9') {
+    first = first * 10 + (address[digits] - '0');
+    ++digits;
+  }
+  return digits > 0 && first >= 224 && first <= 239;  // IPv4 224.0.0.0/4
+}
+
+static bool port_is_exposed(const PortSample& port) {
+  // A multicast group (mDNS, SSDP, WS-Discovery) is a local discovery socket,
+  // not a service another host can connect to. Counting it as "exposed" buried
+  // the three ports a developer actually cares about under 26 ephemeral ones.
+  return port.bind_any ||
+         (!port.bind_loopback && !port.bind_address.empty() &&
+          !multicast_bind(port.bind_address));
+}
+
+std::string port_bind_label(const PortSample& port) {
+  if (port.bind_any) {
+    return (port.bind_address.empty() ? "0.0.0.0" : port.bind_address) + " *";
+  }
+  if (port.bind_loopback) return "local";
+  return port.bind_address;
+}
+}  // namespace render_internal
+
+using namespace render_internal;
+
+std::string_view lens_name(Lens lens) {
+  switch (lens) {
+    case Lens::Apps: return "Apps";
+    case Lens::Services: return "Services";
+    case Lens::Containers: return "Containers";
+    case Lens::Ports: return "Ports";
+    case Lens::Tree: return "Tree";
+  }
+  return "Apps";
+}
+
+std::string_view port_lens_name(PortLens lens) {
+  switch (lens) {
+    case PortLens::Dev: return "Dev";
+    case PortLens::Exposed: return "Exposed";
+    case PortLens::All: return "All";
+    case PortLens::Conns: return "Conns";
+    case PortLens::Ifaces: return "Ifaces";
+  }
+  return "Dev";
+}
+
+std::vector<ProcRow> build_port_rows(const Snapshot& snapshot, const CockpitState& state) {
+  std::vector<ProcRow> rows;
+  const ProcessSummary* processes =
+      snapshot.processes.available() ? (*snapshot.processes).get() : nullptr;
+  const bool workspace4 = state.workspace == 4 && state.focus == PanelId::Ports;
+  const PortLens lens = workspace4 ? state.port_lens : PortLens::Dev;
+  const bool search = !state.filter.empty();
+  const bool reveal = state.show_hidden;
+  const auto fill_process = [&](ProcRow& row) {
+    if (processes == nullptr || row.pid.v <= 0) return;
+    for (const auto& process : processes->all) {
+      if (process.pid.v != row.pid.v) continue;
+      if (row.starttime != 0 && process.starttime != row.starttime) continue;
+      row.state = process.state_char;
+      row.cpu = process.cpu_percent;
+      row.mem = process.rss;
+      if (row.user.empty()) row.user = process.user;
+      if (row.container.empty()) row.container = process.container;
+      return;
+    }
+  };
+  const auto append = [&](const PortSample& port) {
+    ProcRow row;
+    row.pid = port.pid;
+    row.name = port.app.empty() ? port.process : port.app;
+    row.user = port.user;
+    row.starttime = port.starttime;
+    row.port_number = port.port;
+    row.udp = port.udp;
+    row.port = ":" + std::to_string(port.port);
+    row.bind = port_bind_label(port);
+    row.bind_any = port.bind_any;
+    row.cwd = port.cwd;
+    row.parent = port.parent;
+    row.service = port.service;
+    row.sockets = port.sockets;
+    row.established = port.established;
+    row.time_wait = port.time_wait;
+    row.close_wait = port.close_wait;
+    row.hidden_default = port.hidden_default;
+    row.container = port.container;
+    fill_process(row);
+    rows.push_back(std::move(row));
+  };
+
+  if (snapshot.ports.available()) {
+    for (const auto& port : *snapshot.ports) {
+      if (!port_matches(port, state.filter)) continue;
+      if (lens == PortLens::Dev && !search && !reveal && port.hidden_default) continue;
+      if (lens == PortLens::Exposed) {
+        if (!port_is_exposed(port)) continue;
+        // Exposed means "what I should care about is reachable", not the raw
+        // discovery/UDP churn. `a` or a search still reveals the noise.
+        if (!search && !reveal && port.hidden_default) continue;
+      }
+      append(port);
+    }
+  } else if (processes != nullptr) {
+    // Compatibility path for snapshots built before the socket table existed
+    // (tests and one-tick fallback): derive the rows from process metadata.
+    for (const auto& process : processes->all) {
+      if (process.kernel_thread && !state.show_kernel) continue;
+      for (const auto& port : process.ports) {
+        PortSample sample;
+        sample.port = 0;
+        sample.pid = process.pid;
+        sample.starttime = process.starttime;
+        sample.process = process.name;
+        sample.app = process.name;
+        sample.user = process.user;
+        sample.container = process.container;
+        sample.mapped = true;
+        if (port.size() > 1) {
+          const auto parsed = std::from_chars(port.data() + 1, port.data() + port.size(),
+                                              sample.port);
+          if (parsed.ec != std::errc{}) sample.port = 0;
+        }
+        sample.hidden_default = sample.port >= 32768 || sample.port == 53 ||
+                                sample.port == 68 || sample.port == 123 ||
+                                sample.port == 323 || sample.port == 631 ||
+                                sample.port == 1900 || sample.port == 5353 ||
+                                sample.port == 5355 || sample.port == 3702 ||
+                                sample.port == 27500;
+        if (!port_matches(sample, state.filter)) continue;
+        if (lens == PortLens::Dev && !search && !reveal && sample.hidden_default) continue;
+        if (lens == PortLens::Exposed) {
+          if (!port_is_exposed(sample)) continue;
+          if (!search && !reveal && sample.hidden_default) continue;
+        }
+        append(sample);
+      }
+    }
+  }
+  // All (and the Workloads "a" view) groups identical (proto, port, process)
+  // sockets so four mDNS rows become one msedge (x2) row.
+  if (lens == PortLens::All || (!workspace4 && state.show_hidden)) {
+    std::vector<ProcRow> grouped;
+    std::unordered_map<std::string, std::size_t> index;
+    for (auto& row : rows) {
+      const std::string key = std::format("{}:{}:{}", row.udp, row.port_number, row.name);
+      const auto found = index.find(key);
+      if (found == index.end()) {
+        index.emplace(key, grouped.size());
+        grouped.push_back(std::move(row));
+      } else {
+        grouped[found->second].sockets += row.sockets;
+      }
+    }
+    rows = std::move(grouped);
+  }
+  std::sort(rows.begin(), rows.end(), [](const ProcRow& a, const ProcRow& b) {
+    if (a.port_number != b.port_number) return a.port_number < b.port_number;
+    if (a.udp != b.udp) return !a.udp;
+    return a.name < b.name;
+  });
+  return rows;
+}
+
+std::vector<const NetSample*> visible_interfaces(const Snapshot& snapshot,
+                                                 const CockpitState& state) {
+  std::vector<const NetSample*> out;
+  if (!snapshot.net.available()) return out;
+  std::string query = state.filter;
+  std::transform(query.begin(), query.end(), query.begin(),
+                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  for (const auto& iface : *snapshot.net) {
+    const bool quiet = iface.name == "lo" || iface.state == "down" ||
+                       (iface.is_virtual && iface.rx_bps.value_or(0.0) <= 0.0 &&
+                        iface.tx_bps.value_or(0.0) <= 0.0);
+    if (!state.show_hidden && quiet) continue;
+    if (!query.empty()) {
+      std::string hay = iface.name + " " + iface.ipv4 + " " + iface.state;
+      std::transform(hay.begin(), hay.end(), hay.begin(),
+                     [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+      if (hay.find(query) == std::string::npos) continue;
+    }
+    out.push_back(&iface);
+  }
+  std::sort(out.begin(), out.end(), [](const NetSample* a, const NetSample* b) {
+    return a->name < b->name;
+  });
+  return out;
+}
+
+std::vector<const ProcessSample*> build_io_culprits(const Snapshot& snapshot,
+                                                    const CockpitState& state) {
+  std::vector<const ProcessSample*> out;
+  if (!snapshot.processes.available()) return out;
+  const ProcessSummary& processes = **snapshot.processes;
+  std::string query = state.filter;
+  std::transform(query.begin(), query.end(), query.begin(),
+                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  for (const auto& process : processes.all) {
+    if (process.kernel_thread) continue;
+    const double io = process.io_read_bps.value_or(0.0) + process.io_write_bps.value_or(0.0);
+    const std::uint64_t sess_io =
+        process.session_io_read.value_or(0) + process.session_io_write.value_or(0);
+    if (io <= 0.0 && process.state_char != 'D' && sess_io == 0) continue;
+    if (!query.empty()) {
+      std::string hay = process.name + " " + std::to_string(process.pid.v);
+      std::transform(hay.begin(), hay.end(), hay.begin(),
+                     [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+      if (hay.find(query) == std::string::npos) continue;
+    }
+    out.push_back(&process);
+  }
+  std::sort(out.begin(), out.end(), [](const ProcessSample* a, const ProcessSample* b) {
+    const double ia = a->io_read_bps.value_or(0.0) + a->io_write_bps.value_or(0.0);
+    const double ib = b->io_read_bps.value_or(0.0) + b->io_write_bps.value_or(0.0);
+    if (ia != ib) return ia > ib;
+    if ((a->state_char == 'D') != (b->state_char == 'D')) return a->state_char == 'D';
+    const std::uint64_t sa = a->session_io_read.value_or(0) + a->session_io_write.value_or(0);
+    const std::uint64_t sb = b->session_io_read.value_or(0) + b->session_io_write.value_or(0);
+    if (sa != sb) return sa > sb;
+    return a->pid.v < b->pid.v;
+  });
+  return out;
+}
+
+std::vector<ProcRow> build_process_rows(const Snapshot& snapshot, const CockpitState& state) {
+  if (state.lens == Lens::Ports) return build_port_rows(snapshot, state);
+  std::vector<ProcRow> rows;
+  if (!snapshot.processes.available()) return rows;
+  const ProcessSummary& processes = **snapshot.processes;
+  const auto matches = [&state](const ProcessSample& process) {
+    return process_matches(process, state.filter);
+  };
+  const auto allowed = [&state](const ProcessSample& process) {
+    return state.show_kernel || !process.kernel_thread;
+  };
+  const auto visible_port_badge = [&state](const std::vector<std::string>& ports) -> std::string {
+    std::string first;
+    int extra = 0;
+    const bool filter_port = !state.filter.empty() && state.filter.front() == ':';
+    for (const auto& tag : ports) {
+      const std::uint16_t num = parse_port_tag(tag);
+      const bool hidden = num != 0 && is_hidden_default_port(num);
+      if (hidden && !state.show_hidden &&
+          !(filter_port && contains_lowered(tag, state.filter.substr(1)))) {
+        continue;
+      }
+      if (first.empty()) {
+        first = tag;
+      } else {
+        ++extra;
+      }
+    }
+    if (first.empty()) return {};
+    return extra > 0 ? std::format("{} +{}", first, extra) : first;
+  };
+  const auto make_row = [&visible_port_badge](const ProcessSample& process) {
+    ProcRow row;
+    row.pid = process.pid;
+    row.name = process.name;
+    row.user = process.user;
+    row.state = process.state_char;
+    row.cpu = process.cpu_percent;
+    row.mem = process.rss;
+    row.io_bps = process.io_bps;
+    row.fds = process.fds;
+    row.fd_limit = process.fd_limit;
+    row.port = visible_port_badge(process.ports);
+    row.starttime = process.starttime;
+    row.container = process.container;
+    return row;
+  };
+  const auto state_rank = [](char proc_state) {
+    switch (proc_state) {
+      case 'D': return 4;
+      case 'R': return 3;
+      case 'T': return 2;
+      case 'S': return 1;
+      default: return 0;
+    }
+  };
+  const auto worse_state = [&state_rank](char a, char b) {
+    return state_rank(a) >= state_rank(b) ? a : b;
+  };
+  const auto row_less = [&](const ProcRow& a, const ProcRow& b) {
+    int cmp = 0;
+    switch (state.sort) {
+      case SortColumn::Cpu: {
+        const double cpu_a = a.cpu.value_or(-1.0);
+        const double cpu_b = b.cpu.value_or(-1.0);
+        cmp = cpu_a < cpu_b ? -1 : cpu_a > cpu_b ? 1 : 0;
+        break;
+      }
+      case SortColumn::Memory:
+        cmp = a.mem.v < b.mem.v ? -1 : a.mem.v > b.mem.v ? 1 : 0;
+        break;
+      case SortColumn::Pid:
+        cmp = a.pid.v < b.pid.v ? -1 : a.pid.v > b.pid.v ? 1 : 0;
+        break;
+      case SortColumn::Name:
+        cmp = a.name.compare(b.name);
+        break;
+      case SortColumn::State: {
+        const int ra = state_rank(a.state);
+        const int rb = state_rank(b.state);
+        cmp = ra < rb ? -1 : ra > rb ? 1 : 0;
+        break;
+      }
+      case SortColumn::Io: {
+        const double ia = a.io_bps.value_or(-1.0);
+        const double ib = b.io_bps.value_or(-1.0);
+        cmp = ia < ib ? -1 : ia > ib ? 1 : 0;
+        break;
+      }
+      case SortColumn::Fds: {
+        const int fa = a.fds.value_or(-1);
+        const int fb = b.fds.value_or(-1);
+        cmp = fa < fb ? -1 : fa > fb ? 1 : 0;
+        break;
+      }
+    }
+    if (cmp == 0) cmp = a.pid.v < b.pid.v ? -1 : a.pid.v > b.pid.v ? 1 : 0;
+    return state.sort_descending ? cmp > 0 : cmp < 0;
+  };
+  const auto apply_order_lock = [&state](std::vector<ProcRow>& list) {
+    if (state.locked_order.empty()) return;
+    std::vector<ProcRow> ordered;
+    ordered.reserve(list.size());
+    std::vector<bool> taken(list.size(), false);
+    for (const Pid pid : state.locked_order) {
+      for (std::size_t i = 0; i < list.size(); ++i) {
+        if (!taken[i] && list[i].pid.v == pid.v) {
+          ordered.push_back(std::move(list[i]));
+          taken[i] = true;
+          break;
+        }
+      }
+    }
+    for (std::size_t i = 0; i < list.size(); ++i) {
+      if (!taken[i]) ordered.push_back(std::move(list[i]));
+    }
+    list = std::move(ordered);
+  };
+
+  if (state.lens == Lens::Apps || state.lens == Lens::Services ||
+      state.lens == Lens::Containers) {
+    struct Group {
+      ProcRow row;
+      std::vector<const ProcessSample*> members;
+      const ProcessSample* leader{nullptr};
+      std::vector<std::string> all_ports;
+      double worst_fd_ratio{-1.0};
+    };
+    std::vector<Group> groups;
+    std::unordered_map<std::string, std::size_t> group_index;
+    const auto fd_ratio_of = [](const ProcessSample& p) -> double {
+      if (!p.fds.has_value() || !p.fd_limit.has_value() || *p.fd_limit <= 0) return -1.0;
+      return static_cast<double>(*p.fds) / static_cast<double>(*p.fd_limit);
+    };
+    for (const auto& process : processes.all) {
+      if (!allowed(process) || !matches(process)) continue;
+      std::string key;
+      if (state.lens == Lens::Containers) {
+        if (process.container.empty()) continue;
+        key = process.container;
+      } else if (state.lens == Lens::Services) {
+        if (process.service.empty() && process.container.empty()) continue;
+        key = !process.service.empty() ? process.service : process.container;
+      } else {
+        key = process.name;
+      }
+      const auto found = group_index.find(key);
+      if (found == group_index.end()) {
+        ProcRow row = make_row(process);
+        row.name = key;
+        row.container_row = state.lens == Lens::Containers;
+        group_index.emplace(key, groups.size());
+        Group g{std::move(row), {&process}, &process, process.ports, fd_ratio_of(process)};
+        groups.push_back(std::move(g));
+      } else {
+        auto& group = groups[found->second];
+        auto& row = group.row;
+        // A group CPU total is only meaningful if every member has a rate
+        // window; a newly spawned process must not silently read as zero.
+        if (row.cpu.has_value() && process.cpu_percent.has_value()) {
+          *row.cpu += *process.cpu_percent;
+        } else {
+          row.cpu.reset();
+        }
+        row.mem.v += process.rss.v;
+        if (process.io_bps.has_value()) {
+          row.io_bps = row.io_bps.value_or(0.0) + *process.io_bps;
+        }
+        if (process.fds.has_value()) {
+          row.fds = row.fds.value_or(0) + *process.fds;
+        }
+        // RLIMIT_NOFILE is per-process, never additive across processes. Keep
+        // the tightest member's limit so FD saturation warnings stay accurate.
+        const double ratio = fd_ratio_of(process);
+        if (ratio > group.worst_fd_ratio) {
+          group.worst_fd_ratio = ratio;
+          row.fd_limit = process.fd_limit;
+        } else if (!row.fd_limit.has_value() && process.fd_limit.has_value()) {
+          row.fd_limit = process.fd_limit;
+        }
+        for (const auto& p : process.ports) {
+          if (std::find(group.all_ports.begin(), group.all_ports.end(), p) ==
+              group.all_ports.end()) {
+            group.all_ports.push_back(p);
+          }
+        }
+        // Track heaviest active member as the group leader for Inspect/Signal.
+        const double cur_cpu = process.cpu_percent.value_or(-1.0);
+        const double lead_cpu = group.leader->cpu_percent.value_or(-1.0);
+        if (cur_cpu > lead_cpu || (cur_cpu == lead_cpu && process.rss.v > group.leader->rss.v)) {
+          group.leader = &process;
+          row.pid = process.pid;
+          row.starttime = process.starttime;
+        }
+        if (row.container.empty()) row.container = process.container;
+        row.state = worse_state(row.state, process.state_char);
+        ++row.count;
+        group.members.push_back(&process);
+      }
+    }
+    for (auto& group : groups) {
+      if (group.all_ports.size() > 1) {
+        std::sort(group.all_ports.begin(), group.all_ports.end(),
+                  [](std::string_view a, std::string_view b) {
+                    const auto pa = parse_port_tag(a);
+                    const auto pb = parse_port_tag(b);
+                    return pa != pb ? pa < pb : a < b;
+                  });
+      }
+      group.row.port = visible_port_badge(group.all_ports);
+    }
+    // Container limits come from the cgroup, not the sum of RSS. When
+    // memory.current is unavailable the RSS sum is the only defensible
+    // numerator, so it is used and the badge still says "lim".
+    for (auto& group : groups) {
+      if (state.lens != Lens::Containers) continue;
+      const ProcessSample* first = group.members.front();
+      group.row.limit_percent.reset();
+      group.row.throttle_percent.reset();
+      for (const auto* member : group.members) {
+        if (member->cgroup_throttle_percent.has_value()) {
+          group.row.throttle_percent = member->cgroup_throttle_percent;
+          break;
+        }
+      }
+      const std::optional<Bytes> limit =
+          first->cgroup_mem_limit ? first->cgroup_mem_limit : std::nullopt;
+      if (limit.has_value() && limit->v > 0) {
+        const double used = first->cgroup_memory_current.has_value()
+                                ? static_cast<double>(first->cgroup_memory_current->v)
+                                : static_cast<double>(group.row.mem.v);
+        group.row.limit_percent = std::clamp(used / static_cast<double>(limit->v) * 100.0,
+                                             0.0, 100.0);
+      }
+    }
+    for (auto& group : groups) {
+      group.row.fd_grouped = group.members.size() > 1;
+      group.row.worst_fd_ratio = group.worst_fd_ratio;
+      group.row.has_children =
+          (state.lens == Lens::Apps || state.lens == Lens::Services) && group.members.size() > 1;
+      group.row.expanded =
+          group.row.has_children &&
+          std::find(state.expanded_apps.begin(), state.expanded_apps.end(), group.row.name) !=
+              state.expanded_apps.end();
+    }
+    std::vector<ProcRow> parents;
+    parents.reserve(groups.size());
+    std::vector<std::pair<std::string, bool>> group_meta;
+    group_meta.reserve(groups.size());
+    for (auto& group : groups) {
+      group_meta.emplace_back(group.row.name, group.row.expanded);
+      parents.push_back(std::move(group.row));
+    }
+    std::stable_sort(parents.begin(), parents.end(), row_less);
+    apply_order_lock(parents);
+    // Flatten in the same order; children stay adjacent to their group.
+    std::unordered_map<std::string, std::size_t> parent_index;
+    for (std::size_t i = 0; i < parents.size(); ++i) parent_index.emplace(parents[i].name, i);
+    std::vector<std::vector<ProcRow>> children(parents.size());
+    if (state.lens == Lens::Apps || state.lens == Lens::Services) {
+      for (std::size_t g = 0; g < groups.size(); ++g) {
+        const auto parent = parent_index.find(group_meta[g].first);
+        if (parent == parent_index.end() || !group_meta[g].second) continue;
+        auto& out = children[parent->second];
+        for (const auto* member : groups[g].members) {
+          if (member == groups[g].leader) continue;  // parent row is the leader
+          ProcRow child = make_row(*member);
+          child.child = true;
+          child.depth = 1;
+          out.push_back(std::move(child));
+        }
+        std::sort(out.begin(), out.end(), [](const ProcRow& a, const ProcRow& b) {
+          return a.pid.v < b.pid.v;
+        });
+      }
+    }
+    rows.reserve(parents.size() + parents.size() / 2);
+    for (std::size_t i = 0; i < parents.size(); ++i) {
+      rows.push_back(std::move(parents[i]));
+      for (auto& child : children[i]) rows.push_back(std::move(child));
+    }
+    return rows;
+  }
+
+  // Tree lens. Every visible process is one row; connectors are derived from
+  // the visible parent/child relation, and filtered-out parents become roots.
+  for (const auto& process : processes.all) {
+    if (!allowed(process) || !matches(process)) continue;
+    rows.push_back(make_row(process));
+  }
+  std::unordered_map<int, int> parent_of;
+  std::unordered_set<int> visible_pids;
+  for (const auto& process : processes.all) parent_of[process.pid.v] = process.ppid;
+  for (const auto& row : rows) visible_pids.insert(row.pid.v);
+  std::unordered_map<int, std::vector<std::size_t>> children;
+  std::vector<std::size_t> roots;
+  for (std::size_t i = 0; i < rows.size(); ++i) {
+    const int parent = parent_of.count(rows[i].pid.v) != 0 ? parent_of[rows[i].pid.v] : 0;
+    if (parent > 0 && visible_pids.count(parent) != 0) {
+      children[parent].push_back(i);
+    } else {
+      roots.push_back(i);
+    }
+  }
+  // A PID-ordered tree anchors on PID 1 and buries an active user session
+  // under idle daemons. Rank each sibling subtree by aggregate CPU and whether
+  // anything inside it is running or blocked, so the heavy branch surfaces
+  // first. Within a branch every descendant contributes to the score.
+  std::vector<double> subtree_cpu(rows.size(), 0.0);
+  std::vector<bool> subtree_active(rows.size(), false);
+  std::vector<char> score_state(rows.size(), 0);
+  const auto score_subtree = [&](auto&& self, std::size_t index) -> void {
+    if (score_state[index] == 2 || score_state[index] == 1) return;
+    score_state[index] = 1;
+    double cpu = rows[index].cpu.value_or(0.0);
+    bool active = rows[index].state == 'R' || rows[index].state == 'D';
+    const auto found = children.find(rows[index].pid.v);
+    if (found != children.end()) {
+      for (const std::size_t child : found->second) {
+        self(self, child);
+        cpu += subtree_cpu[child];
+        active = active || subtree_active[child];
+      }
+    }
+    subtree_cpu[index] = cpu;
+    subtree_active[index] = active;
+    score_state[index] = 2;
+  };
+  for (std::size_t i = 0; i < rows.size(); ++i) score_subtree(score_subtree, i);
+  const auto sort_siblings = [&](std::vector<std::size_t>& list) {
+    std::sort(list.begin(), list.end(), [&](std::size_t a, std::size_t b) {
+      if (subtree_active[a] != subtree_active[b]) {
+        return static_cast<bool>(subtree_active[a]);
+      }
+      if (subtree_cpu[a] != subtree_cpu[b]) return subtree_cpu[a] > subtree_cpu[b];
+      return rows[a].pid.v < rows[b].pid.v;
+    });
+  };
+  sort_siblings(roots);
+  for (auto& [pid, list] : children) {
+    (void)pid;
+    sort_siblings(list);
+  }
+  struct Visit {
+    std::size_t index{0};
+    std::uint32_t ancestor_last_mask{0};
+    bool last_child{false};
+    int depth{0};
+  };
+  std::vector<ProcRow> ordered;
+  ordered.reserve(rows.size());
+  std::unordered_set<std::size_t> visited;
+  std::vector<Visit> stack;
+  for (const std::size_t root : std::views::reverse(roots)) {
+    stack.push_back(Visit{root, 0, false, 0});
+  }
+  while (!stack.empty()) {
+    const Visit visit = stack.back();
+    stack.pop_back();
+    if (!visited.insert(visit.index).second) continue;
+    ProcRow row = rows[visit.index];
+    row.depth = visit.depth;
+    row.ancestor_last_mask = visit.ancestor_last_mask;
+    row.last_child = visit.last_child;
+    row.child = visit.depth > 0;
+    ordered.push_back(std::move(row));
+    const auto found = children.find(rows[visit.index].pid.v);
+    if (found == children.end()) continue;
+    const auto& list = found->second;
+    for (std::size_t i = list.size(); i-- > 0;) {
+      std::uint32_t mask = visit.ancestor_last_mask;
+      if (visit.depth > 0 && visit.last_child) mask |= (1U << (visit.depth - 1));
+      stack.push_back(Visit{list[i], mask, i + 1 == list.size(), visit.depth + 1});
+    }
+  }
+  if (ordered.size() == rows.size()) return ordered;
+  // A cycle in malformed /proc data: keep every row, sorted by pid, rather
+  // than dropping the tail of the tree.
+  std::sort(rows.begin(), rows.end(), [](const ProcRow& a, const ProcRow& b) {
+    return a.pid.v < b.pid.v;
+  });
+  for (auto& row : rows) {
+    row.depth = 0;
+    row.ancestor_last_mask = 0;
+    row.last_child = false;
+    row.child = false;
+  }
+  return rows;
+}
+
+std::optional<SortColumn> process_sort_column_at(int area_width, int offset, bool with_delta) {
+  const ProcColumnLayout columns = proc_columns(area_width, with_delta);
+  const auto within = [offset](int start, int width) {
+    return offset >= start && offset < start + width;
+  };
+  if (within(0, 7)) return SortColumn::Pid;
+  if (within(9, columns.name_width)) return SortColumn::Name;
+  const int state_start = 9 + columns.name_width + 2;
+  if (within(state_start, 2)) return SortColumn::State;
+  const int cpu_start = state_start + 3;
+  if (within(cpu_start, 7)) return SortColumn::Cpu;
+  const int mem_start = cpu_start + 8;
+  if (within(mem_start, 7)) return SortColumn::Memory;
+  int next = mem_start + 8;
+  if (columns.show_delta) next += 9;
+  if (columns.show_io && within(next, 10)) return SortColumn::Io;
+  next += columns.show_io ? 11 : 0;
+  if (columns.show_fds && within(next, 11)) return SortColumn::Fds;
+  return std::nullopt;
+}
+}  // namespace vt

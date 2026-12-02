@@ -25,7 +25,7 @@ const Cell& Frame::at(int x, int y) const {
 
 void Frame::fill(Style style) {
   for (auto& cell : cells_) {
-    cell.text = " ";
+    cell.set_char(' ');
     cell.style = style;
     cell.width = 1;
     cell.continuation = false;
@@ -38,7 +38,7 @@ void Frame::fill_rect(int x, int y, int width, int height, Style style) {
     for (int col = x; col < x + width; ++col) {
       if (col < 0 || col >= width_) continue;
       Cell& cell = at(col, row);
-      cell.text = " ";
+      cell.set_char(' ');
       cell.style = style;
       cell.width = 1;
       cell.continuation = false;
@@ -68,7 +68,7 @@ void Frame::put_text(int x, int y, std::string_view text, Style style) {
         // that forgot to sanitize cannot move the cursor or change colours.
         const char c = byte < 0x20 || byte == 0x7f ? '?' : raw;
         Cell& cell = at(cursor, y);
-        cell.text.assign(1, c);
+        cell.set_char(c);
         cell.style = style;
         cell.width = 1;
         cell.continuation = false;
@@ -82,11 +82,12 @@ void Frame::put_text(int x, int y, std::string_view text, Style style) {
   while (i < text.size()) {
     const Utf8Unit unit = decode_at(text, i);
     const std::size_t bytes = unit.valid ? unit.bytes : 1;
-    const int cell_width = unit.valid ? cp_width(unit.cp) : 1;
+    const bool control = unit.valid && (unit.cp < 0x20 || (unit.cp >= 0x7f && unit.cp < 0xa0));
+    const int cell_width = control ? 1 : (unit.valid ? cp_width(unit.cp) : 1);
 
     if (cell_width == 0) {  // combining marks attach to the previous cell
-      if (cursor > 0 && cursor - 1 < width_) {
-        at(cursor - 1, y).text.append(text.substr(i, bytes));
+      if (cursor > 0 && cursor - 1 < width_ && at(cursor - 1, y).len < 16) {
+        at(cursor - 1, y).append_sv(text.substr(i, bytes));
       }
       i += bytes;
       continue;
@@ -100,16 +101,18 @@ void Frame::put_text(int x, int y, std::string_view text, Style style) {
     if (cursor + cell_width > width_) break;
 
     Cell& cell = at(cursor, y);
-    const bool control = unit.valid && (unit.cp < 0x20 || (unit.cp >= 0x7f && unit.cp < 0xa0));
-    cell.text = unit.valid ? (control ? std::string{"?"} : std::string(text.substr(i, bytes)))
-                            : "?";
+    if (unit.valid && !control) {
+      cell.set_sv(text.substr(i, bytes));
+    } else {
+      cell.set_char('?');
+    }
     cell.style = style;
     cell.width = static_cast<std::uint8_t>(cell_width);
     cell.continuation = false;
 
     if (cell_width == 2 && cursor + 1 < width_) {
       Cell& next = at(cursor + 1, y);
-      next.text.clear();
+      next.len = 0;
       next.style = style;
       next.width = 0;
       next.continuation = true;
@@ -145,7 +148,7 @@ void Frame::bar(int x, int y, int length, double fraction, Style filled, Style e
     if (x + i < 0 || x + i >= width_ || y < 0 || y >= height_) continue;
     Cell& cell = at(x + i, y);
     const bool on = i < filled_cells;
-    cell.text = ascii ? (on ? "#" : "-") : (on ? "\u2588" : " ");
+    cell.set_sv(ascii ? (on ? "#" : "-") : (on ? "\u2588" : " "));
     cell.style = on ? filled : (ascii ? empty : track);
     cell.width = 1;
     cell.continuation = false;
@@ -165,7 +168,8 @@ void Frame::sparkline(int x, int y, int length, std::span<const double> values, 
     if (x + static_cast<int>(offset + i) >= width_) break;
     if (y < 0 || y >= height_) break;
     Cell& cell = at(x + static_cast<int>(offset + i), y);
-    cell.text = ascii ? std::string(1, kAscii[level]) : std::string(kBlocks[level]);
+    if (ascii) cell.set_char(kAscii[level]);
+    else cell.set_sv(kBlocks[level]);
     cell.style = style;
     cell.width = 1;
     cell.continuation = false;
@@ -179,7 +183,7 @@ std::string Frame::to_text() const {
     for (int x = 0; x < width_; ++x) {
       const Cell& cell = at(x, y);
       if (cell.continuation) continue;
-      out.append(cell.text);
+      out.append(cell.text_view());
     }
     out.push_back('\n');
   }

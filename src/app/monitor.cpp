@@ -1,12 +1,12 @@
 #include "app/monitor.hpp"
 
 #include <poll.h>
-#include <signal.h>
 #include <unistd.h>
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <deque>
@@ -15,6 +15,10 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <version>
+#if !defined(TRIAGE_FORCE_FALLBACKS) && defined(__cpp_lib_print)
+#include <print>
+#endif
 
 #include "app/history.hpp"
 #include "app/signal.hpp"
@@ -104,7 +108,11 @@ std::string stale_age(std::optional<std::chrono::steady_clock::time_point>& sinc
 int run_monitor(const MonitorOptions& options) {
   Capabilities caps = detect_terminal(STDOUT_FILENO);
   if (!caps.is_tty || ::isatty(STDIN_FILENO) == 0) {
-    std::fprintf(stderr, "triage is a full-screen monitor and needs a terminal\n");
+#if !defined(TRIAGE_FORCE_FALLBACKS) && defined(__cpp_lib_print)
+    std::println(stderr, "triage is a full-screen monitor and needs a terminal");
+#else
+    std::fputs("triage is a full-screen monitor and needs a terminal\n", stderr);
+#endif
     return 2;
   }
   if (options.no_color) caps.color = ColorDepth::None;
@@ -129,17 +137,14 @@ int run_monitor(const MonitorOptions& options) {
 #endif
 
   Sampler sampler{make_sampler_options(options.interval_ms)};
+  sampler.set_demand(false, false, options.no_gpu);
   sampler.start();
 
   CockpitState state;
   state.theme_index = theme_index_by_name(options.theme);
-  History cpu_history{60};
+  const std::size_t history_cap = std::max<std::size_t>(1, options.history_cap);
+  History cpu_history{history_cap};
 
-  // The replay ring keeps shared ownership of published snapshots; the
-  // collector shares the heavy process summary between ticks, so retaining
-  // two minutes costs the summaries that actually changed, not one copy per
-  // tick.
-  constexpr std::size_t kHistoryCap = 60;
   std::deque<std::shared_ptr<const Snapshot>> history;
   std::shared_ptr<const Snapshot> live;
   std::shared_ptr<const Snapshot> shown;
@@ -184,11 +189,15 @@ int run_monitor(const MonitorOptions& options) {
       const ssize_t n = ::read(STDIN_FILENO, buffer, sizeof buffer);
       if (n > 0) {
         pending.append(buffer, static_cast<std::size_t>(n));
+        if (pending.size() > 65536) pending.clear();
         last_input = std::chrono::steady_clock::now();
         const Snapshot& current = shown ? *shown : empty_snapshot;
         plan = plan_cockpit(caps.width, caps.height, current, state);
         const InputOutcome outcome =
             process_cockpit_input(state, pending, shown.get(), plan, mouse);
+        sampler.set_demand(state.workspace == 4 && state.port_lens == PortLens::Conns,
+                           state.workspace == 3 || state.zoom == PanelId::Gpu,
+                           options.no_gpu);
         if (outcome.quit) break;
         if (outcome.signal.has_value()) {
           execute_signal(state, *outcome.signal);
@@ -202,10 +211,8 @@ int run_monitor(const MonitorOptions& options) {
                             : "Clipboard copy failed";
         }
         redraw = true;
-      } else if (n == 0) {
-        break;
-      } else if (errno != EINTR && errno != EAGAIN) {
-        break;  // EIO/ENXIO after a tty hangup must not spin the loop
+      } else if (n == 0 || (errno != EINTR && errno != EAGAIN)) {
+        break;  // EOF or tty hangup must not spin the loop
       }
     }
 
@@ -230,7 +237,7 @@ int run_monitor(const MonitorOptions& options) {
     if (auto latest = sampler.latest(); latest != nullptr && latest != live) {
       live = std::move(latest);
       history.push_back(live);
-      if (history.size() > kHistoryCap) history.pop_front();
+      if (history.size() > history_cap) history.pop_front();
       if (!state.paused && !state.replay) {
         shown = live;
         ensure_selection(state, *shown);
@@ -302,8 +309,10 @@ int run_monitor(const MonitorOptions& options) {
       // The drawer can inspect the workload selection, a port owner, or the
       // active disk-I/O culprit; the fetch must follow the same target the
       // renderer resolves.
-      const Pid inspect_target =
-          state.focus == PanelId::Disk ? state.selected_io_pid : state.selected_pid;
+      const Pid inspect_target = state.focus == PanelId::Disk
+                                   ? state.selected_io_pid
+                                   : (state.focus == PanelId::Gpu ? state.selected_gpu_pid
+                                                                  : state.selected_pid);
       std::uint64_t inspect_starttime = 0;
       if (shown->processes.available()) {
         for (const auto& process : (*shown->processes)->all) {

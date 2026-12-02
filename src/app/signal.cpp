@@ -1,15 +1,16 @@
 #include "app/signal.hpp"
 
-#include <signal.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 
 #include <cerrno>
+#include <csignal>
 #include <cstdint>
 #include <cstring>
 #include <format>
 #include <set>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -48,8 +49,17 @@ int signal_number(SignalKind kind) {
   return SIGTERM;
 }
 
+[[maybe_unused]] std::string format_strerror(int rc, const char* buf) {
+  return rc == 0 ? std::string(buf) : std::string("unknown error");
+}
+
+[[maybe_unused]] std::string format_strerror(const char* msg, const char* /*buf*/) {
+  return msg != nullptr ? std::string(msg) : std::string("unknown error");
+}
+
 std::string reason_from_errno(int code) {
-  return std::string(std::strerror(code));
+  char buf[128]{};
+  return format_strerror(::strerror_r(code, buf, sizeof buf), buf);
 }
 
 }  // namespace
@@ -60,6 +70,9 @@ std::expected<void, std::string> send_process_signal(Pid pid,
   if (pid.v <= 2) return std::unexpected(std::string("refusing to signal PID 1 or 2"));
   if (pid.v == ::getpid()) {
     return std::unexpected(std::string("refusing to signal this monitor"));
+  }
+  if (expected_starttime == 0) {
+    return std::unexpected(std::string("cannot verify process identity (starttime 0)"));
   }
   const int sig = signal_number(kind);
   // Open the pidfd first: it pins the current struct pid, so the PID number

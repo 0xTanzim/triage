@@ -32,10 +32,10 @@ enum class PanelId : std::uint8_t {
 };
 
 enum class Breakpoint : std::uint8_t { XL, MD, SM, XS };
-enum class Lens : std::uint8_t { Apps, Containers, Ports, Tree };
+enum class Lens : std::uint8_t { Apps, Services, Containers, Ports, Tree };
 // [4] I/O & Net right panel. Dev is the default: OS plumbing and ephemeral
 // IDE/IPC sockets are hidden until the operator asks for them.
-enum class PortLens : std::uint8_t { Dev, Exposed, All, Ifaces };
+enum class PortLens : std::uint8_t { Dev, Exposed, All, Conns, Ifaces };
 enum class CpuView : std::uint8_t { Heatmap, Grid, Table };
 
 // One captured signal target. Identity is frozen when the confirmation opens;
@@ -60,6 +60,7 @@ struct CockpitState {
   CpuView cpu_view{CpuView::Heatmap};
   int selected_core{0};
   Pid selected_pid{};
+  Pid saved_proc_pid{};
   // A process can own several listening sockets. The port number distinguishes
   // two rows with the same PID so navigation cannot stick on the first one.
   std::uint16_t selected_port{0};
@@ -68,6 +69,8 @@ struct CockpitState {
   // [4] storage panel: active-I/O culprit cursor and Ifaces cursor.
   Pid selected_io_pid{};
   int selected_iface{0};
+  Pid selected_gpu_pid{};
+  int selected_sensor{0};
   // Apps lens: group names whose child PIDs are expanded.
   std::vector<std::string> expanded_apps;
   SortColumn sort{SortColumn::Cpu};
@@ -167,6 +170,8 @@ struct ProcRow {
   std::optional<double> io_bps;
   std::optional<int> fds;
   std::optional<int> fd_limit;
+  double worst_fd_ratio{-1.0};
+  bool fd_grouped{false};
   std::string port;            // primary listening port tag (":3000")
   std::uint16_t port_number{0};  // 0 for process rows
   bool udp{false};             // port rows only

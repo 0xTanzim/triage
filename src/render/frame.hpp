@@ -1,6 +1,9 @@
 #pragma once
 // A frame is a grid of cells. Building it is pure; presenting it is separate.
+#include <algorithm>
+#include <array>
 #include <cstdint>
+#include <cstring>
 #include <span>
 #include <string>
 #include <string_view>
@@ -20,12 +23,34 @@ struct Style {
 };
 
 struct Cell {
-  std::string text{" "};
+  std::array<char, 16> utf8{' '};
+  std::uint8_t len{1};
   Style style{};
   std::uint8_t width{1};
   bool continuation{false};
 
-  friend bool operator==(const Cell&, const Cell&) = default;
+  [[nodiscard]] std::string_view text_view() const noexcept {
+    return {utf8.data(), len};
+  }
+  void set_char(char c) noexcept {
+    utf8[0] = c;
+    len = 1;
+  }
+  void set_sv(std::string_view sv) noexcept {
+    const std::size_t n = std::min<std::size_t>(sv.size(), utf8.size());
+    if (n > 0) std::memcpy(utf8.data(), sv.data(), n);
+    len = static_cast<std::uint8_t>(n);
+  }
+  void append_sv(std::string_view sv) noexcept {
+    const std::size_t n = std::min<std::size_t>(sv.size(), utf8.size() - len);
+    if (n > 0) std::memcpy(utf8.data() + len, sv.data(), n);
+    len = static_cast<std::uint8_t>(len + n);
+  }
+
+  friend bool operator==(const Cell& a, const Cell& b) noexcept {
+    return a.len == b.len && a.width == b.width && a.continuation == b.continuation &&
+           a.style == b.style && std::memcmp(a.utf8.data(), b.utf8.data(), a.len) == 0;
+  }
 };
 
 class Frame {
