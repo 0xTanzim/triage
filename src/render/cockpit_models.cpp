@@ -59,11 +59,13 @@ bool process_matches(const ProcessSample& process, std::string_view query) {
   if (query.front() == '@') {
     return contains_icase(process.container, query.substr(1));
   }
-  char pid_buf[24];
-  const auto [pid_end, pid_ec] = std::to_chars(pid_buf, pid_buf + sizeof(pid_buf), process.pid.v);
+  std::array<char, 24> pid_buf{};
+  const auto [pid_end, pid_ec] =
+      std::to_chars(pid_buf.data(), pid_buf.data() + pid_buf.size(), process.pid.v);
   const std::string_view pid_sv =
-      pid_ec == std::errc{} ? std::string_view(pid_buf, static_cast<std::size_t>(pid_end - pid_buf))
-                            : std::string_view{};
+      pid_ec == std::errc{}
+          ? std::string_view(pid_buf.data(), static_cast<std::size_t>(pid_end - pid_buf.data()))
+          : std::string_view{};
   if (contains_icase(process.name, query) || contains_icase(pid_sv, query) ||
       contains_icase(process.user, query) || contains_icase(process.container, query)) {
     return true;
@@ -74,19 +76,23 @@ bool process_matches(const ProcessSample& process, std::string_view query) {
 
 bool port_matches(const PortSample& port, std::string_view query) {
   if (query.empty()) return true;
-  char port_buf[16];
+  std::array<char, 16> port_buf{};
   port_buf[0] = ':';
-  const auto [pend, pec] = std::to_chars(port_buf + 1, port_buf + sizeof(port_buf), port.port);
+  const auto [pend, pec] =
+      std::to_chars(port_buf.data() + 1, port_buf.data() + port_buf.size(), port.port);
   const std::string_view text =
-      pec == std::errc{} ? std::string_view(port_buf, static_cast<std::size_t>(pend - port_buf))
-                         : std::string_view{};
+      pec == std::errc{}
+          ? std::string_view(port_buf.data(), static_cast<std::size_t>(pend - port_buf.data()))
+          : std::string_view{};
   if (query.front() == ':') return contains_icase(text, query);
   if (query.front() == '@') return contains_icase(port.container, query.substr(1));
-  char pid_buf[24];
-  const auto [id_end, id_ec] = std::to_chars(pid_buf, pid_buf + sizeof(pid_buf), port.pid.v);
+  std::array<char, 24> pid_buf{};
+  const auto [id_end, id_ec] =
+      std::to_chars(pid_buf.data(), pid_buf.data() + pid_buf.size(), port.pid.v);
   const std::string_view pid_sv =
-      id_ec == std::errc{} ? std::string_view(pid_buf, static_cast<std::size_t>(id_end - pid_buf))
-                           : std::string_view{};
+      id_ec == std::errc{}
+          ? std::string_view(pid_buf.data(), static_cast<std::size_t>(id_end - pid_buf.data()))
+          : std::string_view{};
   return contains_icase(text, query) || contains_icase(port.process, query) ||
          contains_icase(port.app, query) || contains_icase(port.cwd, query) ||
          contains_icase(port.parent, query) || contains_icase(port.service, query) ||

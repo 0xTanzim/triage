@@ -132,10 +132,10 @@ void add_right_col(Pen& line, int width, std::string_view text, Style style,
 }
 
 void add_pid_col(Pen& line, Pid pid, Style style) {
-  char buf[24];
-  const auto [end, ec] = std::to_chars(buf, buf + sizeof(buf), pid.v);
+  std::array<char, 24> buf{};
+  const auto [end, ec] = std::to_chars(buf.data(), buf.data() + buf.size(), pid.v);
   const std::string_view digits =
-      ec == std::errc{} ? std::string_view(buf, static_cast<std::size_t>(end - buf))
+      ec == std::errc{} ? std::string_view(buf.data(), static_cast<std::size_t>(end - buf.data()))
                         : std::string_view{};
   add_right_col(line, 7, digits, style, false);
   line.add("  ", style);

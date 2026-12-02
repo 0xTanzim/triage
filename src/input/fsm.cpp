@@ -747,11 +747,16 @@ void ensure_selection(CockpitState& state, const Snapshot& snapshot) {
     return;
   }
   if (!snapshot.processes.available()) return;
-  // Common case: the selected PID is still in the snapshot and no filter is
-  // hiding rows. Avoid building and sorting the whole table on every tick.
-  if (state.filter.empty() && (state.lens == Lens::Apps || state.lens == Lens::Tree)) {
+  // Common case for ungrouped Tree rows: if the selected PID is in the
+  // snapshot and passes the kernel-thread filter, avoid building/sorting rows.
+  // Apps groups collapse children into one leader PID, so a collapsed child can
+  // remain in `all` after disappearing from the visible table.
+  if (state.filter.empty() && state.lens == Lens::Tree) {
     for (const auto& process : (*snapshot.processes)->all) {
-      if (process.pid.v == state.selected_pid.v) return;
+      if (process.pid.v == state.selected_pid.v &&
+          (!process.kernel_thread || state.show_kernel)) {
+        return;
+      }
     }
   }
   const auto rows = build_process_rows(snapshot, state);

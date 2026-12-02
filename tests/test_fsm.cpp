@@ -875,3 +875,26 @@ VT_TEST(fsm_workspace_switch_preserves_selected_proc_pid) {
   VT_CHECK_EQ(d.state.workspace, 2);
   VT_CHECK_EQ(d.state.selected_pid.v, 102);
 }
+
+VT_TEST(fsm_ensure_selection_reanchors_hidden_app_child) {
+  Driver d;
+  auto all = (*d.snapshot.processes)->all;
+  ProcessSample child = all[1];
+  child.pid = Pid{202};
+  child.name = all[0].name;  // same app group as all[0] (higher CPU leader)
+  child.cpu_percent = 1.0;
+  all.push_back(child);
+  auto summary = std::make_shared<ProcessSummary>();
+  summary->total = all.size();
+  summary->all = std::move(all);
+  d.snapshot.processes =
+      Metric<std::shared_ptr<const ProcessSummary>>::ok(summary, kFakeSource);
+  d.state.workspace = 2;
+  d.state.focus = PanelId::Processes;
+  d.state.lens = Lens::Apps;
+  d.state.selected_pid = Pid{202};
+  ensure_selection(d.state, d.snapshot);
+  VT_CHECK(d.state.selected_pid.v != 202);
+  d.feed("x");
+  VT_CHECK(d.state.confirm);
+}

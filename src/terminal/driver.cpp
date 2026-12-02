@@ -2,6 +2,7 @@
 
 #include <unistd.h>
 
+#include <array>
 #include <cerrno>
 #include <charconv>
 #include <cstddef>
@@ -48,9 +49,9 @@ std::string base64_encode(std::string_view text) {
 }
 
 void append_uint(std::string& out, int value) {
-  char buf[16];
-  const auto [end, ec] = std::to_chars(buf, buf + sizeof(buf), value);
-  if (ec == std::errc{}) out.append(buf, static_cast<std::size_t>(end - buf));
+  std::array<char, 16> buf{};
+  const auto [end, ec] = std::to_chars(buf.data(), buf.data() + buf.size(), value);
+  if (ec == std::errc{}) out.append(buf.data(), static_cast<std::size_t>(end - buf.data()));
 }
 
 void append_cup(std::string& out, int x, int y) {
