@@ -14,14 +14,13 @@ namespace vt {
 
 // Sends `kind` to `pid` only when the process's current start time still
 // matches `expected_starttime`. Refuses PID 1/2 and this process.
-std::expected<void, std::string> send_process_signal(Pid pid,
-                                                     std::uint64_t expected_starttime,
-                                                     SignalKind kind);
+[[nodiscard]] std::expected<void, std::string> send_process_signal(
+    Pid pid, std::uint64_t expected_starttime, SignalKind kind);
 
 // Smart Free Port: delivers `kind` to every verified target. Each pidfd is
 // opened and its starttime checked individually; failures are collected rather
 // than allowing one vanished child to abort the rest of the tree.
-std::expected<void, std::string> send_process_signals(const std::vector<ProcTarget>& targets,
-                                                      SignalKind kind);
+[[nodiscard]] std::expected<void, std::string> send_process_signals(
+    const std::vector<ProcTarget>& targets, SignalKind kind);
 
 }  // namespace vt

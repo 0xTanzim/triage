@@ -1,10 +1,12 @@
 #include "app/monitor.hpp"
 
 #include <poll.h>
+#include <sys/signalfd.h>
 #include <unistd.h>
 
 #include <algorithm>
-#include <atomic>
+#include <array>
+#include <cerrno>
 #include <chrono>
 #include <csignal>
 #include <cstdio>
@@ -24,6 +26,7 @@
 #include "app/signal.hpp"
 #include "domain/format.hpp"
 #include "input/fsm.hpp"
+#include "platform/fd.hpp"
 #include "platform/linux/sources.hpp"
 #include "render/cockpit.hpp"
 #include "render/frame.hpp"
@@ -37,24 +40,39 @@
 namespace vt {
 namespace {
 
-std::atomic<bool> g_quit{false};
-std::atomic<bool> g_resize{false};
-
-void on_signal(int sig) {
-  if (sig == SIGWINCH) {
-    g_resize.store(true);
-  } else {
-    g_quit.store(true);
+// Block SIGINT/SIGTERM/SIGHUP/SIGWINCH before spawning Sampler threads so worker
+// threads inherit the blocked mask and Linux routes signals synchronously to
+// signalfd on the UI poll() loop instead of hijacking wakeup.
+class SignalFdGuard {
+ public:
+  SignalFdGuard() {
+    sigemptyset(&mask_);
+    for (const int sig : {SIGINT, SIGTERM, SIGHUP, SIGWINCH}) {
+      sigaddset(&mask_, sig);
+    }
+    if (::pthread_sigmask(SIG_BLOCK, &mask_, &old_mask_) == 0) {
+      masked_ = true;
+      fd_ = platform::UniqueFd(::signalfd(-1, &mask_, SFD_NONBLOCK | SFD_CLOEXEC));
+    }
   }
-}
+  ~SignalFdGuard() {
+    fd_ = platform::UniqueFd{};
+    if (masked_) {
+      ::pthread_sigmask(SIG_SETMASK, &old_mask_, nullptr);
+    }
+  }
 
-void install_handlers() {
-  struct sigaction action {};
-  action.sa_handler = on_signal;
-  sigemptyset(&action.sa_mask);
-  action.sa_flags = 0;
-  for (const int sig : {SIGINT, SIGTERM, SIGHUP, SIGWINCH}) sigaction(sig, &action, nullptr);
-}
+  SignalFdGuard(const SignalFdGuard&) = delete;
+  SignalFdGuard& operator=(const SignalFdGuard&) = delete;
+
+  [[nodiscard]] int fd() const noexcept { return fd_.get(); }
+
+ private:
+  sigset_t mask_{};
+  sigset_t old_mask_{};
+  bool masked_{false};
+  platform::UniqueFd fd_;
+};
 
 std::string signal_name(SignalKind kind) {
   switch (kind) {
@@ -118,7 +136,7 @@ int run_monitor(const MonitorOptions& options) {
   if (options.no_color) caps.color = ColorDepth::None;
   if (options.ascii) caps.utf8 = false;
 
-  install_handlers();
+  SignalFdGuard signal_guard;
   // Raw mode first, then the mouse probe: a canonical pty holds back the
   // unterminated DECRQM reply, so probing before the guard made mouse support
   // silently unavailable.
@@ -166,18 +184,35 @@ int run_monitor(const MonitorOptions& options) {
   const GlyphMode glyphs = caps.ascii() ? GlyphMode::Ascii : GlyphMode::Unicode;
   const Snapshot empty_snapshot;
 
-  struct pollfd fds[2] {};
+  std::array<pollfd, 3> fds{};
   fds[0].fd = STDIN_FILENO;
   fds[0].events = POLLIN;
   fds[1].fd = sampler.notify_fd();
   fds[1].events = POLLIN;
+  fds[2].fd = signal_guard.fd();
+  fds[2].events = POLLIN;
 
-  while (!g_quit.load()) {
+  bool quit_requested = false;
+  bool resize_requested = false;
+  while (!quit_requested) {
     // When an incomplete escape sits in the buffer, wake at the ambiguity
     // timeout instead of a full second; otherwise a following key can be
     // swallowed into a bogus CSI before the flush runs.
     const int timeout_ms = pending.empty() ? 1000 : 25;
-    const int ready = ::poll(fds, 2, timeout_ms);
+    const int ready = ::poll(fds.data(), fds.size(), timeout_ms);
+    if (ready > 0 && (fds[2].revents & POLLIN) != 0) {
+      while (true) {
+        signalfd_siginfo info{};
+        const ssize_t n = ::read(fds[2].fd, &info, sizeof info);
+        if (n != static_cast<ssize_t>(sizeof info)) break;
+        if (info.ssi_signo == SIGWINCH) {
+          resize_requested = true;
+        } else {
+          quit_requested = true;
+        }
+      }
+      if (quit_requested) break;
+    }
     if (ready > 0 && (fds[1].revents & POLLIN) != 0) {
       std::uint64_t drained = 0;
       const ssize_t ignored = ::read(fds[1].fd, &drained, sizeof drained);
@@ -185,10 +220,10 @@ int run_monitor(const MonitorOptions& options) {
     }
     if (ready > 0 && (fds[0].revents & (POLLERR | POLLNVAL)) != 0) break;
     if (ready > 0 && (fds[0].revents & (POLLIN | POLLHUP)) != 0) {
-      char buffer[256];
-      const ssize_t n = ::read(STDIN_FILENO, buffer, sizeof buffer);
+      std::array<char, 256> buffer{};
+      const ssize_t n = ::read(STDIN_FILENO, buffer.data(), buffer.size());
       if (n > 0) {
-        pending.append(buffer, static_cast<std::size_t>(n));
+        pending.append(buffer.data(), static_cast<std::size_t>(n));
         if (pending.size() > 65536) pending.clear();
         last_input = std::chrono::steady_clock::now();
         const Snapshot& current = shown ? *shown : empty_snapshot;
@@ -224,7 +259,8 @@ int run_monitor(const MonitorOptions& options) {
       if (flushed.redraw) redraw = true;
     }
 
-    if (g_resize.exchange(false)) {
+    if (resize_requested) {
+      resize_requested = false;
       const Capabilities resized = detect_terminal(STDOUT_FILENO);
       if (resized.width != caps.width || resized.height != caps.height) {
         caps.width = resized.width;

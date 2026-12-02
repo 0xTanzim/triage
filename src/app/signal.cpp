@@ -3,6 +3,7 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
+#include <array>
 #include <cerrno>
 #include <csignal>
 #include <cstdint>
@@ -13,6 +14,10 @@
 #include <type_traits>
 #include <utility>
 #include <vector>
+#include "compat/features.hpp"
+#if TRIAGE_HAS_FLAT_MAP
+#include <flat_set>
+#endif
 
 #include "platform/linux/sources.hpp"
 
@@ -58,8 +63,8 @@ int signal_number(SignalKind kind) {
 }
 
 std::string reason_from_errno(int code) {
-  char buf[128]{};
-  return format_strerror(::strerror_r(code, buf, sizeof buf), buf);
+  std::array<char, 128> buf{};
+  return format_strerror(::strerror_r(code, buf.data(), buf.size()), buf.data());
 }
 
 }  // namespace
@@ -120,7 +125,11 @@ std::expected<void, std::string> send_process_signals(const std::vector<ProcTarg
   // pair the dialog showed, so that pair is also the deduplication key: two
   // different starttimes are two different candidate processes and both are
   // verified independently.
+#if TRIAGE_HAS_FLAT_MAP
+  std::flat_set<std::pair<std::int32_t, std::uint64_t>> seen;
+#else
   std::set<std::pair<std::int32_t, std::uint64_t>> seen;
+#endif
   std::string failures;
   for (const ProcTarget& target : targets) {
     if (!seen.emplace(target.pid.v, target.starttime).second) continue;

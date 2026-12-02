@@ -58,10 +58,14 @@ Parsed parse_args(int argc, char** argv, bool stdout_is_tty) {
   }
 
   MonitorOptions options;
+  bool want_help = false;
+  bool want_version = false;
+  bool want_json = false;
   for (int i = 1; i < argc; ++i) {
     const std::string_view arg = argv[i];
-    if (arg == "--help" || arg == "-h") return Parsed{HelpCmd{}};
-    if (arg == "--version" || arg == "-V") return Parsed{VersionCmd{}};
+    if (arg == "--help" || arg == "-h") { want_help = true; continue; }
+    if (arg == "--version" || arg == "-V") { want_version = true; continue; }
+    if (arg == "--json") { want_json = true; continue; }
     if (arg == "--ascii") { options.ascii = true; continue; }
     if (arg == "--no-color") { options.no_color = true; continue; }
     if (arg == "--no-mouse") { options.mouse = false; continue; }
@@ -99,6 +103,11 @@ Parsed parse_args(int argc, char** argv, bool stdout_is_tty) {
     }
     return Parsed{ParseError{std::format("unknown option '{}'", arg)}};
   }
+  if (want_help) return Parsed{HelpCmd{want_json}};
+  if (want_version) return Parsed{VersionCmd{want_json}};
+  if (want_json) {
+    return Parsed{ParseError{"--json is only supported with --version or --help"}};
+  }
   return Parsed{OptionsCmd{options}};
 }
 
@@ -107,9 +116,9 @@ std::string usage_text() {
       "triage — diagnostic-first terminal system monitor\n"
       "\n"
       "Usage:\n"
-      "  triage [--rate <250ms..10s>] [--theme <{}>]\n"
-      "         [--ascii] [--no-color] [--no-mouse]\n"
-      "  triage --version | --help\n"
+      "  triage [--rate <250ms..10s>] [--theme <{}>] [--history <1..600>]\n"
+      "         [--ascii] [--no-color] [--no-mouse] [--no-gpu]\n"
+      "  triage (--version | --help) [--json]\n"
       "\n"
       "Keys:\n"
       "  1-4 workspaces   Tab focus   j/k move   Enter zoom/inspect\n"
