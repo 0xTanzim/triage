@@ -89,6 +89,8 @@ struct MemSample {
   double used_percent{0};
   // Pages paged in per second: the thrashing signal the health banner needs.
   std::optional<double> swap_in_bps;
+  std::optional<Bytes> dirty;
+  std::optional<Bytes> writeback;
 };
 
 struct DiskSample {
@@ -104,6 +106,7 @@ struct DiskSample {
   Bytes used{};
   Bytes available{};
   double use_percent{0};
+  std::optional<double> inode_percent;
   bool read_only{false};
   // Pseudo filesystems, loop devices and the boot partitions are collected
   // but hidden by default; `:all` reveals them.
@@ -151,6 +154,8 @@ struct ProcessSample {
   // same reason: an unreadable /proc/<pid>/io is not zero.
   std::optional<double> io_read_bps;
   std::optional<double> io_write_bps;
+  std::optional<std::uint64_t> session_io_read;
+  std::optional<std::uint64_t> session_io_write;
   std::optional<int> fds;
   std::optional<int> fd_limit;
   // Every listening socket this process owns (":3000", ascending). A process
@@ -159,6 +164,8 @@ struct ProcessSample {
   std::vector<std::string> ports;
   std::string cgroup;     // cgroup v2 path ("" when unreadable)
   std::string container;  // cgroup leaf, the human-facing name
+  std::string service;    // systemd unit (*.service) when present
+  std::string stop_command;
   // cgroup v2 memory.current / memory.max, and the share of CPU periods that
   // were throttled. Each is optional: unreadable stays absent.
   std::optional<Bytes> cgroup_memory_current;
@@ -236,6 +243,28 @@ struct FailingSection {
   std::chrono::system_clock::time_point since{};
 };
 
+struct ConnectionSample {
+  bool udp{false};
+  SocketState state{SocketState::Other};
+  std::uint16_t local_port{0};
+  std::string remote_ip;
+  std::uint16_t remote_port{0};
+  Pid pid{};
+  std::uint64_t starttime{0};
+  std::string process;
+  std::string app;
+  std::string user;
+  int count{1};
+};
+
+struct TcpHealthStats {
+  int established{0};
+  int time_wait{0};
+  int close_wait{0};
+  int syn_sent{0};
+  std::optional<double> retrans_per_sec;
+};
+
 struct Snapshot {
   std::chrono::steady_clock::time_point at{};
   std::chrono::system_clock::time_point wall{};
@@ -249,8 +278,14 @@ struct Snapshot {
   Metric<std::shared_ptr<const ProcessSummary>> processes;
   // Per-socket ownership, refreshed on the slow detail tier.
   Metric<std::vector<PortSample>> ports;
+  Metric<std::vector<ConnectionSample>> connections;
+  std::optional<TcpHealthStats> tcp_health;
+  std::optional<DefaultRoute> default_route;
+  std::vector<std::string> dns_servers;
+  std::uint64_t oom_kills_since_start{0};
   Metric<SensorSet> sensors;
   Metric<std::vector<GpuInfo>> gpus;
+  Metric<std::vector<GpuProcessSample>> gpu_processes;
   Metric<EnvironmentInfo> environment;
   // Kernel pressure stall information (/proc/pressure/*). Absent on kernels
   // without CONFIG_PSI; the banner then falls back to swap and D-state rules.
@@ -271,6 +306,10 @@ inline constexpr int kFailureThreshold = 3;
 // Raw counters from the previous tick. Owned by the collection worker only.
 struct Baselines {
   bool valid{false};
+  bool collect_connections{false};
+  bool collect_gpu_processes{false};
+  bool disable_gpu{false};
+  std::string cached_hostname;
   std::chrono::steady_clock::time_point at{};
   std::optional<CpuStat> cpu;
   std::optional<DiskStats> disks;
@@ -292,6 +331,9 @@ struct Baselines {
   struct ProcessDetail {
     std::uint64_t read_bytes{0};
     std::uint64_t write_bytes{0};
+    std::uint64_t first_read_bytes{0};
+    std::uint64_t first_write_bytes{0};
+    bool io_baseline_set{false};
     std::optional<double> io_bps;
     std::optional<double> io_read_bps;
     std::optional<double> io_write_bps;
@@ -299,6 +341,7 @@ struct Baselines {
     std::optional<int> fd_limit;
     std::vector<std::string> ports;
     std::vector<std::uint64_t> socket_inodes;
+    std::vector<int> drm_fds;
     std::string cgroup;
     std::string container;
     // Identity copied from the process scan so the independent port refresh
@@ -341,6 +384,13 @@ struct Baselines {
   std::optional<VmStat> vmstat;
   std::chrono::steady_clock::time_point vmstat_at{};
   std::optional<double> swap_in_bps;
+  std::optional<std::uint64_t> baseline_oom_kills;
+  std::optional<TcpSnmpStats> tcp_snmp;
+  std::chrono::steady_clock::time_point tcp_snmp_at{};
+  std::optional<double> retrans_per_sec;
+  std::optional<DefaultRoute> default_route;
+  std::vector<std::string> dns_servers;
+  std::chrono::steady_clock::time_point net_route_at{};
 
   // statfs/stat results are cached: usage moves slowly, while the diskstats
   // counters still produce a fresh rate every tick.
@@ -367,6 +417,7 @@ struct Baselines {
   };
   std::map<std::string, NetIdentity> net_identity;
   std::map<std::string, std::string> net_states;
+  std::map<std::string, int> net_speeds;
   std::chrono::steady_clock::time_point net_identity_at{};
 
   // The mount table and CPU model change rarely; re-reading them every tick is
@@ -390,6 +441,9 @@ struct Baselines {
   bool frequency_probed{false};
   std::optional<Metric<std::vector<GpuInfo>>> gpus;
   std::chrono::steady_clock::time_point gpus_at{};
+  std::optional<Metric<std::vector<GpuProcessSample>>> gpu_processes;
+  std::unordered_map<std::uint64_t, std::uint64_t> drm_engine_ns;
+  std::chrono::steady_clock::time_point drm_at{};
   std::optional<EnvironmentInfo> environment;
   std::chrono::steady_clock::time_point environment_at{};
 
@@ -411,6 +465,19 @@ struct Baselines {
       return a == b;
     }
   };
+
+  struct TempHistory {
+    double min_c{0.0};
+    double peak_c{0.0};
+    std::chrono::steady_clock::time_point peak_at{};
+  };
+  std::unordered_map<std::string, TempHistory, StringHash, StringEqual> temp_history;
+
+  struct RaplBaseline {
+    std::uint64_t energy_uj{0};
+    std::chrono::steady_clock::time_point at{};
+  };
+  std::unordered_map<std::string, RaplBaseline, StringHash, StringEqual> rapl_prev;
   // Transparent lookup: note runs every tick and must not
   // allocate a std::string just to look up a section name.
   std::unordered_map<std::string, Health, StringHash, StringEqual> health;
@@ -418,17 +485,22 @@ struct Baselines {
   void note(std::string_view name, bool ok, std::chrono::steady_clock::time_point now,
             Availability why = Availability::TransientFailure) {
     if (ok) {
-      health.erase(std::string(name));
+      if (const auto it = health.find(name); it != health.end()) {
+        health.erase(it);
+      }
       return;
     }
-    auto& entry = health[std::string(name)];
-    if (entry.failures == 0) entry.since = now;
-    entry.why = why;
-    ++entry.failures;
+    auto it = health.find(name);
+    if (it == health.end()) {
+      it = health.emplace(std::string(name), Health{}).first;
+    }
+    if (it->second.failures == 0) it->second.since = now;
+    it->second.why = why;
+    ++it->second.failures;
   }
 
   [[nodiscard]] bool down(std::string_view name) const {
-    const auto it = health.find(std::string(name));
+    const auto it = health.find(name);
     return it != health.end() && it->second.failures >= kFailureThreshold;
   }
 

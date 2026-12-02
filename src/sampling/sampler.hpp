@@ -38,6 +38,8 @@ class Sampler {
 
   void start();
   void stop();
+  void set_collect_connections(bool enabled);
+  void set_demand(bool collect_connections, bool collect_gpu_processes, bool disable_gpu = false);
 
   [[nodiscard]] std::shared_ptr<const Snapshot> latest() const;
   // Readable whenever a new snapshot has been published, so the UI can sleep
@@ -52,7 +54,7 @@ class Sampler {
   struct Shared;
 
   static void tick(std::shared_ptr<Shared> shared, SamplerOptions options);
-  static void work(std::shared_ptr<Shared> shared, CollectFn collect);
+  static void work(std::shared_ptr<Shared> shared, const CollectFn& collect);
 
   SamplerOptions options_;
   CollectFn collect_;

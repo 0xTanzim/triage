@@ -25,6 +25,9 @@ struct Sampler::Shared {
   bool stop{false};
   bool request{false};
   bool stale{false};
+  std::atomic<bool> collect_connections{false};
+  std::atomic<bool> collect_gpu_processes{false};
+  std::atomic<bool> disable_gpu{false};
   std::uint64_t completed{0};
   std::uint64_t skipped{0};
 };
@@ -53,10 +56,25 @@ Sampler::Sampler(SamplerOptions options, CollectFn fn)
   shared_->notify_fd = ::eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
   if (!collect_) {
     const CollectOptions collect_options = options_.collect;
-    collect_ = [collect_options](Baselines& baselines) {
+    auto shared = shared_;
+    collect_ = [collect_options, shared = std::move(shared)](Baselines& baselines) {
+      baselines.collect_connections = shared->collect_connections.load(std::memory_order_relaxed);
+      baselines.collect_gpu_processes =
+          shared->collect_gpu_processes.load(std::memory_order_relaxed);
+      baselines.disable_gpu = shared->disable_gpu.load(std::memory_order_relaxed);
       return collect(collect_options, baselines);
     };
   }
+}
+
+void Sampler::set_collect_connections(bool enabled) {
+  shared_->collect_connections.store(enabled, std::memory_order_relaxed);
+}
+
+void Sampler::set_demand(bool collect_connections, bool collect_gpu_processes, bool disable_gpu) {
+  shared_->collect_connections.store(collect_connections, std::memory_order_relaxed);
+  shared_->collect_gpu_processes.store(collect_gpu_processes, std::memory_order_relaxed);
+  shared_->disable_gpu.store(disable_gpu, std::memory_order_relaxed);
 }
 
 Sampler::~Sampler() { stop(); }
@@ -67,9 +85,10 @@ void Sampler::start() {
   auto shared = shared_;
   auto collect_fn = collect_;
   SamplerOptions options = options_;
-  worker_ = std::thread(
-      [shared, collect_fn = std::move(collect_fn)] { work(std::move(shared), collect_fn); });
-  ticker_ = std::thread([shared = std::move(shared), options] {
+  worker_ = std::thread([shared, collect_fn = std::move(collect_fn)]() mutable {
+    work(std::move(shared), collect_fn);
+  });
+  ticker_ = std::thread([shared = std::move(shared), options]() mutable {
     tick(std::move(shared), options);
   });
 }
@@ -132,7 +151,7 @@ void Sampler::tick(std::shared_ptr<Shared> shared, SamplerOptions options) {
   }
 }
 
-void Sampler::work(std::shared_ptr<Shared> shared, CollectFn collect) {
+void Sampler::work(std::shared_ptr<Shared> shared, const CollectFn& collect) {
   std::unique_lock lock(shared->mutex);
   while (!shared->stop) {
     shared->request_cv.wait(lock, [&] { return shared->stop || shared->request; });
