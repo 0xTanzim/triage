@@ -2,6 +2,9 @@
 
 #include <sys/eventfd.h>
 #include <unistd.h>
+#if defined(__linux__)
+#include <pthread.h>
+#endif
 
 #include <algorithm>
 #include <cerrno>
@@ -132,6 +135,9 @@ void Sampler::stop() {
 }
 
 void Sampler::work(std::shared_ptr<Shared> shared, SamplerOptions options, std::stop_token stop) {
+#if defined(__linux__)
+  ::pthread_setname_np(::pthread_self(), "triage:sampler");
+#endif
   std::unique_lock lock(shared->mutex);
   bool first = true;
   auto next_tick = std::chrono::steady_clock::now();

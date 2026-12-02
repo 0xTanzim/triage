@@ -125,7 +125,9 @@ Metric<NetDev> net_dev() {
 }
 
 Metric<ProcessScan> processes() {
+  thread_local std::size_t expected_records = 512;
   ProcessScan scan;
+  scan.records.reserve(expected_records);
   const int raw_fd = ::open("/proc", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
   platform::UniqueDir dir(raw_fd >= 0 ? ::fdopendir(raw_fd) : nullptr);
   if (!dir) {
@@ -174,6 +176,7 @@ Metric<ProcessScan> processes() {
     record.stat = std::move(*stat);
     scan.records.push_back(std::move(record));
   }
+  expected_records = std::max<std::size_t>(256, scan.records.size() + 64);
   return Metric<ProcessScan>::ok(std::move(scan), SourceId{"/proc"});
 }
 
@@ -333,7 +336,7 @@ Metric<CgroupPath> process_cgroup(Pid pid) {
   return metric_from(parsers::parse_proc_pid_cgroup(scratch), kPidCgroup);
 }
 
-Metric<ProcessFds> process_fds(Pid pid, bool collect_drm) {
+Metric<ProcessFds> process_fds(Pid pid, bool collect_drm, bool collect_sockets) {
   constexpr SourceId kPidFds{"/proc/<pid>/fd"};
   ProcessFds out;
   const int pfd = proc_dir_fd();
@@ -354,18 +357,24 @@ Metric<ProcessFds> process_fds(Pid pid, bool collect_drm) {
   }
   DIR* dir = guard.get();
   const int dir_fd = ::dirfd(dir);
+  const bool need_readlink = collect_sockets || collect_drm;
   while (const dirent* ent = ::readdir(dir)) {
     const std::string_view name(ent->d_name);
     if (name == "." || name == "..") continue;
     if (out.count < 65535) ++out.count;
-    if (out.socket_inodes.size() >= 4096 && (!collect_drm || out.drm_fds.size() >= 16)) continue;
+    if (!need_readlink) continue;
+    if ((!collect_sockets || out.socket_inodes.size() >= 4096) &&
+        (!collect_drm || out.drm_fds.size() >= 16)) {
+      continue;
+    }
     std::array<char, 128> target{};
     const ssize_t n = dir_fd >= 0 ? ::readlinkat(dir_fd, ent->d_name, target.data(), target.size() - 1)
                                   : -1;
     if (n <= 0) continue;
     const std::string_view link(target.data(), static_cast<std::size_t>(n));
     constexpr std::string_view kSocket = "socket:[";
-    if (link.starts_with(kSocket) && link.back() == ']' && out.socket_inodes.size() < 4096) {
+    if (collect_sockets && link.starts_with(kSocket) && link.back() == ']' &&
+        out.socket_inodes.size() < 4096) {
       const auto inode = parse_u64(link.substr(kSocket.size(), link.size() - kSocket.size() - 1));
       if (inode) out.socket_inodes.push_back(*inode);
       continue;

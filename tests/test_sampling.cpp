@@ -284,3 +284,20 @@ VT_TEST(sampler_retire_and_single_thread_staleness) {
   sampler.stop();
   VT_CHECK(sampler.completed_ticks() > 0);
 }
+
+VT_TEST(process_tier_fires_without_quantized_drift_on_jitter) {
+  Baselines baselines;
+  baselines.need_live_ports = false;
+  CollectOptions options;
+  options.include_sensors = false;
+  options.process_period = std::chrono::milliseconds{5000};
+
+  const Snapshot s1 = collect(options, baselines);
+  VT_CHECK(s1.processes.available());
+  // Simulate 4ms collection jitter so elapsed is 4996ms at the 5s tick.
+  baselines.processes_at = std::chrono::steady_clock::now() - std::chrono::milliseconds{4996};
+  const auto prev_at = baselines.processes_at;
+  const Snapshot s2 = collect(options, baselines);
+  VT_CHECK(s2.processes.available());
+  VT_CHECK(baselines.processes_at > prev_at);
+}

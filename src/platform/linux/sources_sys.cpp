@@ -244,6 +244,136 @@ Metric<SensorSet> sensors() { return sensors_at("/sys"); }
 
 Metric<SensorSet> sensors_at(std::string_view sys_root) {
   SensorSet set;
+  if (sys_root == "/sys") {
+    struct CachedSensorItem {
+      bool is_temp{true};
+      std::string input_path;
+      std::string key;
+      std::string raw_name;
+      std::string label;
+      std::string category;
+      std::optional<double> max_celsius;
+      std::optional<double> crit_celsius;
+    };
+    struct CachedSensorTopology {
+      bool probed{false};
+      std::vector<CachedSensorItem> items;
+      std::string battery_base;
+      std::string battery_name;
+      std::string mains_online_path;
+    };
+    static std::mutex sensor_cache_mutex;
+    static CachedSensorTopology sensor_cache;
+    CachedSensorTopology topo;
+    {
+      const std::lock_guard lock(sensor_cache_mutex);
+      if (!sensor_cache.probed) {
+        const std::string hwmon_root = "/sys/class/hwmon";
+        for (const auto& chip : list_dir(hwmon_root)) {
+          const std::string base = join_path(hwmon_root, chip);
+          const std::string chip_name = read_trimmed(join_path(base, "name"));
+          for (const auto& entry : list_dir(base)) {
+            if (entry.size() <= 6 || entry.substr(entry.size() - 6) != "_input") continue;
+            const std::string stem = entry.substr(0, entry.size() - 6);
+            const bool is_fan = stem.rfind("fan", 0) == 0;
+            const bool is_temp = stem.rfind("temp", 0) == 0;
+            if (!is_fan && !is_temp) continue;
+            const std::string full = join_path(base, entry);
+            if (!read_u64(full).has_value()) continue;
+            std::string raw_label = read_trimmed(join_path(base, stem + "_label"));
+            const std::string raw_name =
+                raw_label.empty()
+                    ? (chip_name.empty() ? stem : std::format("{} {}", chip_name, stem))
+                    : raw_label;
+            std::string label = raw_name;
+            if (raw_label.empty()) {
+              if (chip_name.rfind("pch_", 0) == 0) {
+                label = "Chipset (PCH)";
+              } else if (chip_name.rfind("iwlwifi", 0) == 0 || chip_name.rfind("rtw", 0) == 0 ||
+                         chip_name.rfind("mt79", 0) == 0 || chip_name.rfind("ath", 0) == 0) {
+                label = "Wi-Fi Radio";
+              } else if (chip_name == "acpitz") {
+                const std::string num = stem.size() > 4 ? stem.substr(4) : "1";
+                label = "ACPI Board " + num;
+              }
+            } else if (chip_name == "nvme") {
+              if (raw_label == "Composite") {
+                label = "NVMe Composite";
+              } else if (raw_label.rfind("Sensor ", 0) == 0) {
+                label = "NVMe " + raw_label;
+              }
+            }
+            CachedSensorItem item;
+            item.is_temp = is_temp;
+            item.input_path = full;
+            if (is_temp) {
+              item.key = chip_name.empty() ? stem : std::format("{}/{}", chip_name, stem);
+              item.raw_name = raw_name;
+              item.category = sensor_category(chip_name, label);
+              if (const auto max = read_u64(join_path(base, stem + "_max")); max && *max > 0) {
+                item.max_celsius = static_cast<double>(*max) / 1000.0;
+              }
+              if (const auto crit = read_u64(join_path(base, stem + "_crit")); crit && *crit > 0) {
+                item.crit_celsius = static_cast<double>(*crit) / 1000.0;
+              }
+            }
+            item.label = std::move(label);
+            sensor_cache.items.push_back(std::move(item));
+          }
+        }
+        const std::string power_root = "/sys/class/power_supply";
+        for (const auto& supply : list_dir(power_root)) {
+          const std::string base = join_path(power_root, supply);
+          const std::string ptype = read_trimmed(join_path(base, "type"));
+          if (ptype == "Battery" && sensor_cache.battery_base.empty()) {
+            sensor_cache.battery_base = base;
+            sensor_cache.battery_name = supply;
+          } else if (ptype == "Mains" && sensor_cache.mains_online_path.empty()) {
+            sensor_cache.mains_online_path = join_path(base, "online");
+          }
+        }
+        sensor_cache.probed = true;
+      }
+      topo = sensor_cache;
+    }
+    set.temps.reserve(topo.items.size());
+    for (const auto& item : topo.items) {
+      const auto value = read_cached_u64(item.input_path);
+      if (!value) continue;
+      if (item.is_temp) {
+        TempReading reading;
+        reading.key = item.key;
+        reading.raw_name = item.raw_name;
+        reading.label = item.label;
+        reading.celsius = static_cast<double>(*value) / 1000.0;
+        reading.category = item.category;
+        reading.max_celsius = item.max_celsius;
+        reading.crit_celsius = item.crit_celsius;
+        const auto limit =
+            reading.crit_celsius.has_value() ? reading.crit_celsius : reading.max_celsius;
+        if (limit.has_value() && *limit > 0.0) {
+          const double ratio = reading.celsius / *limit;
+          reading.hot = ratio >= 0.9;
+          reading.warn = ratio >= 0.8 && !reading.hot;
+        }
+        set.temps.push_back(std::move(reading));
+      } else {
+        set.fans.push_back(FanReading{item.label, *value, "Cooling"});
+      }
+    }
+    if (!topo.battery_base.empty()) {
+      set.battery = read_battery(topo.battery_base, topo.battery_name);
+    }
+    if (!topo.mains_online_path.empty() && set.battery) {
+      if (const auto online = read_cached_u64(topo.mains_online_path)) {
+        set.battery->ac_online = (*online != 0);
+      }
+    }
+    if (set.temps.empty() && set.fans.empty() && !set.battery) {
+      return Metric<SensorSet>::absent(Availability::NotExposed, kSensors);
+    }
+    return Metric<SensorSet>::ok(std::move(set), kSensors);
+  }
   const std::string hwmon_root = join_path(sys_root, "/class/hwmon");
   for (const auto& chip : list_dir(hwmon_root)) {
     const std::string base = join_path(hwmon_root, chip);
@@ -677,6 +807,50 @@ Metric<int> net_speed_mbps(std::string_view iface) {
 std::vector<RaplEnergy> rapl_energies_at(std::string_view sys_root) {
   constexpr SourceId kRapl{"/sys/class/powercap/intel-rapl"};
   std::vector<RaplEnergy> out;
+  if (sys_root == "/sys") {
+    struct CachedRaplZone {
+      std::string name;
+      std::uint64_t max_range{0};
+      std::string energy_path;
+    };
+    static std::mutex rapl_mutex;
+    static bool rapl_probed = false;
+    static std::vector<CachedRaplZone> rapl_zones;
+    std::vector<CachedRaplZone> zones;
+    {
+      const std::lock_guard lock(rapl_mutex);
+      if (!rapl_probed) {
+        const std::string root = "/sys/class/powercap";
+        for (const auto& entry : list_dir(root)) {
+          if (entry.rfind("intel-rapl:", 0) != 0) continue;
+          const std::string base = join_path(root, entry);
+          const std::string name = read_trimmed(join_path(base, "name"));
+          if (name.empty()) continue;
+          const std::uint64_t max_range =
+              read_u64(join_path(base, "max_energy_range_uj")).value_or(0);
+          rapl_zones.push_back(CachedRaplZone{name, max_range, join_path(base, "energy_uj")});
+        }
+        rapl_probed = true;
+      }
+      zones = rapl_zones;
+    }
+    out.reserve(zones.size());
+    auto& scratch = sys_scratch();
+    for (const auto& zone : zones) {
+      const auto r = platform::read_cached_into(zone.energy_path, scratch, kMaxSourceBytes, kRapl);
+      if (!r.has_value()) {
+        out.push_back(RaplEnergy{zone.name, 0, zone.max_range, r.error().why});
+        continue;
+      }
+      const auto val = parse_u64(trim(scratch));
+      if (!val) {
+        out.push_back(RaplEnergy{zone.name, 0, zone.max_range, Availability::ParseFailure});
+        continue;
+      }
+      out.push_back(RaplEnergy{zone.name, *val, zone.max_range, Availability::Available});
+    }
+    return out;
+  }
   const std::string root = join_path(sys_root, "/class/powercap");
   for (const auto& entry : list_dir(root)) {
     if (entry.rfind("intel-rapl:", 0) != 0) continue;

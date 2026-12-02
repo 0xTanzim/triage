@@ -69,7 +69,7 @@ Metric<ProcessIo> process_io(Pid pid);
 Metric<std::uint64_t> process_starttime(Pid pid);
 Metric<ProcessLimits> process_limits(Pid pid);
 Metric<CgroupPath> process_cgroup(Pid pid);
-Metric<ProcessFds> process_fds(Pid pid, bool collect_drm = true);
+Metric<ProcessFds> process_fds(Pid pid, bool collect_drm = true, bool collect_sockets = true);
 Metric<std::vector<TcpSocket>> listening_sockets();
 // Every TCP/UDP socket with its kernel state, for ESTABLISHED/TIME_WAIT/
 // CLOSE_WAIT counts. The parser fills local_ip and bind flags from the kernel's

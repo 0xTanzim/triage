@@ -250,6 +250,22 @@ void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& 
       }
     }
   }
+  bool has_unmapped_listening = false;
+  if (!port_of_inode.empty() && !baselines.need_live_ports && !baselines.collect_connections) {
+    std::unordered_set<std::uint64_t> mapped_inodes;
+    mapped_inodes.reserve(port_of_inode.size());
+    for (const auto& [k, d] : baselines.process_details) {
+      (void)k;
+      for (const auto inode : d.socket_inodes) mapped_inodes.insert(inode);
+    }
+    for (const auto& [inode, tag] : port_of_inode) {
+      (void)tag;
+      if (!mapped_inodes.contains(inode) && !baselines.socket_owner_misses.contains(inode)) {
+        has_unmapped_listening = true;
+        break;
+      }
+    }
+  }
   // One cgroup read per path, not per process. A process can own several
   // sockets; ownership is joined after the scan.
   struct CgroupInfo {
@@ -362,28 +378,33 @@ void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& 
             now >= detail.next_fd_refresh_at)) ||
           options.process_detail_period <= std::chrono::milliseconds{0};
       if (fd_due) {
-        if (const auto fds =
-                linux_sources::process_fds(record.stat.pid, baselines.collect_gpu_processes);
+        const bool collect_sockets =
+            first_detail || baselines.need_live_ports || baselines.collect_connections ||
+            !detail.ports.empty() || has_unmapped_listening;
+        if (const auto fds = linux_sources::process_fds(
+                record.stat.pid, baselines.collect_gpu_processes, collect_sockets);
             fds.available()) {
           detail.fds = fds->count;
-          detail.drm_fds = fds->drm_fds;
-          detail.ports.clear();
-          detail.socket_inodes.clear();
-          for (const auto inode : fds->socket_inodes) {
-            const auto port = port_of_inode.find(inode);
-            if (port == port_of_inode.end()) continue;
-            if (std::find(detail.ports.begin(), detail.ports.end(), port->second) ==
-                detail.ports.end()) {
-              detail.ports.push_back(port->second);
+          if (baselines.collect_gpu_processes) detail.drm_fds = fds->drm_fds;
+          if (collect_sockets) {
+            detail.ports.clear();
+            detail.socket_inodes.clear();
+            for (const auto inode : fds->socket_inodes) {
+              const auto port = port_of_inode.find(inode);
+              if (port == port_of_inode.end()) continue;
+              if (std::find(detail.ports.begin(), detail.ports.end(), port->second) ==
+                  detail.ports.end()) {
+                detail.ports.push_back(port->second);
+              }
+              detail.socket_inodes.push_back(inode);
             }
-            detail.socket_inodes.push_back(inode);
+            std::sort(detail.ports.begin(), detail.ports.end(),
+                      [](std::string_view a, std::string_view b) {
+                        const auto pa = parse_port_tag(a);
+                        const auto pb = parse_port_tag(b);
+                        return pa != pb ? pa < pb : a < b;
+                      });
           }
-          std::sort(detail.ports.begin(), detail.ports.end(),
-                    [](std::string_view a, std::string_view b) {
-                      const auto pa = parse_port_tag(a);
-                      const auto pb = parse_port_tag(b);
-                      return pa != pb ? pa < pb : a < b;
-                    });
         } else {
           detail.fds.reset();
           detail.drm_fds.clear();

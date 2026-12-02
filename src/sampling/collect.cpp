@@ -148,7 +148,7 @@ static void collect_gpus(Snapshot& s, Baselines& baselines,
                                                                     SourceId{"drm+nvml"});
     return;
   }
-  constexpr auto kGpuPeriod = std::chrono::seconds{5};
+  constexpr auto kGpuPeriod = std::chrono::milliseconds{4750};
   if (baselines.gpus && now - baselines.gpus_at < kGpuPeriod) {
     s.gpus = *baselines.gpus;
     if (baselines.gpu_processes) s.gpu_processes = *baselines.gpu_processes;
@@ -293,23 +293,26 @@ Snapshot collect(const CollectOptions& options, Baselines& baselines) {
     seconds = 0.0;
   }
 
+  const auto tier_period = [](std::chrono::milliseconds p) {
+    return p >= std::chrono::seconds{2} ? (p - std::chrono::milliseconds{250}) : p;
+  };
   const bool process_due =
       !baselines.processes || !baselines.processes_primed ||
       options.process_period <= std::chrono::milliseconds{0} ||
-      now - baselines.processes_at >= options.process_period;
+      now - baselines.processes_at >= tier_period(options.process_period);
   const bool sensor_due =
       !baselines.sensors || options.sensor_period <= std::chrono::milliseconds{0} ||
-      now - baselines.sensors_at >= options.sensor_period;
+      now - baselines.sensors_at >= tier_period(options.sensor_period);
   const bool details_due =
       baselines.process_details_at == std::chrono::steady_clock::time_point{} ||
       options.process_detail_period <= std::chrono::milliseconds{0} ||
-      now - baselines.process_details_at >= options.process_detail_period;
+      now - baselines.process_details_at >= tier_period(options.process_detail_period);
 
   const bool ports_wanted = baselines.need_live_ports || baselines.collect_connections;
   const bool port_due =
       !baselines.ports || baselines.ports_at == std::chrono::steady_clock::time_point{} ||
       (ports_wanted ? (options.port_period <= std::chrono::milliseconds{0} ||
-                       now - baselines.ports_at >= options.port_period)
+                       now - baselines.ports_at >= tier_period(options.port_period))
                     : process_due);
 
   collect_system(snapshot, baselines);

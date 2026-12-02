@@ -138,40 +138,41 @@ struct NetSample {
 };
 
 struct ProcessSample {
-  Pid pid{};
-  std::string name;
-  std::string user;
+  // Hot sorting & rendering fields packed first for L1 cache-line locality.
   std::optional<double> cpu_percent;
-  Bytes rss{};
-  // Workload-lens and inspect data. Each field is optional: /proc/<pid>/io
-  // and /proc/<pid>/fd are permission-gated, so a missing value must stay
-  // missing rather than become zero.
-  std::uint64_t starttime{0};
-  int ppid{0};
-  char state_char{'?'};
-  bool kernel_thread{false};
   std::optional<double> io_bps;
   // Split rates for the [4] disk-I/O culprit table. Both are optional for the
   // same reason: an unreadable /proc/<pid>/io is not zero.
   std::optional<double> io_read_bps;
   std::optional<double> io_write_bps;
+  Bytes rss{};
+  std::uint64_t starttime{0};
   std::optional<std::uint64_t> session_io_read;
   std::optional<std::uint64_t> session_io_write;
-  std::optional<int> fds;
-  std::optional<int> fd_limit;
-  // Every listening socket this process owns (":3000", ascending). A process
-  // can listen on several ports; collapsing them to one hid rows from the
-  // ownership table.
-  std::vector<std::string> ports;
-  std::string cgroup;     // cgroup v2 path ("" when unreadable)
-  std::string container;  // cgroup leaf, the human-facing name
-  std::string service;    // systemd unit (*.service) when present
-  std::string stop_command;
   // cgroup v2 memory.current / memory.max, and the share of CPU periods that
   // were throttled. Each is optional: unreadable stays absent.
   std::optional<Bytes> cgroup_memory_current;
   std::optional<Bytes> cgroup_mem_limit;
   std::optional<double> cgroup_throttle_percent;
+  std::optional<int> fds;
+  std::optional<int> fd_limit;
+  Pid pid{};
+  int ppid{0};
+  char state_char{'?'};
+  bool kernel_thread{false};
+  std::string name;
+  std::string user;
+  // Workload-lens and inspect data. Each field is optional: /proc/<pid>/io
+  // and /proc/<pid>/fd are permission-gated, so a missing value must stay
+  // missing rather than become zero.
+  // Every listening socket this process owns (":3000", ascending). A process
+  // can listen on several ports; collapsing them to one hid rows from the
+  // ownership table.
+  std::vector<std::string> ports;
+  std::string cgroup;     // cgroup v2 path ("" when unreadable), shown in Inspect drawer
+  std::string container;  // cgroup leaf, the human-facing name
+  std::string service;    // systemd unit (*.service) when present
+  std::string stop_command;
 };
 
 // One listening socket and, when readable, its owning process. The row exists

@@ -278,3 +278,12 @@ VT_TEST(read_cached_into_refreshes_proc_uptime) {
   VT_CHECK(!second.empty());
   VT_CHECK(first != second);
 }
+
+VT_TEST(process_fds_count_only_skips_socket_inodes) {
+  const Pid self{::getpid()};
+  const auto count_only = process_fds(self, false, false);
+  VT_CHECK(count_only.available());
+  VT_CHECK(count_only->count >= 3);
+  VT_CHECK(count_only->socket_inodes.empty());
+  VT_CHECK(count_only->drm_fds.empty());
+}
