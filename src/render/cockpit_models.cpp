@@ -551,23 +551,24 @@ std::vector<ProcRow> build_process_rows(const Snapshot& snapshot, const CockpitS
     // numerator, so it is used and the badge still says "lim".
     for (auto& group : groups) {
       if (state.lens != Lens::Containers) continue;
-      const ProcessSample* first = group.members.front();
       group.row.limit_percent.reset();
       group.row.throttle_percent.reset();
       for (const auto* member : group.members) {
-        if (member->cgroup_throttle_percent.has_value()) {
+        if (member->cgroup_throttle_percent.has_value() &&
+            (!group.row.throttle_percent.has_value() ||
+             *member->cgroup_throttle_percent > *group.row.throttle_percent)) {
           group.row.throttle_percent = member->cgroup_throttle_percent;
-          break;
         }
-      }
-      const std::optional<Bytes> limit =
-          first->cgroup_mem_limit ? first->cgroup_mem_limit : std::nullopt;
-      if (limit.has_value() && limit->v > 0) {
-        const double used = first->cgroup_memory_current.has_value()
-                                ? static_cast<double>(first->cgroup_memory_current->v)
-                                : static_cast<double>(group.row.mem.v);
-        group.row.limit_percent = std::clamp(used / static_cast<double>(limit->v) * 100.0,
-                                             0.0, 100.0);
+        if (member->cgroup_mem_limit.has_value() && member->cgroup_mem_limit->v > 0) {
+          const double used = member->cgroup_memory_current.has_value()
+                                  ? static_cast<double>(member->cgroup_memory_current->v)
+                                  : static_cast<double>(group.row.mem.v);
+          const double pct = std::clamp(
+              used / static_cast<double>(member->cgroup_mem_limit->v) * 100.0, 0.0, 100.0);
+          if (!group.row.limit_percent.has_value() || pct > *group.row.limit_percent) {
+            group.row.limit_percent = pct;
+          }
+        }
       }
     }
     for (auto& group : groups) {

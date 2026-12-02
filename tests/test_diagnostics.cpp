@@ -199,3 +199,19 @@ VT_TEST(diagnose_flags_hypervisor_steal_when_high) {
   const Diagnosis crit = diagnose(s);
   VT_CHECK(crit.level == HealthLevel::Critical);
 }
+
+VT_TEST(diagnose_flags_container_memory_pressure) {
+  Snapshot s;
+  MemSample mem;
+  mem.total = Bytes{64ULL * 1024 * 1024 * 1024};
+  mem.used = Bytes{8ULL * 1024 * 1024 * 1024};
+  mem.available = Bytes{56ULL * 1024 * 1024 * 1024};
+  mem.used_percent = 12.5;
+  mem.cgroup_limit = Bytes{2ULL * 1024 * 1024 * 1024};
+  mem.cgroup_used = Bytes{1900ULL * 1024 * 1024};
+  s.mem = Metric<MemSample>::ok(std::move(mem), SourceId{"/proc/meminfo"});
+
+  const Diagnosis d = diagnose(s);
+  VT_CHECK(d.level == HealthLevel::Warning);
+  VT_CHECK(d.label.find("CONTAINER MEMORY PRESSURE") != std::string::npos);
+}

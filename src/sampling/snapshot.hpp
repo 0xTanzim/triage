@@ -94,6 +94,8 @@ struct MemSample {
   std::optional<double> swap_in_bps;
   std::optional<Bytes> dirty;
   std::optional<Bytes> writeback;
+  std::optional<Bytes> cgroup_used;
+  std::optional<Bytes> cgroup_limit;
 };
 
 struct DiskSample {
@@ -493,6 +495,11 @@ struct Baselines {
     std::chrono::steady_clock::time_point at{};
   };
   std::unordered_map<std::string, RaplBaseline, StringHash, StringEqual> rapl_prev;
+  struct CgroupCpuBaseline {
+    std::uint64_t nr_periods{0};
+    std::uint64_t nr_throttled{0};
+  };
+  std::unordered_map<std::string, CgroupCpuBaseline, StringHash, StringEqual> cgroup_cpu_prev;
   // Transparent lookup: note runs every tick and must not
   // allocate a std::string just to look up a section name.
   std::unordered_map<std::string, Health, StringHash, StringEqual> health;

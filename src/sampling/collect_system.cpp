@@ -8,6 +8,7 @@
 #include <pwd.h>
 #include <sys/stat.h>
 #include <sys/statfs.h>
+#include <sys/sysmacros.h>
 #include <sys/utsname.h>
 #include <unistd.h>
 
@@ -49,19 +50,21 @@ using namespace collect_internal;
 namespace {
 
 bool virtual_iface(std::string_view name) {
-  static constexpr std::array<std::string_view, 10> kPrefixes{
-      "veth", "docker", "br-", "virbr", "tun", "tap", "wg", "dummy", "vmnet", "cni"};
+  static constexpr std::array<std::string_view, 16> kPrefixes{
+      "veth",   "docker", "br-",       "virbr",   "tun",    "tap",
+      "wg",     "dummy",  "vmnet",     "cni",     "cali",   "flannel",
+      "cilium", "podman", "tailscale", "lxc"};
   for (const auto prefix : kPrefixes) {
     if (name.starts_with(prefix)) return true;
   }
   return false;
 }
 bool pseudo_fs(std::string_view type) {
-  static constexpr std::array<std::string_view, 23> kPseudo{
-      "proc",     "sysfs",    "devtmpfs",   "devpts",     "tmpfs",       "cgroup",
-      "cgroup2",  "securityfs", "debugfs",  "tracefs",    "pstore",      "bpf",
-      "configfs", "mqueue",   "hugetlbfs",  "fusectl",    "autofs",      "ramfs",
-      "efivarfs", "binfmt_misc", "rpc_pipefs", "selinuxfs", "nsfs"};
+  static constexpr std::array<std::string_view, 24> kPseudo{
+      "proc",       "sysfs",    "devtmpfs",    "devpts",     "tmpfs",       "cgroup",
+      "cgroup2",    "securityfs", "debugfs",   "tracefs",    "pstore",      "bpf",
+      "configfs",   "mqueue",   "hugetlbfs",   "fusectl",    "autofs",      "ramfs",
+      "efivarfs",   "binfmt_misc", "rpc_pipefs", "selinuxfs", "nsfs",       "overlay"};
   for (const auto t : kPseudo) {
     if (type == t) return true;
   }
@@ -456,6 +459,14 @@ void collect_memory(Snapshot& s, Baselines& baselines, const CollectOptions& opt
     s.oom_kills_since_start = baselines.vmstat->oom_kill - *baselines.baseline_oom_kills;
   }
   sample.swap_in_bps = baselines.swap_in_bps;
+  if (s.environment.available() && s.environment->container &&
+      s.environment->cgroup_memory_limit.has_value() &&
+      *s.environment->cgroup_memory_limit < sample.total.v) {
+    sample.cgroup_limit = Bytes{*s.environment->cgroup_memory_limit};
+    if (const auto cg_cur = linux_sources::cgroup_memory_current("/"); cg_cur.available()) {
+      sample.cgroup_used = Bytes{*cg_cur};
+    }
+  }
   s.mem = Metric<MemSample>::ok(sample, m.source());
 }
 void collect_disks(Snapshot& s, Baselines& baselines, const CollectOptions& options,
@@ -523,6 +534,23 @@ void collect_disks(Snapshot& s, Baselines& baselines, const CollectOptions& opti
           if (info.model == name) {
             name = info.name;
             break;
+          }
+        }
+      }
+      // Fallback for /dev/disk/by-uuid/* or encrypted mapper mounts: resolve via st_dev.
+      if (!has_disk_stat(name) && d.st_dev != 0) {
+        const auto dev = static_cast<dev_t>(d.st_dev);
+        const std::string uevent_path =
+            std::format("/sys/dev/block/{}:{}/uevent", major(dev), minor(dev));
+        std::string uevent;
+        if (platform::read_cached_into(uevent_path, uevent, kMaxSourceBytes,
+                                       SourceId{"/sys/dev/block/uevent"})
+                .has_value()) {
+          for (const auto line : split_lines(uevent)) {
+            if (line.starts_with("DEVNAME=")) {
+              name = std::string(trim(line.substr(8)));
+              break;
+            }
           }
         }
       }
@@ -689,7 +717,9 @@ void collect_network(Snapshot& s, Baselines& baselines, const CollectOptions& op
     const auto& iface = net->ifaces[idx];
     NetSample sample;
     sample.name = iface.name;
-    sample.is_virtual = virtual_iface(iface.name);
+    const bool is_default_uplink =
+        baselines.default_route.has_value() && baselines.default_route->iface == iface.name;
+    sample.is_virtual = virtual_iface(iface.name) && !is_default_uplink;
     if (const auto it = baselines.net_identity.find(iface.name);
         it != baselines.net_identity.end()) {
       sample.ipv4 = it->second.ipv4;

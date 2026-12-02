@@ -560,6 +560,12 @@ void render_memory(Frame& frame, const Box& box, const Snapshot& snapshot,
   std::string mem_meta;
   if (snapshot.mem.available()) {
     mem_meta = std::format("{:.0f}% used", snapshot.mem->used_percent);
+    if (snapshot.mem->cgroup_limit.has_value() && snapshot.mem->cgroup_used.has_value()) {
+      constexpr double kGib = 1024.0 * 1024.0 * 1024.0;
+      mem_meta += std::format(" \u00b7 Ctr {:.1f}/{:.1f}G",
+                              static_cast<double>(snapshot.mem->cgroup_used->v) / kGib,
+                              static_cast<double>(snapshot.mem->cgroup_limit->v) / kGib);
+    }
     if (baseline != nullptr && baseline->mem.available()) {
       const double delta = static_cast<double>(snapshot.mem->used.v) -
                            static_cast<double>(baseline->mem->used.v);

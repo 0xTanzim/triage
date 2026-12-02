@@ -54,12 +54,24 @@ std::string container_name(std::string_view cgroup) {
       continue;
     }
     for (const std::string_view prefix : {"docker-", "cri-containerd-", "containerd-",
-                                          "libpod-"}) {
+                                          "libpod-", "crio-"}) {
       if (segment.starts_with(prefix) && segment.find(".scope") != std::string_view::npos) {
         scope = segment;
       }
     }
     if (segment.starts_with("lxc.payload.")) scope = segment;
+    // Non-systemd cgroupfs drivers (e.g., Alpine/WSL2 Docker) use /docker/<id>.
+    if (scope.empty() && segment.size() >= 12) {
+      const bool looks_hex = std::all_of(segment.begin(), segment.end(), [](unsigned char c) {
+        return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+      });
+      if (looks_hex &&
+          (cgroup.find("/docker/") != std::string_view::npos ||
+           cgroup.find("/containerd/") != std::string_view::npos ||
+           cgroup.find("/crio/") != std::string_view::npos)) {
+        scope = segment;
+      }
+    }
     if (slash == std::string_view::npos) break;
     pos = slash + 1;
   }
@@ -472,6 +484,45 @@ void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& 
           detail.cgroup_throttle_percent.reset();
         }
         ports_dirty = true;
+      }
+      // Refresh per-container cgroup memory & windowed CPU throttle on every
+      // process scan (1 read per active container cgroup, avoiding 28s FD lag).
+      if (!detail.container.empty() && !detail.cgroup.empty()) {
+        auto cached = cgroup_info.find(detail.cgroup);
+        if (cached == cgroup_info.end()) {
+          CgroupInfo info;
+          if (const auto read = linux_sources::cgroup_memory_max(detail.cgroup);
+              read.available()) {
+            info.limit = *read;
+          }
+          if (const auto read = linux_sources::cgroup_memory_current(detail.cgroup);
+              read.available()) {
+            info.current = *read;
+          }
+          if (const auto stat = linux_sources::cgroup_cpu_stat(detail.cgroup); stat.available()) {
+            const auto prev = baselines.cgroup_cpu_prev.find(detail.cgroup);
+            if (prev != baselines.cgroup_cpu_prev.end() &&
+                stat->nr_periods > prev->second.nr_periods &&
+                stat->nr_throttled >= prev->second.nr_throttled) {
+              const double d_periods =
+                  static_cast<double>(stat->nr_periods - prev->second.nr_periods);
+              const double d_throttled =
+                  static_cast<double>(stat->nr_throttled - prev->second.nr_throttled);
+              info.throttle_percent = std::clamp(100.0 * d_throttled / d_periods, 0.0, 100.0);
+            } else if (prev == baselines.cgroup_cpu_prev.end()) {
+              info.throttle_percent = std::clamp(
+                  100.0 * static_cast<double>(stat->nr_throttled) /
+                      static_cast<double>(stat->nr_periods),
+                  0.0, 100.0);
+            }
+            baselines.cgroup_cpu_prev[detail.cgroup] =
+                Baselines::CgroupCpuBaseline{stat->nr_periods, stat->nr_throttled};
+          }
+          cached = cgroup_info.emplace(detail.cgroup, info).first;
+        }
+        detail.cgroup_mem_current = cached->second.current;
+        detail.cgroup_mem_limit = cached->second.limit;
+        detail.cgroup_throttle_percent = cached->second.throttle_percent;
       }
       // cmdline/cwd are only paid for socket owners, and only on the 10 s
       // context tier. The app name is what a developer recognizes; comm is the

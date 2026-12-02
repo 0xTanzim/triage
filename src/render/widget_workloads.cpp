@@ -197,6 +197,9 @@ void render_processes(Frame& frame, const Box& box, const Snapshot& snapshot,
     if (!state.filter.empty()) meta += std::format(" \u00b7 filter \"{}\"", state.filter);
   } else {
     meta = std::format("{} shown", rows.size());
+    if (snapshot.processes.available() && (*snapshot.processes)->dropped > 0) {
+      meta += std::format(" \u00b7 +{} dropped", (*snapshot.processes)->dropped);
+    }
     if (!state.filter.empty()) meta += std::format(" \u00b7 filter \"{}\"", state.filter);
     if (state.order_locked) meta += " \u00b7 ORDER LOCKED";
   }

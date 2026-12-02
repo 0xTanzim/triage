@@ -1185,3 +1185,20 @@ VT_TEST(cockpit_cpu_panel_shows_hypervisor_steal_when_active) {
   VT_CHECK(text.find("stl 40.0%") != std::string::npos);
   VT_CHECK(text.find("HYPERVISOR STEAL") != std::string::npos);
 }
+
+VT_TEST(cockpit_memory_shows_container_cgroup_quota_and_dropped_pids) {
+  Snapshot s = fake_snapshot();
+  MemSample mem = *s.mem;
+  mem.cgroup_used = Bytes{1024ULL * 1024ULL * 1024ULL};
+  mem.cgroup_limit = Bytes{2ULL * 1024ULL * 1024ULL * 1024ULL};
+  s.mem = Metric<MemSample>::ok(std::move(mem), kFakeSource);
+
+  auto summary = std::make_shared<ProcessSummary>(**s.processes);
+  summary->dropped = 42;
+  s.processes = Metric<std::shared_ptr<const ProcessSummary>>::ok(summary, kFakeSource);
+
+  const CockpitState state = fake_state();
+  const std::string text = build_cockpit(180, 54, s, state, GlyphMode::Ascii).to_text();
+  VT_CHECK(text.find("Ctr 1.0/2.0G") != std::string::npos);
+  VT_CHECK(text.find("+42 dropped") != std::string::npos);
+}

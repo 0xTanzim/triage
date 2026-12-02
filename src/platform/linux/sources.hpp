@@ -90,6 +90,11 @@ Metric<std::uint64_t> cgroup_memory_current(std::string_view cgroup_path);
 // Share of CPU periods throttled (nr_throttled / nr_periods * 100). Absent
 // when cpu.stat is unreadable or the cgroup has no CPU controller periods.
 Metric<double> cgroup_cpu_throttle_percent(std::string_view cgroup_path);
+struct CgroupCpuStat {
+  std::uint64_t nr_periods{0};
+  std::uint64_t nr_throttled{0};
+};
+Metric<CgroupCpuStat> cgroup_cpu_stat(std::string_view cgroup_path);
 Metric<std::string> process_cmdline(Pid pid);
 // /proc/<pid>/cwd symlink target. Read only for processes that own a listening
 // socket, on the slow context tier.

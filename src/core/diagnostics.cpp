@@ -192,6 +192,24 @@ Diagnosis diagnose(const Snapshot& snapshot) {
     return d;
   }
 
+  if (snapshot.mem.available() && snapshot.mem->cgroup_limit.has_value() &&
+      snapshot.mem->cgroup_used.has_value() && snapshot.mem->cgroup_limit->v > 0) {
+    const double ratio = static_cast<double>(snapshot.mem->cgroup_used->v) /
+                         static_cast<double>(snapshot.mem->cgroup_limit->v);
+    if (ratio >= 0.90) {
+      Diagnosis d;
+      d.level = ratio >= 0.97 ? HealthLevel::Critical : HealthLevel::Warning;
+      d.label = "\u25cf CONTAINER MEMORY PRESSURE";
+      d.summary = std::format("Cgroup RAM {:.0f}% ({} / {})", ratio * 100.0,
+                              bytes_text(static_cast<double>(snapshot.mem->cgroup_used->v)),
+                              bytes_text(static_cast<double>(snapshot.mem->cgroup_limit->v)));
+      d.reason =
+          "Container memory usage is approaching its cgroup memory.max cap (OOM kill risk).";
+      d.action = "Press 2 to inspect memory-heavy processes inside this container.";
+      return d;
+    }
+  }
+
   if (snapshot.oom_kills_since_start > 0) {
     Diagnosis d;
     d.level = HealthLevel::Critical;

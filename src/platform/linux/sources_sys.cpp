@@ -257,6 +257,7 @@ Metric<SensorSet> sensors_at(std::string_view sys_root) {
     };
     struct CachedSensorTopology {
       bool probed{false};
+      std::chrono::steady_clock::time_point probed_at{};
       std::vector<CachedSensorItem> items;
       std::string battery_base;
       std::string battery_name;
@@ -267,7 +268,12 @@ Metric<SensorSet> sensors_at(std::string_view sys_root) {
     CachedSensorTopology topo;
     {
       const std::lock_guard lock(sensor_cache_mutex);
-      if (!sensor_cache.probed) {
+      const auto now_tp = std::chrono::steady_clock::now();
+      if (!sensor_cache.probed || now_tp - sensor_cache.probed_at >= std::chrono::seconds{60}) {
+        sensor_cache.items.clear();
+        sensor_cache.battery_base.clear();
+        sensor_cache.battery_name.clear();
+        sensor_cache.mains_online_path.clear();
         const std::string hwmon_root = "/sys/class/hwmon";
         for (const auto& chip : list_dir(hwmon_root)) {
           const std::string base = join_path(hwmon_root, chip);
@@ -333,6 +339,7 @@ Metric<SensorSet> sensors_at(std::string_view sys_root) {
           }
         }
         sensor_cache.probed = true;
+        sensor_cache.probed_at = now_tp;
       }
       topo = sensor_cache;
     }
@@ -483,6 +490,7 @@ Metric<std::vector<GpuInfo>> gpus_at(std::string_view sys_root) {
   static std::mutex probe_mutex;
   static std::map<std::string, CachedCardProbe> probe_cache;
   static bool cards_probed = false;
+  static std::chrono::steady_clock::time_point cards_probed_at{};
   static std::vector<std::string> cached_cards;
 
   std::vector<GpuInfo> out;
@@ -491,13 +499,17 @@ Metric<std::vector<GpuInfo>> gpus_at(std::string_view sys_root) {
   std::vector<std::string> cards;
   if (use_cache) {
     const std::lock_guard lock(probe_mutex);
-    if (!cards_probed) {
+    const auto now_tp = std::chrono::steady_clock::now();
+    if (!cards_probed || now_tp - cards_probed_at >= std::chrono::seconds{60}) {
+      cached_cards.clear();
+      probe_cache.clear();
       for (const auto& card : list_dir(drm_root)) {
         if (card.rfind("card", 0) != 0) continue;
         if (card.find('-') != std::string::npos) continue;
         cached_cards.push_back(card);
       }
       cards_probed = true;
+      cards_probed_at = now_tp;
     }
     cards = cached_cards;
   } else {
@@ -680,16 +692,33 @@ Metric<std::vector<GpuInfo>> gpus_at(std::string_view sys_root) {
 
 Metric<std::uint64_t> cgroup_memory_max(std::string_view cgroup_path) {
   constexpr SourceId kCgroupMax{"/sys/fs/cgroup<path>/memory.max"};
-  std::string path = "/sys/fs/cgroup";
-  if (cgroup_path != "/" && !cgroup_path.empty()) path.append(cgroup_path);
-  path.append("/memory.max");
-  const auto text = read_text(path);
-  if (!text) return Metric<std::uint64_t>::absent(Availability::TransientFailure, kCgroupMax);
-  const auto value = trim(*text);
-  if (value == "max") return Metric<std::uint64_t>::absent(Availability::NotExposed, kCgroupMax);
-  const auto parsed = parse_u64(value);
-  if (!parsed) return Metric<std::uint64_t>::absent(Availability::ParseFailure, kCgroupMax);
-  return Metric<std::uint64_t>::ok(*parsed, kCgroupMax);
+  std::string_view cur = cgroup_path;
+  Availability last_err = Availability::TransientFailure;
+  while (true) {
+    std::string path = "/sys/fs/cgroup";
+    if (cur != "/" && !cur.empty()) path.append(cur);
+    path.append("/memory.max");
+    if (const auto text = read_text(path)) {
+      const auto value = trim(*text);
+      if (value != "max") {
+        const auto parsed = parse_u64(value);
+        if (!parsed) return Metric<std::uint64_t>::absent(Availability::ParseFailure, kCgroupMax);
+        return Metric<std::uint64_t>::ok(*parsed, kCgroupMax);
+      }
+      last_err = Availability::NotExposed;
+    }
+    std::string v1_path = "/sys/fs/cgroup/memory";
+    if (cur != "/" && !cur.empty()) v1_path.append(cur);
+    v1_path.append("/memory.limit_in_bytes");
+    if (const auto v1 = read_u64(v1_path); v1 && *v1 < (1ULL << 60)) {
+      return Metric<std::uint64_t>::ok(*v1, kCgroupMax);
+    }
+    if (cur.empty() || cur == "/") break;
+    const auto slash = cur.rfind('/');
+    if (slash == std::string_view::npos || slash == 0) break;
+    cur = cur.substr(0, slash);
+  }
+  return Metric<std::uint64_t>::absent(last_err, kCgroupMax);
 }
 
 Metric<std::uint64_t> cgroup_memory_current(std::string_view cgroup_path) {
@@ -697,18 +726,25 @@ Metric<std::uint64_t> cgroup_memory_current(std::string_view cgroup_path) {
   std::string path = "/sys/fs/cgroup";
   if (cgroup_path != "/" && !cgroup_path.empty()) path.append(cgroup_path);
   path.append("/memory.current");
-  const auto value = read_u64(path);
-  if (!value) return Metric<std::uint64_t>::absent(Availability::TransientFailure, kCgroupCurrent);
-  return Metric<std::uint64_t>::ok(*value, kCgroupCurrent);
+  if (const auto value = read_u64(path)) {
+    return Metric<std::uint64_t>::ok(*value, kCgroupCurrent);
+  }
+  std::string v1_path = "/sys/fs/cgroup/memory";
+  if (cgroup_path != "/" && !cgroup_path.empty()) v1_path.append(cgroup_path);
+  v1_path.append("/memory.usage_in_bytes");
+  if (const auto v1 = read_u64(v1_path)) {
+    return Metric<std::uint64_t>::ok(*v1, kCgroupCurrent);
+  }
+  return Metric<std::uint64_t>::absent(Availability::TransientFailure, kCgroupCurrent);
 }
 
-Metric<double> cgroup_cpu_throttle_percent(std::string_view cgroup_path) {
+Metric<CgroupCpuStat> cgroup_cpu_stat(std::string_view cgroup_path) {
   constexpr SourceId kCgroupCpuStat{"/sys/fs/cgroup<path>/cpu.stat"};
   std::string path = "/sys/fs/cgroup";
   if (cgroup_path != "/" && !cgroup_path.empty()) path.append(cgroup_path);
   path.append("/cpu.stat");
   const auto text = read_text(path);
-  if (!text) return Metric<double>::absent(Availability::TransientFailure, kCgroupCpuStat);
+  if (!text) return Metric<CgroupCpuStat>::absent(Availability::TransientFailure, kCgroupCpuStat);
   std::optional<std::uint64_t> periods;
   std::optional<std::uint64_t> throttled;
   for (const auto line : split_lines(*text)) {
@@ -717,14 +753,18 @@ Metric<double> cgroup_cpu_throttle_percent(std::string_view cgroup_path) {
     if (fields[0] == "nr_periods") periods = parse_u64(fields[1]);
     if (fields[0] == "nr_throttled") throttled = parse_u64(fields[1]);
   }
-  // No periods means the cgroup has no CPU controller quota; a "0%" there
-  // would claim the container is never throttled when it is simply unmanaged.
   if (!periods.has_value() || *periods == 0) {
-    return Metric<double>::absent(Availability::NotExposed, kCgroupCpuStat);
+    return Metric<CgroupCpuStat>::absent(Availability::NotExposed, kCgroupCpuStat);
   }
+  return Metric<CgroupCpuStat>::ok(CgroupCpuStat{*periods, throttled.value_or(0)}, kCgroupCpuStat);
+}
+
+Metric<double> cgroup_cpu_throttle_percent(std::string_view cgroup_path) {
+  const auto stat = cgroup_cpu_stat(cgroup_path);
+  if (!stat.available()) return Metric<double>::absent(stat.why(), stat.source());
   const double share =
-      100.0 * static_cast<double>(throttled.value_or(0)) / static_cast<double>(*periods);
-  return Metric<double>::ok(std::clamp(share, 0.0, 100.0), kCgroupCpuStat);
+      100.0 * static_cast<double>(stat->nr_throttled) / static_cast<double>(stat->nr_periods);
+  return Metric<double>::ok(std::clamp(share, 0.0, 100.0), stat.source());
 }
 
 Metric<std::vector<BlockDeviceInfo>> block_devices() { return block_devices_at("/sys"); }
@@ -815,11 +855,14 @@ std::vector<RaplEnergy> rapl_energies_at(std::string_view sys_root) {
     };
     static std::mutex rapl_mutex;
     static bool rapl_probed = false;
+    static std::chrono::steady_clock::time_point rapl_probed_at{};
     static std::vector<CachedRaplZone> rapl_zones;
     std::vector<CachedRaplZone> zones;
     {
       const std::lock_guard lock(rapl_mutex);
-      if (!rapl_probed) {
+      const auto now_tp = std::chrono::steady_clock::now();
+      if (!rapl_probed || now_tp - rapl_probed_at >= std::chrono::seconds{60}) {
+        rapl_zones.clear();
         const std::string root = "/sys/class/powercap";
         for (const auto& entry : list_dir(root)) {
           if (entry.rfind("intel-rapl:", 0) != 0) continue;
@@ -831,6 +874,7 @@ std::vector<RaplEnergy> rapl_energies_at(std::string_view sys_root) {
           rapl_zones.push_back(CachedRaplZone{name, max_range, join_path(base, "energy_uj")});
         }
         rapl_probed = true;
+        rapl_probed_at = now_tp;
       }
       zones = rapl_zones;
     }
