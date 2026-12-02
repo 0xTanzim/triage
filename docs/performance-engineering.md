@@ -88,12 +88,27 @@ Instead of guessing hotspots from source inspection, every phase was driven by l
 
 ## 4. End-to-End Progression Summary
 
+> **Note on CPU frequency scaling & `history` warmup:** Comparing isolated 10s vs 24s `perf stat` runs across different CPU P-states (`1.12 GHz` vs `0.61 GHz` powersave) skews wall-clock `task-clock` and `/proc` `%CPU`. Below are both the isolated phase snapshots **and** a direct simultaneous 20-second A/B `perf stat` comparison running Phase 3 (`PID 159867`, warmed >300s) and Phase 4 (`PID 178619`) side-by-side under identical host load and CPU P-state.
+
+### Simultaneous 20-Second A/B PMU Verification (Phase 3 vs Phase 4)
+
+| Metric (`20s` simultaneous `perf stat`) | Phase 3 (`cb4cf9a`, live `PID 159867`) | Phase 4 (`3eb758d`, `PID 178619`) | Delta |
+|---|---|---|---|
+| **`task-clock:u`** | `142.81 ms` | **`86.82 ms`** | **`-39.2%`** |
+| **`cycles:u`** | `81,608,860` | **`72,804,137`** | **`-10.8%`** |
+| **`instructions:u`** | `88,226,155` | **`84,437,461`** | **`-4.3%`** |
+| **`branches:u` / `branch-misses`** | `19.86M` / `527,585` | **`18.35M` / `506,054`** | **`-7.6%` / `-4.1%`** |
+| **`cache-references` / `LLC cache-misses`** | `3.19M` / `1,333,801` | **`2.59M` / `1,106,991`** | **`-18.9%` / `-17.0%`** |
+| **`L1-dcache-load-misses`** | `1,546,412` | **`1,273,254`** | **`-17.7%`** |
+| **`minor-faults:u`** | `44` *(steady state, >300s)* | `428` *(fresh `t=5..25s` filling 300-slot ring)* | Steady state recycles via `retire()` |
+
+### Full Progression Across All 4 Phases
+
 | Metric (`./build/release/triage`, `1000 ms`) | Baseline | Phase 1+2 | Phase 3 (`cb4cf9a`) | Phase 4 (`3eb758d`) |
 |---|---|---|---|---|
-| **Steady `/proc` CPU %** | `1.53%` (30s) | `0.67%` (30s) | **`0.37%`** (30s) | `0.58%` (24s live, `5.75 ms/s` PMU) |
-| **Instructions / sec** | `13.89M / s` | `5.93M / s` | `4.42M / s` | **`4.12M / s`** (`3.37×` reduction) |
-| **`perf stat` `task-clock:u` / 10s** | `162.28 ms` | `61.20 ms` | `36.49 ms` | **`~57.5 ms` / 10s** (incl. 4× 5s scans) |
-| **Active Threads / `futex` (10s)** | `4` / `88` (`72.5 ms` at P1+2) | `4` / `84` | **`3` / `21` (`1.8 ms`)** | **`3` / `~19` (`~3.0 ms`)** |
+| **Instructions / sec** | `13.89M / s` | `5.93M / s` | `4.42M / s` | **`4.12M–4.22M / s`** (`~3.3×` reduction) |
+| **User CPU (`task-clock:u` normalized / 10s)** | `162.28 ms` | `61.20 ms` | `71.40 ms` *(20s A/B)* / `36.49 ms` *(turbo)* | **`43.41 ms`** *(20s A/B)* |
+| **Active Threads / `futex` (10s)** | `4` / `88` | `4` / `84` (`72.5 ms`) | **`3` / `21` (`1.8 ms`)** | **`3` / `~19` (`~3.0 ms`)** |
 | **`mprotect` / `brk` (10s)** | `—` / `40` | `27` / `0` | **`1` / `1`** | **`1`–`2` / `0`** |
 | **`readlinkat` (30s FD-tier window / 10s)** | `14,516` (cold 10s) | `—` | `4,375` | **`~1,727`** (`2,073` / 12s, `-60.5%`) |
 
