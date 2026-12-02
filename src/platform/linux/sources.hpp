@@ -6,6 +6,7 @@
 #include <map>
 #include <optional>
 #include <set>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -46,7 +47,20 @@ Metric<ProcessScan> processes();
 std::optional<std::int32_t> process_uid(Pid pid);
 Metric<SensorSet> sensors();
 Metric<std::vector<GpuInfo>> gpus();
+Metric<std::vector<GpuProcessSample>> nvml_gpu_processes();
 Metric<EnvironmentInfo> environment();
+
+struct RaplEnergy {
+  std::string name;
+  std::uint64_t energy_uj{0};
+  std::uint64_t max_energy_range_uj{0};
+  Availability status{Availability::Available};
+};
+std::vector<RaplEnergy> rapl_energies();
+std::vector<RaplEnergy> rapl_energies_at(std::string_view sys_root);
+Metric<CpuPolicyInfo> cpu_policy();
+Metric<CpuPolicyInfo> cpu_policy_at(std::string_view sys_root);
+Metric<std::vector<DrmFdInfo>> process_drm_fdinfo(Pid pid, std::span<const int> drm_fds);
 
 // Cockpit v2 sources.
 Metric<PressureReading> pressure();   // /proc/pressure/{cpu,memory,io}
@@ -61,6 +75,9 @@ Metric<std::vector<TcpSocket>> listening_sockets();
 // CLOSE_WAIT counts. The parser fills local_ip and bind flags from the kernel's
 // hex address without byte-order helpers.
 Metric<std::vector<TcpSocket>> all_sockets();
+Metric<TcpSnmpStats> tcp_snmp();
+Metric<DefaultRoute> default_route();
+Metric<std::vector<std::string>> resolv_conf();
 // memory.max for a cgroup v2 path ("/" is the root cgroup). Absent when the
 // cgroup is unlimited ("max") or unreadable.
 Metric<std::uint64_t> cgroup_memory_max(std::string_view cgroup_path);

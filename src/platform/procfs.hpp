@@ -1,6 +1,9 @@
 #pragma once
 // procfs access through a held directory descriptor, so a recycled PID cannot
 // be read through a stale path.
+#include <dirent.h>
+
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -15,6 +18,13 @@
 #endif
 
 namespace vt::platform {
+
+struct DirCloser {
+  void operator()(DIR* d) const noexcept {
+    if (d != nullptr) ::closedir(d);
+  }
+};
+using UniqueDir = std::unique_ptr<DIR, DirCloser>;
 
 UniqueFd open_proc_dir();
 
