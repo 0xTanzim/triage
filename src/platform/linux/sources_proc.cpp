@@ -193,7 +193,7 @@ Metric<PressureReading> pressure() {
   constexpr SourceId kPressure{"/proc/pressure"};
   PressureReading out;
   bool any = false;
-  const auto read_one = [](std::string_view path) -> std::optional<PressureFile> {
+  const auto read_one = [&](std::string_view path) -> std::optional<PressureFile> {
     auto& scratch = proc_scratch();
     const auto r = platform::read_cached_into(path, scratch, kMaxSourceBytes, kPressure);
     if (!r.has_value()) return std::nullopt;
