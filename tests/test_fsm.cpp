@@ -365,6 +365,8 @@ VT_TEST(fsm_lens_cycles_only_when_workloads_are_focused) {
   d.state.focus = PanelId::Processes;
   VT_CHECK(d.state.lens == Lens::Apps);
   d.feed("]");
+  VT_CHECK(d.state.lens == Lens::Services);
+  d.feed("]");
   VT_CHECK(d.state.lens == Lens::Containers);
   d.feed("]");
   VT_CHECK(d.state.lens == Lens::Ports);
@@ -618,11 +620,11 @@ VT_TEST(fsm_lens_chords_and_arrows_leave_tab_alone) {
   Driver d;
   d.state.focus = PanelId::Processes;
   d.feed("\x1b[C");  // Right: next lens
-  VT_CHECK(d.state.lens == Lens::Containers);
+  VT_CHECK(d.state.lens == Lens::Services);
   d.feed("H");  // previous lens
   VT_CHECK(d.state.lens == Lens::Apps);
   d.feed("L");  // next lens
-  VT_CHECK(d.state.lens == Lens::Containers);
+  VT_CHECK(d.state.lens == Lens::Services);
   d.feed("\x1b[D");  // Left: previous lens
   VT_CHECK(d.state.lens == Lens::Apps);
   d.feed("\t");
@@ -694,6 +696,8 @@ VT_TEST(fsm_ports_workspace_cycles_lenses_and_reveals_hidden) {
   VT_CHECK(d.state.port_lens == PortLens::Exposed);
   d.feed("]");
   VT_CHECK(d.state.port_lens == PortLens::All);
+  d.feed("]");
+  VT_CHECK(d.state.port_lens == PortLens::Conns);
   d.feed("]");
   VT_CHECK(d.state.port_lens == PortLens::Ifaces);
   d.feed("]");
@@ -818,4 +822,56 @@ VT_TEST(fsm_replay_arrows_scrub_by_sample) {
   VT_CHECK_EQ(d.state.replay_ago, 1);
   d.feed("\x1b[D");
   VT_CHECK_EQ(d.state.replay_ago, 0);
+}
+
+VT_TEST(fsm_gpu_panel_navigates_and_signals_gpu_process) {
+  Driver d;
+  GpuProcessSample g1;
+  g1.pid = Pid{101};
+  g1.name = "alpha";
+  GpuProcessSample g2;
+  g2.pid = Pid{102};
+  g2.name = "chrome";
+  d.snapshot.gpu_processes =
+      Metric<std::vector<GpuProcessSample>>::ok({g1, g2}, kFakeSource);
+  d.state.workspace = 3;
+  d.state.focus = PanelId::Gpu;
+  d.feed("j");
+  VT_CHECK_EQ(d.state.selected_gpu_pid.v, 101);
+  d.feed("j");
+  VT_CHECK_EQ(d.state.selected_gpu_pid.v, 102);
+  d.feed("x");
+  VT_CHECK(d.state.confirm);
+  VT_CHECK_EQ(d.state.signal_pid.v, 102);
+}
+
+VT_TEST(fsm_disk_panel_signals_selected_io_process) {
+  Driver d;
+  auto all = (*d.snapshot.processes)->all;
+  all[0].io_read_bps = 4096.0;
+  auto summary = std::make_shared<ProcessSummary>();
+  summary->total = all.size();
+  summary->all = std::move(all);
+  d.snapshot.processes =
+      Metric<std::shared_ptr<const ProcessSummary>>::ok(summary, kFakeSource);
+  d.state.workspace = 4;
+  d.state.focus = PanelId::Disk;
+  d.feed("j");
+  VT_CHECK_EQ(d.state.selected_io_pid.v, 101);
+  d.feed("x");
+  VT_CHECK(d.state.confirm);
+  VT_CHECK_EQ(d.state.signal_pid.v, 101);
+}
+
+VT_TEST(fsm_workspace_switch_preserves_selected_proc_pid) {
+  Driver d;
+  d.state.workspace = 2;
+  d.state.focus = PanelId::Processes;
+  d.state.selected_pid = Pid{102};
+  d.feed("4");
+  VT_CHECK_EQ(d.state.workspace, 4);
+  d.state.selected_pid = Pid{999};
+  d.feed("2");
+  VT_CHECK_EQ(d.state.workspace, 2);
+  VT_CHECK_EQ(d.state.selected_pid.v, 102);
 }

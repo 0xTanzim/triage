@@ -76,3 +76,17 @@ VT_TEST(pid_enumeration_includes_self) {
   }
   VT_CHECK(found);
 }
+
+VT_TEST(read_all_reads_chunked_pipe_to_eof) {
+  int fds[2]{-1, -1};
+  VT_CHECK(::pipe(fds) == 0);
+  const char* a = "hello ";
+  const char* b = "world";
+  VT_CHECK(::write(fds[1], a, 6) == 6);
+  VT_CHECK(::write(fds[1], b, 5) == 5);
+  ::close(fds[1]);
+  const auto r = read_all(fds[0], 1024, SourceId{"pipe"});
+  ::close(fds[0]);
+  VT_CHECK(r.has_value());
+  VT_CHECK_EQ(*r, std::string{"hello world"});
+}

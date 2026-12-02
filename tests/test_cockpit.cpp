@@ -453,7 +453,7 @@ VT_TEST(cockpit_workloads_title_is_a_lens_tab_bar) {
   CockpitState state = fake_state();
   state.workspace = 2;
   std::string text = build_cockpit(180, 54, s, state, GlyphMode::Unicode).to_text();
-  VT_CHECK(text.find("WORKLOADS  [\u25c0 Apps \u00b7 Containers \u00b7 Ports \u00b7 Tree \u25b6]") !=
+  VT_CHECK(text.find("WORKLOADS  [\u25c0 Apps \u00b7 Services \u00b7 Containers \u00b7 Ports \u00b7 Tree \u25b6]") !=
            std::string::npos);
   VT_CHECK(text.find("lens Apps") == std::string::npos);
   state.focus = PanelId::Cpu;
@@ -751,14 +751,14 @@ VT_TEST(cockpit_smart_free_modal_names_tree_and_managed_stop) {
   VT_CHECK(managed.find("sudo systemctl stop web.service") != std::string::npos);
   VT_CHECK(managed.find("[y] copy stop command") != std::string::npos);
   VT_CHECK(managed.find("[o] override SIGTERM owner") != std::string::npos);
-  VT_CHECK(managed.find("[K] Force SIGKILL tree") != std::string::npos);
+  VT_CHECK(managed.find("[Shift+K] Force SIGKILL tree") != std::string::npos);
 
   state.signal_managed = false;
   state.signal_stop_command.clear();
   const std::string plain =
       build_cockpit(180, 54, s, state, GlyphMode::Unicode).to_text();
-  VT_CHECK(plain.find("[t] Free Tree") != std::string::npos);
-  VT_CHECK(plain.find("[p] Kill PID only") != std::string::npos);
+  VT_CHECK(plain.find("[t] Stop process + children") != std::string::npos);
+  VT_CHECK(plain.find("[p] Stop this PID only") != std::string::npos);
   VT_CHECK(plain.find("[Esc] cancel") != std::string::npos);
 }
 
@@ -892,4 +892,127 @@ VT_TEST(cockpit_sensor_matrix_sheds_columns_before_clipping) {
   VT_CHECK(narrow.find("CRIT") == std::string::npos);
   const std::string wide = build_cockpit(180, 54, s, state, GlyphMode::Unicode).to_text();
   VT_CHECK(wide.find("CRIT") != std::string::npos);
+}
+
+VT_TEST(cockpit_sensor_matrix_shows_session_min_peak_and_silent_fan) {
+  Snapshot s = fake_snapshot();
+  SensorSet set = *s.sensors;
+  set.temps[0].session_min_celsius = 41.0;
+  set.temps[0].session_peak_celsius = 93.0;
+  set.fans.push_back(FanReading{"cpu_fan", 0, "Cooling"});
+  set.cpu_policy = CpuPolicyInfo{"powersave", "balance_power", 800.0, 4000.0, 2100.0};
+  s.sensors = Metric<SensorSet>::ok(std::move(set), kFakeSource);
+  CockpitState state = fake_state();
+  state.workspace = 3;
+  const std::string text = build_cockpit(180, 54, s, state, GlyphMode::Unicode).to_text();
+  VT_CHECK(text.find("MIN") != std::string::npos);
+  VT_CHECK(text.find("PEAK") != std::string::npos);
+  VT_CHECK(text.find("93.0") != std::string::npos);
+  VT_CHECK(text.find("0 (silent)") != std::string::npos);
+  VT_CHECK(text.find("powersave") != std::string::npos);
+}
+
+VT_TEST(cockpit_gpu_workbench_shows_processes_and_power_state) {
+  Snapshot s = fake_snapshot();
+  GpuInfo gpu;
+  gpu.vendor = "NVIDIA";
+  gpu.model = "GeForce GTX 1060";
+  gpu.model_known = true;
+  gpu.driver = "nvidia";
+  gpu.power_state = "D0";
+  gpu.pstate = 8;
+  gpu.pcie_gen = 3;
+  gpu.pcie_width = 16;
+  gpu.util_percent = 12.0;
+  gpu.power_watts = 11.0;
+  gpu.power_limit_watts = 78.0;
+  gpu.temp_celsius = 55.0;
+  s.gpus = Metric<std::vector<GpuInfo>>::ok({gpu}, kFakeSource);
+  GpuProcessSample gp;
+  gp.pid = Pid{102};
+  gp.name = "chrome";
+  gp.gpu_name = "GTX";
+  gp.type = "Gfx";
+  gp.engine_percent = 15.0;
+  gp.vram_bytes = 256ULL * 1024ULL * 1024ULL;
+  s.gpu_processes = Metric<std::vector<GpuProcessSample>>::ok({gp}, kFakeSource);
+  CockpitState state = fake_state();
+  state.workspace = 3;
+  state.focus = PanelId::Gpu;
+  state.selected_gpu_pid = Pid{102};
+  const std::string text = build_cockpit(180, 54, s, state, GlyphMode::Unicode).to_text();
+  VT_CHECK(text.find("GPU PROCESSES") != std::string::npos);
+  VT_CHECK(text.find("chrome") != std::string::npos);
+  VT_CHECK(text.find("P8") != std::string::npos);
+  VT_CHECK(text.find("Gen3x16") != std::string::npos);
+}
+
+VT_TEST(cockpit_storage_detail_shows_session_io_and_partition_usage) {
+  Snapshot s = fake_snapshot();
+  auto all = (*s.processes)->all;
+  all[0].session_io_read = 10ULL * 1024ULL * 1024ULL;
+  all[0].session_io_write = 5ULL * 1024ULL * 1024ULL;
+  auto summary = std::make_shared<ProcessSummary>();
+  summary->total = all.size();
+  summary->all = std::move(all);
+  s.processes = Metric<std::shared_ptr<const ProcessSummary>>::ok(summary, kFakeSource);
+  CockpitState state = fake_state();
+  state.workspace = 4;
+  const std::string text = build_cockpit(180, 54, s, state, GlyphMode::Unicode).to_text();
+  VT_CHECK(text.find("TOT R") != std::string::npos);
+  VT_CHECK(text.find("TOT W") != std::string::npos);
+  VT_CHECK(text.find("10M") != std::string::npos);
+}
+
+VT_TEST(cockpit_ports_show_close_wait_badge) {
+  Snapshot s = fake_snapshot();
+  PortSample p;
+  p.port = 8080;
+  p.pid = Pid{101};
+  p.process = "node";
+  p.app = "node";
+  p.user = "user";
+  p.mapped = true;
+  p.bind_address = "127.0.0.1";
+  p.bind_loopback = true;
+  p.established = 2;
+  p.close_wait = 3;
+  s.ports = Metric<std::vector<PortSample>>::ok({p}, kFakeSource);
+  CockpitState state = fake_state();
+  state.workspace = 4;
+  const std::string text = build_cockpit(180, 54, s, state, GlyphMode::Unicode).to_text();
+  VT_CHECK(text.find("2+3cw") != std::string::npos);
+}
+
+VT_TEST(cockpit_ascii_policy_has_no_question_mark_on_freq_range) {
+  Snapshot s = fake_snapshot();
+  SensorSet set = *s.sensors;
+  set.cpu_policy = CpuPolicyInfo{"powersave", "balance_power", 800.0, 4000.0, 2100.0};
+  s.sensors = Metric<SensorSet>::ok(std::move(set), kFakeSource);
+  CockpitState state = fake_state();
+  state.workspace = 3;
+  const std::string text = build_cockpit(180, 54, s, state, GlyphMode::Ascii).to_text();
+  VT_CHECK(text.find("[800-4000]") != std::string::npos);
+  VT_CHECK(text.find("[800?4000]") == std::string::npos);
+}
+
+VT_TEST(frame_put_text_rejects_embedded_nul_after_utf8) {
+  Frame frame(10, 1);
+  frame.put_text(0, 0, std::string_view("\xc3\xa9\0x", 4), Style{});
+  VT_CHECK(frame.at(0, 0).text_view().find('\0') == std::string_view::npos);
+}
+
+VT_TEST(cockpit_rlimit_nofile_int_max_does_not_overflow_signed_int) {
+  Snapshot s = fake_snapshot();
+  auto all = (*s.processes)->all;
+  all[0].fds = 10;
+  all[0].fd_limit = std::numeric_limits<int>::max();
+  auto summary = std::make_shared<ProcessSummary>();
+  summary->total = all.size();
+  summary->all = std::move(all);
+  s.processes = Metric<std::shared_ptr<const ProcessSummary>>::ok(summary, kFakeSource);
+  CockpitState state = fake_state();
+  state.workspace = 2;
+  const std::string text = build_cockpit(180, 54, s, state, GlyphMode::Unicode).to_text();
+  VT_CHECK(!text.empty());
 }

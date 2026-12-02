@@ -210,7 +210,7 @@ VT_TEST(parse_proc_net_sockets_maps_state_and_ipv4_bind_addresses) {
 
   VT_CHECK((*r)[4].state == SocketState::CloseWait);
   VT_CHECK(!(*r)[4].listening);
-  VT_CHECK((*r)[5].state == SocketState::Other);
+  VT_CHECK((*r)[5].state == SocketState::SynSent);
   VT_CHECK(!(*r)[5].listening);
 }
 
@@ -314,4 +314,41 @@ VT_TEST(parse_proc_pid_stat_exposes_processor_and_ppid) {
 VT_TEST(parse_proc_pid_stat_rejects_short_documents) {
   VT_CHECK(!parse_proc_pid_stat(Pid{1}, "1 (init) S 0\n").has_value());
   VT_CHECK(!parse_proc_pid_stat(Pid{1}, "no parentheses\n").has_value());
+}
+
+VT_TEST(parse_drm_fdinfo_extracts_driver_memory_and_engine) {
+  const auto r = parse_drm_fdinfo(
+      "pos:\t0\n"
+      "drm-driver:\ti915\n"
+      "drm-pdev:\t0000:00:02.0\n"
+      "drm-client-id:\t42\n"
+      "drm-resident-memory:\t128 MiB\n"
+      "drm-engine-render:\t1500000000 ns\n"
+      "drm-engine-video:\t500000000 ns\n");
+  VT_CHECK(r.has_value());
+  VT_CHECK_EQ(r->driver, std::string{"i915"});
+  VT_CHECK_EQ(r->pdev, std::string{"0000:00:02.0"});
+  VT_CHECK_EQ(r->client_id, 42U);
+  VT_CHECK_EQ(r->memory_bytes, 128ULL * 1024ULL * 1024ULL);
+  VT_CHECK_EQ(r->engine_ns, 2000000000ULL);
+}
+
+VT_TEST(parse_drm_fdinfo_rejects_oversized_input) {
+  std::string big(kMaxSourceBytes + 16, 'x');
+  VT_CHECK(!parse_drm_fdinfo(big).has_value());
+}
+
+VT_TEST(parse_proc_pid_stat_rejects_non_numeric_starttime) {
+  const auto r = parse_proc_pid_stat(
+      Pid{42},
+      "42 (app) S 1 42 42 0 -1 4194560 100 0 0 0 10 20 0 0 20 0 4 0 badstart 1000000 5000\n");
+  VT_CHECK(!r.has_value());
+}
+
+VT_TEST(parse_mountinfo_preserves_nul_octal_escape) {
+  const auto r = parse_mountinfo(
+      "22 1 8:1 / /mnt/a\\000b rw,relatime - ext4 /dev/sda1 rw\n");
+  VT_CHECK(r.has_value());
+  VT_CHECK_EQ(r->mounts.size(), std::size_t{1});
+  VT_CHECK(r->mounts[0].mount_point.find('\0') == std::string::npos);
 }

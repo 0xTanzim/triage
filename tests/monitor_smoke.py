@@ -278,7 +278,7 @@ def main():
     check("focused workloads shows the lens brackets", "[\u25c0 Apps" in text)
 
     # Lens navigation: ] cycles Apps -> Containers -> Ports -> Tree -> Apps.
-    session.send("]")
+    session.send("]]")
     session.read_for(0.5)
     text = session.text()
     check("] selects the containers lens",
@@ -328,7 +328,7 @@ def main():
     # without leaving the I/O workspace or moving the selection row.
     session.send("\t")
     session.read_for(0.4)
-    session.send("]]]")
+    session.send("]]]]")
     session.read_for(0.5)
     text = session.text()
     check("] cycles the [4] port lenses to Ifaces",

@@ -36,15 +36,15 @@ VT_TEST(frame_wide_glyph_occupies_two_cells) {
   frame.put_text(0, 0, "\u6f22x", Style{});
   VT_CHECK(frame.at(0, 0).width == 2);
   VT_CHECK(frame.at(1, 0).continuation);
-  VT_CHECK_EQ(frame.at(2, 0).text, std::string{"x"});
-  VT_CHECK_EQ(frame.at(3, 0).text, std::string{" "});
+  VT_CHECK_EQ(frame.at(2, 0).text_view(), std::string_view{"x"});
+  VT_CHECK_EQ(frame.at(3, 0).text_view(), std::string_view{" "});
 }
 
 VT_TEST(frame_does_not_split_a_wide_glyph) {
   Frame frame(3, 1);
   frame.fill(Style{});
   frame.put_text(2, 0, "\u6f22", Style{});
-  VT_CHECK(frame.at(2, 0).continuation || frame.at(2, 0).text == " ");
+  VT_CHECK(frame.at(2, 0).continuation || frame.at(2, 0).text_view() == " ");
 }
 
 VT_TEST(frame_bar_fills_proportionally) {
@@ -64,8 +64,8 @@ VT_TEST(frame_bar_track_paints_a_solid_background) {
   Frame frame(10, 1);
   frame.fill(Style{});
   frame.bar(0, 0, 10, 0.3, Style{ColorRole::Bar}, Style{ColorRole::BarEmpty}, false);
-  VT_CHECK_EQ(frame.at(0, 0).text, std::string{"\u2588"});
-  VT_CHECK_EQ(frame.at(9, 0).text, std::string{" "});
+  VT_CHECK_EQ(frame.at(0, 0).text_view(), std::string_view{"\u2588"});
+  VT_CHECK_EQ(frame.at(9, 0).text_view(), std::string_view{" "});
   VT_CHECK(frame.at(9, 0).style.bg == ColorRole::BarEmpty);
 }
 
@@ -90,7 +90,7 @@ VT_TEST(frame_bar_nonzero_always_lights_at_least_one_cell) {
       const std::string on = ascii ? std::string{"#"} : std::string{"\u2588"};
       int filled = 0;
       for (int x = 0; x < c.length; ++x) {
-        if (frame.at(x, 0).text == on) ++filled;
+        if (frame.at(x, 0).text_view() == on) ++filled;
       }
       VT_CHECK_EQ(filled, c.filled);
       VT_CHECK((c.fraction == 0.0) == (filled == 0));  // zero and empty agree
@@ -102,13 +102,13 @@ VT_TEST(frame_bar_clamps_out_of_range_and_nan_fractions) {
   Frame frame(4, 1);
   frame.fill(Style{});
   frame.bar(0, 0, 4, -0.5, Style{ColorRole::Bar}, Style{ColorRole::BarEmpty}, false);
-  VT_CHECK_EQ(frame.at(0, 0).text, std::string{" "});  // negative is not a value
+  VT_CHECK_EQ(frame.at(0, 0).text_view(), std::string_view{" "});  // negative is not a value
   frame.bar(0, 0, 4, 2.0, Style{ColorRole::Bar}, Style{ColorRole::BarEmpty}, false);
-  VT_CHECK_EQ(frame.at(3, 0).text, std::string{"\u2588"});  // over 100% saturates
+  VT_CHECK_EQ(frame.at(3, 0).text_view(), std::string_view{"\u2588"});  // over 100% saturates
   const double nan = std::numeric_limits<double>::quiet_NaN();
   frame.fill(Style{});
   frame.bar(0, 0, 4, nan, Style{ColorRole::Bar}, Style{ColorRole::BarEmpty}, false);
-  VT_CHECK_EQ(frame.at(0, 0).text, std::string{" "});
+  VT_CHECK_EQ(frame.at(0, 0).text_view(), std::string_view{" "});
 }
 
 VT_TEST(frame_sparkline_maps_levels) {
@@ -116,9 +116,9 @@ VT_TEST(frame_sparkline_maps_levels) {
   frame.fill(Style{});
   const std::vector<double> values{0.0, 0.5, 1.0};
   frame.sparkline(0, 0, 4, values, Style{}, false);
-  VT_CHECK_EQ(frame.at(1, 0).text, std::string{"\u2581"});
-  VT_CHECK_EQ(frame.at(2, 0).text, std::string{"\u2585"});
-  VT_CHECK_EQ(frame.at(3, 0).text, std::string{"\u2588"});
+  VT_CHECK_EQ(frame.at(1, 0).text_view(), std::string_view{"\u2581"});
+  VT_CHECK_EQ(frame.at(2, 0).text_view(), std::string_view{"\u2585"});
+  VT_CHECK_EQ(frame.at(3, 0).text_view(), std::string_view{"\u2588"});
 }
 
 VT_TEST(theme_contrast_meets_targets) {

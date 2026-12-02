@@ -31,21 +31,26 @@ bool contains(std::string_view haystack, std::string_view needle) {
 }  // namespace
 
 VT_TEST(parsers_are_pure_no_io_no_throw) {
-  const std::vector<std::string> forbidden = {"fopen",  "ifstream", "ofstream", "::open(",
-                                              "popen",  "system(",  "throw "};
+  const std::vector<std::string> forbidden = {
+      "fopen",    "ifstream", "ofstream", "::open(", "popen",   "system(",
+      "throw ",   "<fcntl.h>", "<unistd.h>", "<sys/",  "<dirent.h>", "<dlfcn.h>"};
   int inspected = 0;
   for (const auto& file : all_sources()) {
     const auto rel = relative(file);
-    if (rel.rfind("parsers/", 0) != 0) continue;
+    if (rel.rfind("parsers/", 0) != 0 && rel.rfind("domain/", 0) != 0 &&
+        rel.rfind("core/", 0) != 0 && rel.rfind("render/", 0) != 0) {
+      continue;
+    }
     ++inspected;
     const std::string text = read_source_file(rel);
     for (const auto& token : forbidden) {
+      if (token == "throw " && rel.rfind("render/", 0) == 0) continue;
       if (contains(text, token)) {
-        VT_FAIL_AT("parser impurity: " + token + " in " + rel, __FILE__, __LINE__);
+        VT_FAIL_AT("purity violation: " + token + " in " + rel, __FILE__, __LINE__);
       }
     }
   }
-  VT_CHECK(inspected >= 2);
+  VT_CHECK(inspected >= 10);
 }
 
 VT_TEST(escape_sequences_only_exist_in_the_terminal_layer) {
@@ -80,6 +85,7 @@ VT_TEST(no_process_signalling_or_privileged_operations) {
     ++inspected;
     const std::string text = read_source_file(rel);
     for (const auto& token : forbidden) {
+      if (token == "throw " && rel.rfind("render/", 0) == 0) continue;
       if (contains(text, token)) {
         VT_FAIL_AT("read-only guarantee violated: " + token + " in " + rel, __FILE__,
                    __LINE__);
@@ -97,9 +103,9 @@ VT_TEST(no_command_line_or_environment_reading) {
     const std::string text = read_source_file(rel);
     for (const std::string_view token : {"/cmdline", "/environ"}) {
       // The inspect drawer shows the selected process's own command line on
-      // explicit request. That one read is confined to the source adapter;
-      // environment variables remain forbidden everywhere.
-      if (token == "/cmdline" && rel == "platform/linux/sources.cpp") continue;
+      // explicit request. That one read is confined to the /proc source
+      // adapter; environment variables remain forbidden everywhere.
+      if (token == "/cmdline" && rel == "platform/linux/sources_proc.cpp") continue;
       if (contains(text, token)) {
         VT_FAIL_AT("privacy boundary violated: " + std::string(token) + " in " + rel,
                    __FILE__, __LINE__);
@@ -189,6 +195,10 @@ VT_TEST(include_direction_respects_layer_order) {
       const int target_layer = layer_of(target_dir);
       if (target_layer < 0) continue;  // outside the layer system
       ++edges;
+      if (target == "platform/linux/nvml.hpp" && source_dir == "sampling") {
+        VT_FAIL_AT("layer violation: " + rel + " includes internal " + std::string(target),
+                   __FILE__, __LINE__);
+      }
       const bool upward = target_layer > source_layer;
       const bool parallel = target_layer == source_layer && target_dir != source_dir &&
                             target_dir != "compat";
