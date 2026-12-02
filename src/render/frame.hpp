@@ -7,8 +7,10 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <vector>
 
+#include "compat/attributes.hpp"
 #include "compat/features.hpp"
 #include "render/theme.hpp"
 
@@ -29,7 +31,7 @@ struct Cell {
   std::uint8_t width{1};
   bool continuation{false};
 
-  [[nodiscard]] std::string_view text_view() const noexcept {
+  [[nodiscard]] std::string_view text_view() const noexcept TRIAGE_LIFETIMEBOUND {
     return {utf8.data(), len};
   }
   void set_char(char c) noexcept {
@@ -52,16 +54,18 @@ struct Cell {
            a.style == b.style && std::memcmp(a.utf8.data(), b.utf8.data(), a.len) == 0;
   }
 };
+static_assert(sizeof(Cell) <= 32);
+static_assert(std::is_nothrow_move_constructible_v<Cell>);
 
 class Frame {
  public:
   Frame(int width, int height);
 
-  [[nodiscard]] int width() const { return width_; }
-  [[nodiscard]] int height() const { return height_; }
+  [[nodiscard]] int width() const noexcept { return width_; }
+  [[nodiscard]] int height() const noexcept { return height_; }
 
-  [[nodiscard]] Cell& at(int x, int y);
-  [[nodiscard]] const Cell& at(int x, int y) const;
+  [[nodiscard]] Cell& at(int x, int y) TRIAGE_LIFETIMEBOUND;
+  [[nodiscard]] const Cell& at(int x, int y) const TRIAGE_LIFETIMEBOUND;
 
   void fill(Style style);
   void fill_rect(int x, int y, int width, int height, Style style);

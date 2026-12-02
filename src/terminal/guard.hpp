@@ -1,8 +1,11 @@
 #pragma once
 // Owns every terminal mode change. Sequences are pre-rendered so the signal
 // path can write them without allocating.
+#include <array>
+#include <cstddef>
 #include <string>
 
+#include "compat/attributes.hpp"
 #include "terminal/capabilities.hpp"
 
 namespace vt {
@@ -19,7 +22,9 @@ class TerminalGuard {
   TerminalGuard& operator=(const TerminalGuard&) = delete;
 
   [[nodiscard]] bool active() const { return active_; }
-  [[nodiscard]] const std::string& restore_sequence() const { return restore_; }
+  [[nodiscard]] const std::string& restore_sequence() const TRIAGE_LIFETIMEBOUND {
+    return restore_;
+  }
   [[nodiscard]] int out_fd() const { return out_fd_; }
 
   // Mouse reporting can only be probed once the terminal is in raw mode (a
@@ -33,7 +38,7 @@ class TerminalGuard {
   bool active_{false};
   bool raw_enabled_{false};
   // termios is stored opaquely to keep this header free of <termios.h>.
-  unsigned char original_[64]{};
+  std::array<std::byte, 64> original_{};
   std::string restore_;
 };
 

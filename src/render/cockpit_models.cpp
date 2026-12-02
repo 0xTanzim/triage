@@ -429,18 +429,18 @@ std::vector<ProcRow> build_process_rows(const Snapshot& snapshot, const CockpitS
     if (state.locked_order.empty()) return;
     std::vector<ProcRow> ordered;
     ordered.reserve(list.size());
-    std::vector<bool> taken(list.size(), false);
+    std::vector<std::uint8_t> taken(list.size(), 0);
     for (const Pid pid : state.locked_order) {
       for (std::size_t i = 0; i < list.size(); ++i) {
-        if (!taken[i] && list[i].pid.v == pid.v) {
+        if (taken[i] == 0 && list[i].pid.v == pid.v) {
           ordered.push_back(std::move(list[i]));
-          taken[i] = true;
+          taken[i] = 1;
           break;
         }
       }
     }
     for (std::size_t i = 0; i < list.size(); ++i) {
-      if (!taken[i]) ordered.push_back(std::move(list[i]));
+      if (taken[i] == 0) ordered.push_back(std::move(list[i]));
     }
     list = std::move(ordered);
   };
@@ -635,7 +635,7 @@ std::vector<ProcRow> build_process_rows(const Snapshot& snapshot, const CockpitS
   // anything inside it is running or blocked, so the heavy branch surfaces
   // first. Within a branch every descendant contributes to the score.
   std::vector<double> subtree_cpu(rows.size(), 0.0);
-  std::vector<bool> subtree_active(rows.size(), false);
+  std::vector<std::uint8_t> subtree_active(rows.size(), 0);
   std::vector<char> score_state(rows.size(), 0);
   const auto score_subtree = [&](auto&& self, std::size_t index) -> void {
     if (score_state[index] == 2 || score_state[index] == 1) return;
@@ -647,7 +647,7 @@ std::vector<ProcRow> build_process_rows(const Snapshot& snapshot, const CockpitS
       for (const std::size_t child : found->second) {
         self(self, child);
         cpu += subtree_cpu[child];
-        active = active || subtree_active[child];
+        active = active || subtree_active[child] != 0;
       }
     }
     subtree_cpu[index] = cpu;

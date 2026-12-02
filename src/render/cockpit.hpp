@@ -7,6 +7,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <vector>
 
 #include "core/diagnostics.hpp"
@@ -202,6 +203,7 @@ struct ProcRow {
   std::optional<double> throttle_percent;
   bool container_row{false};
 };
+static_assert(std::is_nothrow_move_constructible_v<ProcRow>);
 
 [[nodiscard]] std::string_view lens_name(Lens lens);
 [[nodiscard]] std::string_view port_lens_name(PortLens lens);

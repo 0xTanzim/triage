@@ -36,7 +36,7 @@ TerminalGuard::TerminalGuard(int in_fd, int out_fd, Capabilities caps, bool mous
   struct termios original {};
   if (::tcgetattr(in_fd_, &original) != 0) return;
   static_assert(sizeof(struct termios) <= sizeof(original_));
-  std::memcpy(original_, &original, sizeof original);
+  std::memcpy(original_.data(), &original, sizeof original);
 
   struct termios raw = original;
   ::cfmakeraw(&raw);
@@ -58,7 +58,7 @@ TerminalGuard::~TerminalGuard() {
   write_all(out_fd_, restore_);
   if (raw_enabled_) {
     struct termios original {};
-    std::memcpy(&original, original_, sizeof original);
+    std::memcpy(&original, original_.data(), sizeof original);
     ::tcsetattr(in_fd_, TCSAFLUSH, &original);
   }
 }

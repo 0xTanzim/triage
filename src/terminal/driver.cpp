@@ -16,33 +16,33 @@ namespace {
 // RFC 4648; keeping the encoder here avoids a dependency for the one explicit
 // copy action in the product.
 std::string base64_encode(std::string_view text) {
-  static constexpr char kAlphabet[] =
+  static constexpr std::string_view kAlphabet =
       "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
   std::string out;
   out.reserve((text.size() + 2) / 3 * 4);
   std::size_t i = 0;
   while (i + 3 <= text.size()) {
-    const int a = static_cast<unsigned char>(text[i]);
-    const int b = static_cast<unsigned char>(text[i + 1]);
-    const int c = static_cast<unsigned char>(text[i + 2]);
+    const std::size_t a = static_cast<unsigned char>(text[i]);
+    const std::size_t b = static_cast<unsigned char>(text[i + 1]);
+    const std::size_t c = static_cast<unsigned char>(text[i + 2]);
     out.push_back(kAlphabet[a >> 2]);
-    out.push_back(kAlphabet[((a & 0x03) << 4) | (b >> 4)]);
-    out.push_back(kAlphabet[((b & 0x0F) << 2) | (c >> 6)]);
-    out.push_back(kAlphabet[c & 0x3F]);
+    out.push_back(kAlphabet[((a & 0x03U) << 4) | (b >> 4)]);
+    out.push_back(kAlphabet[((b & 0x0FU) << 2) | (c >> 6)]);
+    out.push_back(kAlphabet[c & 0x3FU]);
     i += 3;
   }
   const std::size_t remaining = text.size() - i;
   if (remaining == 1) {
-    const int a = static_cast<unsigned char>(text[i]);
+    const std::size_t a = static_cast<unsigned char>(text[i]);
     out.push_back(kAlphabet[a >> 2]);
-    out.push_back(kAlphabet[(a & 0x03) << 4]);
+    out.push_back(kAlphabet[(a & 0x03U) << 4]);
     out.append("==");
   } else if (remaining == 2) {
-    const int a = static_cast<unsigned char>(text[i]);
-    const int b = static_cast<unsigned char>(text[i + 1]);
+    const std::size_t a = static_cast<unsigned char>(text[i]);
+    const std::size_t b = static_cast<unsigned char>(text[i + 1]);
     out.push_back(kAlphabet[a >> 2]);
-    out.push_back(kAlphabet[((a & 0x03) << 4) | (b >> 4)]);
-    out.push_back(kAlphabet[(b & 0x0F) << 2]);
+    out.push_back(kAlphabet[((a & 0x03U) << 4) | (b >> 4)]);
+    out.push_back(kAlphabet[(b & 0x0FU) << 2]);
     out.push_back('=');
   }
   return out;

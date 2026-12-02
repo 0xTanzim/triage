@@ -2,6 +2,7 @@
 #include "input/fsm_internal.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <charconv>
 #include <format>
@@ -20,7 +21,7 @@ bool critical_process_name(std::string_view name) {
   std::string lowered(name);
   std::transform(lowered.begin(), lowered.end(), lowered.begin(),
                  [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-  static constexpr std::string_view kCritical[] = {
+  static constexpr std::array<std::string_view, 16> kCritical{
       "systemd", "init", "gnome-shell", "xorg", "xwayland",  "plasmashell",
       "weston",  "sway", "hyprland",   "kwin", "kwin_wayland", "kwin_x11",
       "xfce4-session", "mate-session", "lxsession", "dbus-daemon"};

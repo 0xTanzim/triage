@@ -5,12 +5,19 @@
 #include <string>
 #include <string_view>
 
+#include "compat/features.hpp"
 #include "render/theme.hpp"
 
 namespace vt {
 
+#if TRIAGE_HAS_COPYABLE_FUNCTION
+using EnvLookupFn = std::copyable_function<std::optional<std::string>(std::string_view) const>;
+#else
+using EnvLookupFn = std::move_only_function<std::optional<std::string>(std::string_view) const>;
+#endif
+
 struct EnvView {
-  std::function<std::optional<std::string>(std::string_view)> get;
+  EnvLookupFn get;
 };
 
 struct Capabilities {
@@ -23,10 +30,11 @@ struct Capabilities {
   bool bracketed_paste{false};
   bool alternate_screen{true};
 
-  [[nodiscard]] bool ascii() const { return !utf8; }
+  [[nodiscard]] bool ascii() const noexcept { return !utf8; }
 };
 
-Capabilities detect_capabilities(const EnvView& env, bool is_tty, int width, int height);
-Capabilities detect_terminal(int fd);
+[[nodiscard]] Capabilities detect_capabilities(const EnvView& env, bool is_tty, int width,
+                                               int height);
+[[nodiscard]] Capabilities detect_terminal(int fd);
 
 }  // namespace vt
