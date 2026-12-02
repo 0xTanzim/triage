@@ -35,7 +35,9 @@ int draw_core_grid(Frame& frame, const PanelContent& area, const CpuSample& cpu,
   if (n <= 0 || area.h <= 0) return 0;
   const int columns = clamp_int(area.w / 22, 1, 4);
   const int cell_w = std::max(14, area.w / columns);
-  const int bar_w = std::max(4, cell_w - 12);
+  // Reserve prefix ("c00 " = 4 or "c100 " = 5), bar trailing space (1),
+  // percent ("100.0%" = 6), and Pen right margin (2): 13 or 14 cells total.
+  const int bar_w = cell_w - (n >= 100 ? 14 : 13);
   int drawn_rows = 0;
   for (int i = 0; i < n; ++i) {
     const int row = i / columns;

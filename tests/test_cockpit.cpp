@@ -423,8 +423,13 @@ VT_TEST(cockpit_process_cpu_absence_is_not_zero) {
   CockpitState state = fake_state();
   const auto rows = build_process_rows(s, state);
   for (const auto& row : rows) {
-    if (row.name == "alpha" || row.name == "chrome") {
+    if (row.name == "alpha") {
       VT_CHECK(!row.cpu.has_value());
+    } else if (row.name == "chrome") {
+      // One member is sampled; the group keeps the sampled member's CPU%
+      // instead of wiping the entire group to absent.
+      VT_CHECK(row.cpu.has_value());
+      VT_CHECK(*row.cpu > 0.0);
     }
   }
 }
@@ -1092,4 +1097,57 @@ VT_TEST(cell_is_16_bytes_and_preserves_equality_and_combining_marks) {
   VT_CHECK(f1 == f2);
   VT_CHECK_EQ(f1.at(0, 0).text_view(), std::string_view{"e\u0301"});
   VT_CHECK_EQ(f1.at(1, 0).text_view(), std::string_view{"x"});
+}
+
+VT_TEST(cockpit_apps_group_keeps_summed_cpu_when_new_sibling_lacks_rate) {
+  Snapshot s = fake_snapshot();
+  auto all = (*s.processes)->all;
+  for (int i = 0; i < 7; ++i) {
+    ProcessSample p;
+    p.pid = Pid{9000 + i};
+    p.ppid = 8999;
+    p.name = "cc1plus";
+    p.user = "user";
+    p.state_char = 'R';
+    p.cpu_percent = 100.0;
+    p.rss = Bytes{64ULL * 1024 * 1024};
+    all.push_back(std::move(p));
+  }
+  ProcessSample newborn;
+  newborn.pid = Pid{9007};
+  newborn.ppid = 8999;
+  newborn.name = "cc1plus";
+  newborn.user = "user";
+  newborn.state_char = 'R';
+  newborn.cpu_percent = std::nullopt;  // <1 scan window old
+  newborn.rss = Bytes{16ULL * 1024 * 1024};
+  all.push_back(std::move(newborn));
+
+  auto summary = std::make_shared<ProcessSummary>();
+  summary->total = all.size();
+  summary->all = std::move(all);
+  s.processes = Metric<std::shared_ptr<const ProcessSummary>>::ok(summary, kFakeSource);
+
+  const CockpitState state = fake_state();
+  const auto rows = build_process_rows(s, state);
+  VT_CHECK(!rows.empty());
+  VT_CHECK_EQ(rows[0].name, std::string{"cc1plus"});
+  VT_CHECK_EQ(rows[0].count, 8);
+  VT_CHECK(rows[0].cpu.has_value());
+  VT_CHECK(*rows[0].cpu >= 699.9);
+}
+
+VT_TEST(cockpit_core_grid_renders_100_percent_without_ellipsis) {
+  Snapshot s = fake_snapshot();
+  CpuSample cpu = *s.cpu;
+  cpu.total_percent = 100.0;
+  for (auto& core : cpu.cores) core.percent = 100.0;
+  s.cpu = Metric<CpuSample>::ok(std::move(cpu), kFakeSource);
+
+  const CockpitState state = fake_state();
+  for (const int width : {120, 180}) {
+    const std::string text = build_cockpit(width, 40, s, state, GlyphMode::Ascii).to_text();
+    VT_CHECK(text.find("100.0%") != std::string::npos);
+    VT_CHECK(text.find("100...") == std::string::npos);
+  }
 }

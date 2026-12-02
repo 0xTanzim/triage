@@ -283,10 +283,33 @@ void focus_culprit(CockpitState& state, const Snapshot* shown) {
   state.selected_port = 0;
   state.selected_udp = false;
   state.filter.clear();
-  state.selected_pid = *diagnosis.culprit;
+  Pid target = *diagnosis.culprit;
+  // When Apps collapses multiple workers into one group row, the diagnosed
+  // culprit PID may be a non-leader sibling; resolve to the visible group row.
+  const auto rows = build_process_rows(*shown, state);
+  const bool visible_direct = std::any_of(rows.begin(), rows.end(),
+                                          [&](const ProcRow& r) { return r.pid.v == target.v; });
+  if (!visible_direct && shown->processes.available()) {
+    std::string_view culprit_name;
+    for (const auto& p : (*shown->processes)->all) {
+      if (p.pid.v == target.v) {
+        culprit_name = p.name;
+        break;
+      }
+    }
+    if (!culprit_name.empty()) {
+      for (const auto& r : rows) {
+        if (r.name == culprit_name) {
+          target = r.pid;
+          break;
+        }
+      }
+    }
+  }
+  state.selected_pid = target;
   freeze_order(state, shown);
-  state.selected_pid = *diagnosis.culprit;
-  set_toast(state, std::format("Focused culprit PID {}", diagnosis.culprit->v));
+  state.selected_pid = target;
+  set_toast(state, std::format("Focused culprit PID {}", target.v));
 }
 
 void run_palette_action(CockpitState& state, const Snapshot* shown, PaletteAction action,

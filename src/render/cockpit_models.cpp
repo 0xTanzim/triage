@@ -493,12 +493,11 @@ std::vector<ProcRow> build_process_rows(const Snapshot& snapshot, const CockpitS
       } else {
         auto& group = groups[found->second];
         auto& row = group.row;
-        // A group CPU total is only meaningful if every member has a rate
-        // window; a newly spawned process must not silently read as zero.
-        if (row.cpu.has_value() && process.cpu_percent.has_value()) {
-          *row.cpu += *process.cpu_percent;
-        } else {
-          row.cpu.reset();
+        // Sum CPU across members that already have a rate window; a single
+        // newly spawned sibling (<1 scan window) must not erase the group's
+        // active CPU load and sink it below 0.0%.
+        if (process.cpu_percent.has_value()) {
+          row.cpu = row.cpu.value_or(0.0) + *process.cpu_percent;
         }
         row.mem.v += process.rss.v;
         if (process.io_bps.has_value()) {

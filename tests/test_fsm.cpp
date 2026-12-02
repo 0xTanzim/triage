@@ -454,6 +454,40 @@ VT_TEST(fsm_focus_culprit_selects_the_diagnosed_pid) {
   VT_CHECK(d.state.toast.find("Focused culprit") != std::string::npos);
 }
 
+VT_TEST(fsm_focus_culprit_resolves_collapsed_group_leader_on_tie) {
+  Driver d;
+  auto all = (*d.snapshot.processes)->all;
+  ProcessSample w1;
+  w1.pid = Pid{5001};
+  w1.name = "cc1plus";
+  w1.user = "user";
+  w1.state_char = 'R';
+  w1.cpu_percent = 99.0;
+  w1.rss = Bytes{32ULL * 1024 * 1024};
+  ProcessSample w2 = w1;
+  w2.pid = Pid{5002};
+  w2.rss = Bytes{128ULL * 1024 * 1024};  // larger RSS becomes group leader
+  all.push_back(w1);
+  all.push_back(w2);
+  auto summary = std::make_shared<ProcessSummary>();
+  summary->total = all.size();
+  summary->all = std::move(all);
+  d.snapshot.processes = Metric<std::shared_ptr<const ProcessSummary>>::ok(summary, kFakeSource);
+
+  CpuSample cpu = *d.snapshot.cpu;
+  cpu.total_percent = 99.0;
+  d.snapshot.cpu = Metric<CpuSample>::ok(std::move(cpu), kFakeSource);
+  SensorSet sensors = *d.snapshot.sensors;
+  sensors.temps[0].celsius = 95.0;
+  sensors.temps[0].crit_celsius = 100.0;
+  sensors.temps[0].hot = true;
+  d.snapshot.sensors = Metric<SensorSet>::ok(std::move(sensors), kFakeSource);
+
+  d.feed("f");
+  VT_CHECK(d.state.lens == Lens::Apps);
+  VT_CHECK_EQ(d.state.selected_pid.v, 5002);
+}
+
 VT_TEST(fsm_incomplete_escape_is_left_for_the_timeout) {
   Driver d;
   d.feed("/");
