@@ -1,8 +1,8 @@
 # Verification report — triage v2
 
 Date: 2026-12-02. Host: Fedora 44, x86_64, 8 threads (4C/8T), GCC 16.2.1,
-Clang 22.1.8, CMake 4.3.0, Ninja (~430 live processes on workstation). Branch:
-`rebuild/v2`. No macOS host, no aarch64 runner, no remote CI.
+Clang 22.1.8, CMake 4.3.0, Ninja (~430 live processes on workstation). Target
+release: `v1.0.0` (`main`). No macOS host or aarch64 runner available locally.
 
 Every row below comes from running the listed command on this host.
 Where something could not run here, the gap is stated explicitly.
@@ -24,17 +24,18 @@ desktop smoke stays outside the matrix because it needs a graphical session.
 
 | Check | Result |
 |---|---|
-| `cmake --preset dev`, build, `triage_tests` | **293 passed, 0 failed** (after `3eb758d`) |
-| `cmake --preset strict` (`-Werror`, full warning matrix), tests | **293 passed, 0 failed** |
-| `cmake --preset fallbacks` (no optional C++ features), tests | **293 passed, 0 failed** |
-| Clang ASan (`clang-asan`), tests | **293 passed, 0 findings** |
-| Clang UBSan (`clang-ubsan`, `halt_on_error=1`), tests | **293 passed, 0 findings** |
-| Clang TSan (`clang-tsan`, `halt_on_error=1`), tests | **293 passed, 0 findings** |
+| `cmake --preset dev`, build, `triage_tests` | **294 passed, 0 failed** |
+| `cmake --preset strict` (`-Werror`, full warning matrix), tests | **294 passed, 0 failed** |
+| `cmake --preset fallbacks` (no optional C++ features), tests | **294 passed, 0 failed** |
+| Clang ASan (`clang-asan`), tests | **294 passed, 0 findings** |
+| Clang UBSan (`clang-ubsan`, `halt_on_error=1`), tests | **294 passed, 0 findings** |
+| Clang TSan (`clang-tsan`, `halt_on_error=1`), tests | **294 passed, 0 findings** |
 | ASan live cockpit: full pty smoke with `detect_leaks=1` | verified on pre-optimization v2 suite (100 checks, zero ASan/LSan findings) |
 | TSan live cockpit through a pty: all four workspaces, `a`, port lenses, quit | verified on pre-optimization v2 suite (exit 0, zero TSan findings) |
-| pty smoke `tests/monitor_smoke.py` | **all passed** (97 checks on `build/release/triage` after `3eb758d`; 100 checks on dev/strict/fallbacks with fault injection) |
+| pty smoke `tests/monitor_smoke.py` | **all passed** (100 checks on strict/dev/fallbacks; 97 checks on `build/release/triage`) |
 | Desktop smoke (`agent-desktop`, ptyxis + AT-SPI) | verified on v2 build (**3/3 passed**: window opens, SIGTERM exits, window closes) |
-| musl static (Alpine edge, GCC 15.2, `-static-pie`) | historical pre-optimization run passed (222/263 suite), static-pie artifact, `--version` reports C++26 (needs re-run for 293-test suite) |
+| musl static (Alpine edge, GCC 15.2, `-static-pie`) | **294 passed, 0 failed** (`tests/musl_static_smoke.sh`), `static-pie linked`, `--version` reports `C++26` |
+| Installer (`install.sh` via `tests/test_install_sh.sh`) | **all passed**: installs tarball, verifies `SHA256SUMS`, rejects corrupt SHA-256, rejects non-loopback `http://` |
 | Release binary (`-O3 -flto=auto`, unstripped) | 1,798,040 bytes (`~1.71 MiB`) |
 | No terminal (redirected stdout) | refused with exit 2 and a message, no escapes |
 | `--version` | `triage 1.0.0`, `standard: C++26 (__cplusplus=202400)` |
@@ -218,8 +219,9 @@ a reproduced before/after.
 
 ## Not verified / residual risk
 
-- **Remote CI has never run** (no remote configured). `.github/workflows/ci.yml`
-  now targets a GCC 16 container, but this is unexecuted configuration.
+- **Remote CI workflow status**: `.github/workflows/ci.yml` targets `gcc:16`
+  containers and mirrors `tests/ci_matrix.sh`; verify green checks on GitHub
+  Actions after pushing.
 - **macOS and aarch64 are not implemented.** Linux is the only backend.
 - **>16-thread hardware was not available.** The high-core CPU view
   (heatmap/grid/table) is covered by synthetic 32-core unit tests and smoke at
@@ -241,5 +243,3 @@ a reproduced before/after.
   shared between input and renderer, and extracting a shared keymap table across
   help/footer/palette/CLI. They are structural cleanup, not known correctness
   bugs.
-- **Musl static container run**: needs a fresh run against the 293-test suite
-  after commits `3646e8a..3eb758d`.

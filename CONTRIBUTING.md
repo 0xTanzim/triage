@@ -46,9 +46,7 @@ python3 tests/monitor_smoke.py build/dev/triage  # after UI/input/terminal chang
 For a memory or threading change, also run the sanitizers:
 
 ```sh
-export TRIAGE_SANITIZER_LIB_DIR=...   # see docs/verification.md
-cmake --preset asan && cmake --build --preset asan && ./build/asan/triage_tests
-cmake --preset tsan && cmake --build --preset tsan && ./build/tsan/triage_tests
+./tests/ci_matrix.sh sanitizers       # Clang ASan/UBSan/TSan, or GCC via TRIAGE_SANITIZER_LIB_DIR
 ```
 
-Keep `main` untouched for v1 history; rebuild work goes on `rebuild/v2`.
+Historical `v1` prototype commits live under tag `v1-final` (`archive/v1`); active development happens on `main`.

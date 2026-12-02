@@ -17,8 +17,9 @@ confined to `src/app/signal.cpp`, verifies `(pid, starttime)`, refuses PID 1/2
 and the monitor itself, and uses `pidfd_send_signal` so a recycled PID cannot
 be hit.
 
-`main` is the v1 history and is not touched by this rebuild. Work happens on
-`rebuild/v2`; the v3 blueprint in `docs/blueprint-v3/` is the product reference.
+Historical v1 prototype commits are preserved under tag `v1-final`
+(`archive/v1`). Active development happens on `main`; the v3 blueprint in
+`docs/blueprint-v3/` is the product reference.
 
 ## Build and verify
 
@@ -106,7 +107,7 @@ including the user's session. Terminate the `triage` process by pid instead.
   or memory change is safe.
 - **Commit every successful iteration.** Whenever a bug fix, planned step, or
   optimization iteration is completed and verified with passing tests, commit
-  those changes cleanly on `rebuild/v2` (one focused commit per successful
+  those changes cleanly on the active branch (one focused commit per successful
   iteration) before moving on or finishing.
 
 <!-- gortex:communities:start -->

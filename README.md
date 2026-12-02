@@ -1,199 +1,178 @@
+<div align="center">
+
+![triage banner](docs/media/banner.png)
+
 # triage
 
-A diagnostic-first terminal system monitor: four fixed workspaces, a
-declarative health verdict with a named culprit, and evidence you can inspect.
-Zero third-party dependencies, C++26, Linux, no root required.
+**Diagnostic-first Linux terminal system monitor in modern C++26, with zero third-party dependencies.**
 
-`triage` is read-only by construction. The single exception is a signal the
-operator explicitly confirms for one selected process (`x` → `t`/`s`/`K`,
-with pid + start-time verification); the monitor never changes priorities,
-mounts anything, opens sockets, or writes to another process on its own.
+[![Release](https://img.shields.io/badge/release-v1.0.0-6aa2e8?style=flat-square)](https://github.com/0xTanzim/triage/releases/tag/v1.0.0)
+[![C++26](https://img.shields.io/badge/standard-C%2B%2B26-blue?style=flat-square)](docs/adr/0002-language-cpp26-not-rust.md)
+[![Platform](https://img.shields.io/badge/platform-Linux%20x86__64-5bb98c?style=flat-square)](docs/verification.md)
+[![Dependencies](https://img.shields.io/badge/dependencies-zero-dde4ee?style=flat-square)](CONTRIBUTING.md)
+[![CI](https://github.com/0xTanzim/triage/actions/workflows/ci.yml/badge.svg)](https://github.com/0xTanzim/triage/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-e2a94b?style=flat-square)](LICENSE)
 
-## Status
+<br>
 
-| Area | State |
+![triage live cockpit demo](docs/media/triage-demo.gif)
+
+</div>
+
+---
+
+Most terminal monitors dump live gauges and leave you hunting for what actually broke. `triage` puts deterministic health verdicts and culprit attribution ahead of raw charts: it watches kernel PSI pressure, swap-in rates, `D`-state tasks, and `hwmon` thermal headroom, identifies the offending process, maps listening dev ports back to their working directories, and refuses to render missing sensors as zero.
+
+## Why `triage`?
+
+- **Verdicts with inspectable evidence:** When the machine degrades, the top banner flags `MEMORY THRASHING`, `DISK I/O STALL`, or `THERMAL THROTTLING`, names the non-kernel culprit, and opens a full evidence trail on `e` (Explain) or `f` (Focus culprit).
+- **Availability is a first-class type (`Metric<T>`):** Missing `RAPL` power rails, unprivileged `fd` counts, or unavailable GPU engines remain explicitly absent (`perm denied` or `—`), never silently zeroed out.
+- **Developer Ports Workbench & `pidfd` Smart Free:** Inspects listening sockets (`Dev`, `Exposed`, `All`, `Conns`, `Ifaces`), resolves `cmdline` and `cwd` *only* for socket owners and explicit Inspect requests, and pins process signals (`x` -> `t`/`s`/`K`) via `pidfd_open` + `(pid, starttime)` verification to defeat PID reuse. `/proc/*/environ` is banned everywhere.
+- **Built from standard library + POSIX only:** Zero external libraries (even for tests). Optional NVIDIA telemetry loads `libnvidia-ml.so` once at runtime when present (`TRIAGE_DISABLE_NVML=1` opts out) without build-time vendor headers.
+
+---
+
+## Visual Tour
+
+| Overview (`[1]`) | Explain Evidence (`e`) |
 |---|---|
-| Linux x86_64 (glibc) | **verified**: Fedora 44, GCC 16.2.1 & Clang 22.1.8, CMake 4.3.0 — dev, strict, fallbacks, ASan/UBSan/TSan |
-| Linux x86_64 (musl, static) | **verified**: Alpine edge, GCC 15.2 — static-pie verified on pre-optimization v2 suite (needs re-run for 293 tests) |
-| NVIDIA telemetry | automatic when `/dev/nvidiactl` & `libnvidia-ml.so` exist (`TRIAGE_DISABLE_NVML=1` opts out); never unloaded to prevent driver 580 eventfd leak |
-| macOS / other platforms | **not implemented** — no adapter exists and none is claimed |
-| Remote CI | workflow is ready (`.github/workflows/ci.yml`), but this repository has no remote, so no remote run has happened |
+| ![Overview workspace](docs/media/overview.png) | ![Explain drawer](docs/media/explain.png) |
+| **Workloads (`[2]`)** | **Hardware & Full Sensor Matrix (`[3]`)** |
+| ![Workloads workspace](docs/media/workloads.png) | ![Hardware workspace](docs/media/hardware.png) |
 
-Nothing here claims a platform works unless it was built and run there. Exact
-commands and results are in [docs/verification.md](docs/verification.md).
+<details>
+<summary><b>[4] I/O &amp; Net — Storage Block Tree, Active Disk Culprits &amp; Ports Workbench</b></summary>
+<br>
 
-## Build
+![I/O and Ports workspace](docs/media/ports.png)
+
+</details>
+
+---
+
+## Quick Start
+
+### Requirements
+
+- Linux `x86_64` (kernel interfaces: `/proc`, `/sys`, `termios`, `signalfd`, `eventfd`, `pidfd`)
+- A C++26 compiler (`GCC 15+` or `Clang 22+`), `CMake >= 3.30`, `Ninja`
+- No root privileges and no external libraries
+
+### Install (`Linux x86_64`)
+
+Install the latest release binary into `~/.local/bin` with SHA-256 verification:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/0xTanzim/triage/main/install.sh | sh
+```
+
+The installer verifies `SHA256SUMS`, defaults to the universal static `musl` binary (zero runtime library dependencies across Linux distributions), and automatically picks the `glibc` build on NVIDIA hosts with compatible `libstdc++` (or pass `-- --gnu` / `-- --musl`). Inspect [install.sh](install.sh) or pass `-- --dry-run` before running.
+
+### Build from source
+
+```sh
+git clone https://github.com/0xTanzim/triage.git
+cd triage
+
+cmake --preset release && cmake --build --preset release
+./build/release/triage
+```
+
+For development builds and the full 294-test suite:
 
 ```sh
 cmake --preset dev && cmake --build --preset dev
 ./build/dev/triage_tests
-
-cmake --preset strict && cmake --build --preset strict      # -Werror, full warning matrix
-cmake --preset fallbacks && cmake --build --preset fallbacks # no optional C++ features
-python3 tests/monitor_smoke.py build/dev/triage             # real pty, screen model
-
-./tests/ci_matrix.sh all                                    # every stage + summary
+python3 tests/monitor_smoke.py build/dev/triage
 ```
 
-Requirements: a C++26 compiler (GCC 16 or newer; GCC 15 also accepts
-`-std=c++26`), CMake ≥ 3.30, Ninja. No network access and no dependencies are
-needed to build. The musl-static stage uses `alpine:edge` inside Docker.
-
-Release:
+### CLI Options
 
 ```sh
-cmake --preset release && cmake --build --preset release
-# build/release/triage is ~1.71 MiB (1,798,040 bytes, -O3 -flto=auto)
+triage                          # launch live cockpit (requires a TTY)
+triage --rate 500ms             # sampling interval: 250ms..10s (default 1000ms)
+triage --history 120            # retained replay snapshots: 1..600 (default 30)
+triage --theme light            # themes: dark, light, tty-16
+triage --ascii                  # ASCII-only glyphs (for C / minimal locales)
+triage --no-color               # disable SGR color escapes
+triage --no-mouse               # skip mouse probe and mouse input
+triage --no-gpu                 # disable GPU polling
+triage --help | --version       # pass --json for machine-readable output
 ```
 
-## Usage
+Exit codes: `0` normal exit, `1` runtime failure, `2` usage/CLI refusal. Running without a TTY refuses cleanly with a message instead of emitting escape sequences.
 
-```sh
-triage                          # live cockpit (needs a terminal)
-triage --rate 500ms             # sampling interval, 250ms..10s
-triage --history 120            # replay snapshots to retain, 1..600 (default 30)
-triage --theme light            # dark, light, tty-16
-triage --ascii                  # ASCII glyph set (also for C locales)
-triage --no-color               # no SGR at all
-triage --no-mouse               # skip the mouse probe and mouse handling
-triage --no-gpu                 # skip GPU polling
-triage --help | --version
-```
+---
 
-Exit codes: `0` normal quit, `1` internal failure, `2` usage error. A closed
-downstream pipe is a quiet success. Without a terminal the monitor refuses with
-a message instead of emitting escapes.
-
-### Workspaces
-
-| Key | Workspace | Content |
-|---|---|---|
-| `1` | Overview | CPU (per-core grid/heatmap), GPU, memory, storage, network, workloads |
-| `2` | Workloads | the full process table with the current lens |
-| `3` | Hardware | CPU detail, the full sensor matrix, GPU / topology & power |
-| `4` | I/O & Net | deduplicated mounts and their queues, listening ports |
-
-The layout is fixed, not a pile of toggles. It adapts through four breakpoints
-(XL ≥160 cols, MD ≥110, SM ≥75, XS below) and sheds optional panels in a
-documented order instead of lying about what fits. Below 50×10 the frame states
-the minimum size.
-
-### Keys
+## Workspaces & Keybindings
 
 | Key | Action |
 |---|---|
-| `1`–`4` | switch workspace |
-| `Tab` / `Shift+Tab` | cycle panel focus |
-| `g` then `c/u/m/s/n/p/t` | jump to CPU / GPU / memory / storage / network / processes / thermals |
-| `j`/`k`, arrows, `PgUp`/`PgDn`, `Home`/`End` | move in the focused list |
-| `h`/`l` | move the selected core |
-| `[` / `]` | cycle lens (workloads), CPU view (>16 threads), or replay offset |
-| `z` | zoom the focused panel (Esc or `z` restores) |
-| `Enter` | zoom, except on workloads/ports where it opens Inspect |
-| `/` or `Ctrl+F` | universal filter for the active workspace |
-| `:` or `Ctrl+P` | command palette |
-| `e` | explain drawer: why the current verdict, with measured evidence |
-| `i` | inspect drawer: selected process details and command line |
-| `f` | focus the diagnosed culprit |
-| `x` then `t`/`s`/`K` | confirmed SIGTERM / SIGSTOP-or-SIGCONT / SIGKILL |
-| `p`, `[`/`]` | time-travel replay over retained snapshots (30 by default, `--history 1..600`) |
-| `b` | baseline diff (CPU, memory, per-process RSS) |
-| `s` | next sort column (click the active header to flip direction) |
-| `t` | cycle theme: dark cockpit → light → TTY-16 |
-| `?` | scrollable, zero-conflict keymap |
-| `q` / `Ctrl+C` | quit |
+| `1`–`4` | Switch workspace (`Overview`, `Workloads`, `Hardware`, `I/O & Net`) |
+| `Tab` / `Shift+Tab` | Cycle panel focus |
+| `g` then `c/u/m/s/n/p/t` | Jump directly to CPU / GPU / Memory / Storage / Network / Processes / Thermals |
+| `j`/`k`, arrows, `PgUp`/`PgDn` | Scroll rows in the focused panel |
+| `h`/`l` | Select individual CPU core |
+| `[` / `]` | Cycle workload lenses (`Apps`, `Services`, `Containers`, `Ports`, `Tree`), CPU view, or replay offset |
+| `/` or `Ctrl+F` | Filter active workspace |
+| `:` or `Ctrl+P` | Command palette |
+| `e` / `i` / `f` | Explain verdict / Inspect process / Focus diagnosed culprit |
+| `x` then `t` / `s` / `K` | Confirmed `SIGTERM` / `SIGSTOP`-`SIGCONT` / `SIGKILL` (`pidfd`-verified) |
+| `p` / `b` / `z` / `t` | Pause & replay / Baseline memory diff / Zoom panel / Cycle theme (`dark` -> `light` -> `tty-16`) |
+| `?` / `q` / `Esc` | Help overlay / Quit / Step back (`modal -> drawer -> filter -> order lock -> zoom`) |
 
-Mouse works when the terminal answers the DECRPM mouse-mode probe: click to
-focus, click a workload header to sort by it (clicking the active column flips
-direction), wheel to scroll. A filter prompt or a modal owns the keyboard and
-ignores the mouse.
+Mouse support activates automatically when the terminal replies to the DECRPM probe: click to focus, click workload column headers to sort or flip direction, and scroll with the wheel.
 
-`Esc` steps back in a fixed order: modal → drawer → accepted filter → order
-lock → zoom. It never surprises with more than one step.
+---
 
-### What the banner means
+## Diagnostic Rules
 
-The banner is declarative and only appears when the evidence says so:
+The verdict banner activates only when real kernel metrics cross documented thresholds:
 
-| Verdict | Trigger | Culprit |
+| Verdict | Trigger | Culprit Selection |
 |---|---|---|
-| `MEMORY THRASHING` | PSI memory `full avg10 ≥ 25%` or swap-in ≥ 20 MiB/s | largest non-kernel RSS |
-| `DISK I/O STALL` | PSI I/O `full avg10 ≥ 30%` or a user task in `D` state | the `D` task, else the highest I/O user task |
-| `THERMAL THROTTLING` | a sensor at ≥90% of its critical limit | highest-CPU non-kernel task |
+| `MEMORY THRASHING` | PSI memory `full avg10 >= 25%` or swap-in `>= 20 MiB/s` | Largest non-kernel RSS |
+| `DISK I/O STALL` | PSI I/O `full avg10 >= 30%` or user task in `D` state | Uninterruptible (`D`) task, else highest disk I/O task |
+| `THERMAL THROTTLING` | Any exposed sensor `>= 90%` of its critical threshold | Highest-CPU non-kernel task |
 
-`f` focuses that culprit in the workload table. Kernel threads are excluded
-from culprits and from `D`-state evidence: a `kworker` cannot be focused,
-paused, or blamed. Thresholds and the excluded-category logic have unit tests.
+Kernel threads (`kworker`, etc.) are never blamed, focused, or targeted by signals.
 
-## Architecture
+---
 
+## Performance & Architecture
+
+Measured on a live Fedora 44 workstation (~430 processes, Core i5-8300H 4C/8T, `180x54` PTY, default `1000 ms` cadence, release `-O3 -flto=auto`):
+
+- **CPU & instructions:** `0.37%–0.58%` CPU (`4.12M–4.22M` instructions/sec, down `~3.3x` from the early `13.89M/s` v2 baseline).
+- **Architecture:** Single `"triage:sampler"` background thread (`Sampler::retire()` frees expired snapshots on the allocating arena), persistent `::pread()` file descriptors for fixed `/proc` & `/sys` seqfiles, socket-aware FD sweeps, and `16`-byte cache-aligned `Cell` frame buffers (`4` cells per 64B cache line).
+- **Footprint:** `~4.7 MiB` dirty RSS for `triage` itself (`~1.71 MiB` release binary). On NVIDIA systems, keeping `libnvidia-ml.so` mapped once prevents NVIDIA driver 580's per-poll eventfd leak and brings total RSS to `~29.9 MiB` (`TRIAGE_DISABLE_NVML=1` keeps total RSS under `15 MiB`).
+
+The codebase is organized as a strict 9-layer include DAG verified by automated tests:
+
+```text
+0  compat, domain   Feature detection, Metric<T>, Availability, strong units
+1  parsers          Total byte-slice parsers over /proc & /sys (zero I/O, zero throws)
+2  platform         Linux procfs/sysfs/fd/NVML adapters
+3  sampling         "triage:sampler" thread, tiered collection, immutable Snapshot
+4  core             Pure Snapshot -> health Diagnosis & culprit rules
+5  render           Pure Snapshot + State -> 16B Cell Frame (no clock, no I/O)
+6  terminal         Capabilities, TerminalGuard, ANSI diffing (sole escape layer)
+7  input            Modal/drawer/filter finite state machine & mouse hit-testing
+8  app, cli         signalfd/eventfd poll loop, replay ring, pidfd signals, CLI
 ```
-src/domain       units, availability (Metric<T>), records, samples
-src/parsers      total functions over bytes; no I/O, no exceptions
-src/platform     one OS backend behind that seam (Linux procfs/sysfs)
-src/sampling     tiered sampler thread; immutable snapshots; baselines/caches
-src/core         diagnostics: snapshot -> verdict + culprit
-src/render       pure cockpit: snapshot + state -> Frame
-src/input        zero-conflict state machine; no terminal I/O
-src/app          monitor loop, replay ring, signals, terminal guard
-src/terminal     the only module that emits escape sequences
-```
 
-- **Availability is a value.** `Metric<T>` is either present with a value or
-  absent with an `Availability` reason and source; absence is never rendered as
-  zero, and tests preserve the distinction.
-- **One sampler, immutable snapshots.** Expensive tiers run on their own
-  periods (full process scan 5 s, details 30 s, disk usage/vmstat 2 s, sensors
-  10 s, GPU ~5 s; 250 ms slack prevents tier slippage) and expensive socket/FD
-  sweeps stay gated to the port views that read them. The UI redraws at the
-  requested rate from the latest immutable `Snapshot` and retires aged frames
-  back to `"triage:sampler"`'s arena (30-snapshot replay ring by default).
-- **The renderer is pure.** Layout (`plan_cockpit`), hit-testing and row
-  construction are functions over the snapshot and UI state; the driver only
-  diffs the resulting `Frame` and emits DEC Mode 2026 synchronized frames.
-- **Signals are narrow and verified.** `app/signal.cpp` re-reads `(pid,
-  starttime)`, refuses PID 1/2 and itself, and uses `pidfd_open` +
-  `pidfd_send_signal` so a recycled PID cannot be hit. It falls back to `kill`
-  only when pidfd syscalls are unavailable (`ENOSYS`).
-- **Optional vendor telemetry.** NVML is loaded once per process when the vendor
-  library is present (`TRIAGE_DISABLE_NVML=1` opts out) and queried on the GPU
-  tier. Unloading/reloading driver 580 leaked an eventfd per poll, so it is
-  never unloaded; DRM/procfs still identify the adapter. No vendor headers or
-  build-time dependency.
+Deep dives:
+- [Performance & Systems Engineering Case Study](docs/performance-engineering.md) — `perf stat`, `strace`, `SIGPROF`, `smaps`, and A/B benchmarks
+- [From `v1` to `v2`: Architectural Evolution](docs/v1-to-v2-journey.md) — C++26 modernization and module boundary design
+- [Architecture Decision Records (`docs/adr/`)](docs/adr/) — TUI engine, C++26 vs Rust, `pidfd` safety, 9-layer DAG, and memory layout
+- [Verification Matrix](docs/verification.md) — 294 unit/fuzz/guardrail tests across `dev`, `strict` (`-Werror`), `fallbacks`, Clang `ASan`/`UBSan`/`TSan`, and 100 PTY screen-model checks
 
-## Performance & Engineering Journey
+---
 
-Steady-state `release` (`-O3 -flto=auto`, `180×54` PTY, `1000 ms` real-time cadence, ~430 processes):
+## Contributing, Security & License
 
-- **CPU & instructions:** `0.37%–0.58%` CPU (`4.12M–4.22M` instructions/s, down `3.3×` from the `13.89M/s` baseline), `86.8 ms` `task-clock:u` over `20s`.
-- **Architecture & footprint:** Single `triage:sampler` worker thread (`Sampler::retire` arena reuse), `16`-byte cache-aligned `Cell` frames, persistent `pread()` FDs for `/proc` & `/sys`, and `~4.7 MiB` dirty RSS for `triage` (`~29.9 MiB` when `libnvidia-ml.so` is loaded).
+- Contributions are guarded mechanically by `tests/test_guardrails.cpp` and `./tests/ci_matrix.sh`. Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a PR.
+- Security guarantees and vulnerability reporting live in [SECURITY.md](SECURITY.md).
+- Release history lives in [CHANGELOG.md](CHANGELOG.md).
 
-See [docs/performance-engineering.md](docs/performance-engineering.md) for PMU, syscall, and A/B benchmarks, [docs/v1-to-v2-journey.md](docs/v1-to-v2-journey.md) for the v1 -> v2 rebuild and C++26 migration, and the ADRs under [docs/adr/](docs/adr/).
-
-## Verification
-
-- **293 unit, fuzz & guardrail tests** on `dev`, `strict` (`-Werror`), `fallbacks`, Clang `ASan`, `UBSan`, and `TSan`.
-- **PTY cockpit smoke checks (`tests/monitor_smoke.py`)**: 100 checks on debug/strict (97 on release without fault injection) across workspaces, filter, sort, overlays, replay, baseline, zoom, themes, mouse probe/click, four breakpoints, ASCII purity, and signal-safe terminal restore.
-- **musl-static**: static-pie artifact verified on Alpine edge, `--version` reports C++26.
-- Guardrails fail on planted violations: parser purity, escape confinement, layer direction, no environment reads, no privileged operations (the single `pidfd` signal surface is the documented exception), no byte-order decoding.
-
-See [docs/verification.md](docs/verification.md) for the full verification matrix.
-
-## Limits / deliberate omissions
-
-- No `info` snapshot mode, no batch/JSON exporter, no config file: v2 is the
-  live cockpit. v1 remains on `main` as the historical reference.
-- Per-core “last task” comes from the kernel’s last-run field; it is not an
-  affinity claim and is labelled *last*.
-- Process command lines and `cwd` are read only for listening-socket owners
-  (port attribution / Smart Free) and on an explicit Inspect (`i`) request;
-  `/proc/*/environ` is forbidden everywhere.
-- Sensors, battery, GPU and container metadata appear only when the host
-  exposes them; when absent, the panel says why instead of drawing zero.
-- Linux only. A macOS backend would implement the `platform` seam, not change
-  the renderer.
-
-The product and interaction reference is the v3 blueprint bundle:
-[PRD](docs/blueprint-v3/specs/PRD.md),
-[UX spec](docs/blueprint-v3/specs/UX_ARCHITECTURE_SPEC.md),
-[interactive prototype](docs/blueprint-v3/prototype/index.html).
+Built by **Tanzim Hossain** ([@0xTanzim](https://github.com/0xTanzim) · [0xtanzim.dev](https://0xtanzim.dev)) · Licensed under the [MIT License](LICENSE).

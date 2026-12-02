@@ -54,7 +54,7 @@ The trade-offs behind each boundary are captured in five Architecture Decision R
 With the cockpit working, the next set of commits eliminated legacy C++ idioms and turned compiler/sanitizer checks into release gates:
 - Replaced raw C arrays with `std::array`, `std::vector<bool>` bitmasks with typed byte flags, `std::function` with `std::move_only_function`, `std::thread` with `std::jthread` + `std::stop_token`, `sigaction` self-pipes with synchronous `signalfd` polling, and every `reinterpret_cast` type-pun with explicit byte/span helpers (`d905c63`, `a6ce595`, `87b80a6`, `1e5cc91`, `f685ae7`).
 - Enforced `-std=c++26`, `-Wall -Wextra -Wpedantic -Wshadow -Werror=format-security` (`-Werror -Wconversion -Wsign-conversion -Wdangling-pointer=2` in `strict`), `-D_FORTIFY_SOURCE=3`, `-fstack-protector-strong`, `-fstack-clash-protection`, `-fcf-protection=full`, `-ftrivial-auto-var-init=zero`, and `_GLIBCXX_ASSERTIONS` / `_LIBCPP_HARDENING_MODE_FAST`.
-- Expanded tests to **293 registered unit, fuzz, and guardrail checks** (`./tests/ci_matrix.sh`), verified clean under GCC `16.2.1` (`dev`, `strict`, `fallbacks`) and Clang `22.1.8` (`clang-asan`, `clang-ubsan`, `clang-tsan`), plus 100 PTY screen-model assertions in `tests/monitor_smoke.py` (97 on release without debug fault injection).
+- Expanded tests to **294 registered unit, fuzz, and guardrail checks** (`./tests/ci_matrix.sh`), verified clean under GCC `16.2.1` (`dev`, `strict`, `fallbacks`) and Clang `22.1.8` (`clang-asan`, `clang-ubsan`, `clang-tsan`), plus 100 PTY screen-model assertions in `tests/monitor_smoke.py` (97 on release without debug fault injection).
 
 ## 4. Deep performance tuning (`cb4cf9a..3eb758d`)
 

@@ -286,7 +286,7 @@ controls it explicitly:
 - RAII for every file descriptor, terminal state and pidfd;
 - immutable `shared_ptr<const Snapshot>` for cross-thread data;
 - ASan, UBSan and TSan on every relevant change (Clang 22.1.8 out of the box, or GCC 16 with `TRIAGE_SANITIZER_LIB_DIR`);
-- 293 unit, fuzz and guardrail tests, up to 100 pty checks, a real-desktop smoke and `-Werror` warning gates;
+- 294 unit, fuzz and guardrail tests, up to 100 pty checks, a real-desktop smoke and `-Werror` warning gates;
 - `-Werror` and a strict warning set, not "warnings are advisory".
 
 That is the trade: C++ requires discipline, but it keeps the platform boundary
@@ -337,5 +337,5 @@ boundaries without removing the hard ones. The decision remains C++26.
 - `src/sampling/` — sampler subsystem, immutable snapshots and tiered collection.
 - `src/app/signal.cpp` — pidfd signal path.
 - `docs/adr/0001-tui-technology.md` — terminal backend/renderer decision.
-- `docs/verification.md` — 293 unit/fuzz/guardrail tests, 100 pty checks,
+- `docs/verification.md` — 294 unit/fuzz/guardrail tests, 100 pty checks,
   sanitizer results, static-musl check and measured steady-state cost.
