@@ -1151,3 +1151,22 @@ VT_TEST(cockpit_core_grid_renders_100_percent_without_ellipsis) {
     VT_CHECK(text.find("100...") == std::string::npos);
   }
 }
+
+VT_TEST(cockpit_fan_zero_rpm_warns_only_when_previously_active) {
+  Snapshot s = fake_snapshot();
+  SensorSet set = *s.sensors;
+  set.temps[0].celsius = 92.0;
+  set.temps[0].hot = true;
+  set.fans = {FanReading{"cpu_fan", 0, "Cooling", false}};
+  s.sensors = Metric<SensorSet>::ok(set, kFakeSource);
+
+  const CockpitState state = fake_state();
+  const std::string ec_text = build_cockpit(180, 54, s, state, GlyphMode::Ascii).to_text();
+  VT_CHECK(ec_text.find("0 rpm (EC)") != std::string::npos);
+  VT_CHECK(ec_text.find("0 rpm (!)") == std::string::npos);
+
+  set.fans[0].seen_nonzero = true;
+  s.sensors = Metric<SensorSet>::ok(set, kFakeSource);
+  const std::string stall_text = build_cockpit(180, 54, s, state, GlyphMode::Ascii).to_text();
+  VT_CHECK(stall_text.find("0 rpm (!)") != std::string::npos);
+}

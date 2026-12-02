@@ -47,6 +47,7 @@ struct FanReading {
   std::string label;
   std::uint64_t rpm{0};
   std::string category{"Cooling"};
+  bool seen_nonzero{false};
 };
 
 struct BatteryReading {

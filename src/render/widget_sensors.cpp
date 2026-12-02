@@ -73,10 +73,12 @@ void render_thermals(Frame& frame, const Box& box, const Snapshot& snapshot,
       for (const auto& r : rollups) {
         if (r.category == "CPU" || r.category == "GPU") max_temp = std::max(max_temp, r.numeric);
       }
-      const bool fan_stopped_hot = fan->rpm == 0 && max_temp >= 80.0;
+      const bool fan_stopped_hot = fan->rpm == 0 && fan->seen_nonzero && max_temp >= 80.0;
       const std::string fan_val =
-          fan->rpm == 0 ? (max_temp >= 80.0 ? "0 rpm (!)" : "0 rpm (idle)")
-                        : std::format("{} rpm", fan->rpm);
+          fan->rpm == 0
+              ? (fan_stopped_hot ? "0 rpm (!)"
+                                 : (max_temp >= 80.0 ? "0 rpm (EC)" : "0 rpm (idle)"))
+              : std::format("{} rpm", fan->rpm);
       rollups.push_back(Rollup{"Cooling", fan->label, fan_val,
                                static_cast<double>(fan->rpm), false, fan_stopped_hot});
     }
@@ -246,10 +248,10 @@ void render_sensor_matrix(Frame& frame, const Box& box, const Snapshot& snapshot
     std::transform(haystack.begin(), haystack.end(), haystack.begin(),
                    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     if (!query.empty() && haystack.find(query) == std::string::npos) continue;
+    const bool fan_warn = fan.rpm == 0 && fan.seen_nonzero && any_temp_hot;
     std::string val = fan.rpm == 0
-                          ? (any_temp_hot ? "0 (WARN)" : "0 (silent)")
+                          ? (fan_warn ? "0 (WARN)" : "0 (silent)")
                           : std::format("{} RPM", fan.rpm);
-    const bool fan_warn = fan.rpm == 0 && any_temp_hot;
     rows.push_back(SensorRow{fan.category, fan.label, std::move(val),
                              std::string(dash(ascii)), std::string(dash(ascii)),
                              std::string(dash(ascii)), false, fan_warn});

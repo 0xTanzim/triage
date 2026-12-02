@@ -604,10 +604,22 @@ std::string cockpit_explain_text(const Snapshot& snapshot, bool ascii) {
   }
   if (snapshot.processes.available()) {
     int no_cpu = 0;
+    double sum_proc_cpu = 0.0;
     for (const auto& process : (*snapshot.processes)->all) {
       if (!process.cpu_percent.has_value()) ++no_cpu;
+      else sum_proc_cpu += *process.cpu_percent;
     }
     if (no_cpu > 0) out += std::format("{} processes have no CPU rate yet\n", no_cpu);
+    if (snapshot.cpu.available() && snapshot.cpu->total_percent.has_value() &&
+        snapshot.cpu->logical_cores > 0) {
+      const double host_core_cpu =
+          *snapshot.cpu->total_percent * static_cast<double>(snapshot.cpu->logical_cores);
+      const double gap = host_core_cpu - sum_proc_cpu;
+      if (gap >= 25.0) {
+        out += std::format(
+            "burst/exited: ~{:.0f}% core-CPU from short-lived tasks between scans\n", gap);
+      }
+    }
   }
   for (const auto& failure : snapshot.failing) {
     out += std::format("down: {} \u00b7 {} \u00b7 since {}\n", failure.name,

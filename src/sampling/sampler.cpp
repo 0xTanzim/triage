@@ -45,7 +45,7 @@ SamplerOptions make_sampler_options(std::int64_t interval_ms) {
   options.interval = interval;
   options.deadline = std::chrono::milliseconds{std::min<std::int64_t>(interval_ms * 3, 2000)};
   options.collect.process_period =
-      std::clamp(interval * 5, std::chrono::milliseconds{2000}, std::chrono::milliseconds{15000});
+      std::clamp(interval * 2, std::chrono::milliseconds{2000}, std::chrono::milliseconds{8000});
   options.collect.sensor_period =
       std::clamp(interval * 10, std::chrono::milliseconds{10000}, std::chrono::milliseconds{60000});
   options.collect.include_sensors = true;

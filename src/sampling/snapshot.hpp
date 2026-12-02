@@ -484,6 +484,7 @@ struct Baselines {
     std::chrono::steady_clock::time_point peak_at{};
   };
   std::unordered_map<std::string, TempHistory, StringHash, StringEqual> temp_history;
+  std::unordered_map<std::string, std::uint64_t, StringHash, StringEqual> fan_peak_rpm;
 
   struct RaplBaseline {
     std::uint64_t energy_uj{0};

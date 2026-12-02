@@ -85,7 +85,20 @@ std::expected<void, std::string> send_process_signal(Pid pid,
   // before opening the descriptor left a reuse window.
   const int fd = pidfd_open_syscall(pid.v);
   if (fd < 0) {
-    if (errno != ENOSYS) return std::unexpected(reason_from_errno(errno));
+    const int err = errno;
+    bool pidfd_blocked = (err == ENOSYS);
+    if (err == EPERM) {
+      // Some container seccomp profiles return EPERM instead of ENOSYS for
+      // SYS_pidfd_open; probing our own PID distinguishes seccomp from target
+      // permission denial.
+      const int self_fd = pidfd_open_syscall(::getpid());
+      if (self_fd >= 0) {
+        ::close(self_fd);
+      } else if (errno == ENOSYS || errno == EPERM) {
+        pidfd_blocked = true;
+      }
+    }
+    if (!pidfd_blocked) return std::unexpected(reason_from_errno(err));
     // Extremely old kernel: kill() is the only path and the identity check
     // below necessarily has a smaller race window.
     const auto starttime = linux_sources::process_starttime(pid);

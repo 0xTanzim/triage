@@ -147,6 +147,7 @@ void open_signal_confirm(CockpitState& state, const Snapshot* shown) {
       state.focus == PanelId::Ports || (state.focus == PanelId::Processes &&
                                         state.lens == Lens::Ports);
   Pid target_pid = state.selected_pid;
+  int selected_group_count = 1;
   if (gpu_context) {
     if (!shown->gpu_processes.available()) {
       set_toast(state, "No GPU process list available");
@@ -185,9 +186,19 @@ void open_signal_confirm(CockpitState& state, const Snapshot* shown) {
       return;
     }
     if (selected_row->container_row) {
-      set_toast(state, "Container rows are not signal targets; inspect a process");
+      std::string stop_hint;
+      for (const auto& proc : (*shown->processes)->all) {
+        if (proc.pid.v == selected_row->pid.v && !proc.stop_command.empty()) {
+          stop_hint = proc.stop_command;
+          break;
+        }
+      }
+      set_toast(state, stop_hint.empty()
+                           ? "Container rows are not signal targets; inspect a process"
+                           : "Container group: run " + stop_hint + " (or Enter to inspect PIDs)");
       return;
     }
+    selected_group_count = selected_row->count;
     if (state.selected_pid.v <= 0) {
       set_toast(state, "This socket's owner is not readable (root/perm)");
       return;
@@ -245,7 +256,11 @@ void open_signal_confirm(CockpitState& state, const Snapshot* shown) {
           ProcTarget{target->pid, target->starttime, target->name});
     }
   } else {
-    state.signal_target = std::format("{} (PID {})", target->name, target->pid.v);
+    state.signal_target =
+        selected_group_count > 1
+            ? std::format("{} (PID {} · 1 of {}; Enter expands)", target->name, target->pid.v,
+                          selected_group_count)
+            : std::format("{} (PID {})", target->name, target->pid.v);
     state.signal_tree = {ProcTarget{target->pid, target->starttime, target->name}};
   }
 }

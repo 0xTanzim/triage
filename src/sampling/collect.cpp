@@ -81,6 +81,11 @@ void collect_sensors(Snapshot& s, Baselines& baselines, std::chrono::steady_cloc
             std::chrono::duration_cast<std::chrono::seconds>(now - it->second.peak_at).count());
       }
     }
+    for (auto& fan : set.fans) {
+      auto& peak = baselines.fan_peak_rpm[fan.label];
+      if (fan.rpm > peak) peak = fan.rpm;
+      fan.seen_nonzero = peak > 0;
+    }
     for (const auto& r : linux_sources::rapl_energies()) {
       PowerRailReading rail;
       rail.name = r.name;
