@@ -12,6 +12,7 @@
 #include "harness.hpp"
 #include "input/fsm.hpp"
 #include "render/cockpit.hpp"
+#include "terminal/driver.hpp"
 
 using namespace vt;
 using namespace vt::test;
@@ -1015,4 +1016,80 @@ VT_TEST(cockpit_rlimit_nofile_int_max_does_not_overflow_signed_int) {
   state.workspace = 2;
   const std::string text = build_cockpit(180, 54, s, state, GlyphMode::Unicode).to_text();
   VT_CHECK(!text.empty());
+}
+
+VT_TEST(cockpit_build_into_and_render_into_match_allocating_paths) {
+  Snapshot s1 = fake_snapshot();
+  Snapshot s2 = fake_snapshot();
+  s2.at += std::chrono::seconds{1};
+  CockpitState state = fake_state();
+  state.clock = "12:00:00";
+  Capabilities caps;
+  caps.width = 180;
+  caps.height = 54;
+  const Theme& theme = theme_at_index(state.theme_index);
+
+  const CockpitPlan plan1 = plan_cockpit(caps.width, caps.height, s1, state);
+  const Frame expected1 = build_cockpit(caps.width, caps.height, s1, state, GlyphMode::Unicode, plan1);
+  const std::string expected_bytes1 =
+      synchronized_output(render_frame(expected1, nullptr, caps, theme));
+
+  Frame actual1(1, 1);
+  CockpitModelCache cache;
+  build_cockpit_into(actual1, caps.width, caps.height, s1, state, GlyphMode::Unicode, plan1, nullptr,
+                     &cache);
+  std::string render_buf;
+  std::string sync_buf;
+  render_frame_into(actual1, nullptr, caps, theme, render_buf);
+  synchronized_output_into(render_buf, sync_buf);
+  VT_CHECK_EQ(sync_buf, expected_bytes1);
+
+  state.clock = "12:00:01";
+  const CockpitPlan plan2 = plan_cockpit(caps.width, caps.height, s2, state);
+  const Frame expected2 = build_cockpit(caps.width, caps.height, s2, state, GlyphMode::Unicode, plan2);
+  const std::string expected_bytes2 =
+      synchronized_output(render_frame(expected2, &expected1, caps, theme));
+
+  Frame actual2(1, 1);
+  build_cockpit_into(actual2, caps.width, caps.height, s2, state, GlyphMode::Unicode, plan2, nullptr,
+                     &cache);
+  render_frame_into(actual2, &actual1, caps, theme, render_buf);
+  synchronized_output_into(render_buf, sync_buf);
+  VT_CHECK_EQ(sync_buf, expected_bytes2);
+}
+
+VT_TEST(cockpit_model_cache_reuses_and_invalidates) {
+  Snapshot s = fake_snapshot();
+  CockpitState state = fake_state();
+  CockpitModelCache cache;
+
+  const auto& r1 = cached_workload_rows(s, state, false, cache);
+  const auto* ptr1 = &r1;
+  const auto& r2 = cached_workload_rows(s, state, false, cache);
+  VT_CHECK_EQ(&r2, ptr1);
+  VT_CHECK(!r1.empty());
+
+  state.filter = "nonexistent_proc_xyz";
+  const auto& r3 = cached_workload_rows(s, state, false, cache);
+  VT_CHECK(r3.empty());
+
+  state.filter.clear();
+  state.sort = SortColumn::Memory;
+  const auto& r4 = cached_workload_rows(s, state, false, cache);
+  VT_CHECK(!r4.empty());
+
+  s.at += std::chrono::seconds{1};
+  const auto& r5 = cached_workload_rows(s, state, false, cache);
+  VT_CHECK(!r5.empty());
+}
+
+VT_TEST(cell_is_16_bytes_and_preserves_equality_and_combining_marks) {
+  static_assert(sizeof(Cell) == 16);
+  Frame f1(4, 1);
+  Frame f2(4, 1);
+  f1.put_text(0, 0, "e\u0301x", Style{});
+  f2.put_text(0, 0, "e\u0301x", Style{});
+  VT_CHECK(f1 == f2);
+  VT_CHECK_EQ(f1.at(0, 0).text_view(), std::string_view{"e\u0301"});
+  VT_CHECK_EQ(f1.at(1, 0).text_view(), std::string_view{"x"});
 }

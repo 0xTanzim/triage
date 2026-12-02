@@ -38,9 +38,11 @@ class Sampler {
   void start();
   void stop();
   void set_collect_connections(bool enabled);
-  void set_demand(bool collect_connections, bool collect_gpu_processes, bool disable_gpu = false);
+  void set_demand(bool collect_connections, bool collect_gpu_processes, bool disable_gpu = false,
+                  bool need_live_ports = true, bool show_hidden_mounts = false);
 
   [[nodiscard]] std::shared_ptr<const Snapshot> latest() const;
+  void retire(std::shared_ptr<const Snapshot> old);
   // Readable whenever a new snapshot has been published, so the UI can sleep
   // instead of polling. Owned by the shared state; -1 when eventfd is unavailable.
   [[nodiscard]] int notify_fd() const noexcept;
@@ -51,16 +53,14 @@ class Sampler {
  private:
   struct Shared;
 
-  static void tick(std::shared_ptr<Shared> shared, SamplerOptions options, std::stop_token stop);
-  static void work(std::shared_ptr<Shared> shared, std::stop_token stop);
+  static void work(std::shared_ptr<Shared> shared, SamplerOptions options, std::stop_token stop);
 
   SamplerOptions options_;
   std::shared_ptr<Shared> shared_;
   bool started_{false};
-  // Threads are declared last so destruction stops and joins them before any
+  // Thread is declared last so destruction stops and joins it before any
   // state or shared ownership is torn down.
   std::jthread worker_;
-  std::jthread ticker_;
 };
 
 }  // namespace vt

@@ -46,32 +46,26 @@ ProcViewport process_viewport(const std::vector<ProcRow>& rows, Pid selected,
 
 namespace render_internal {
 namespace {
-bool contains_lowered(std::string_view value, std::string_view lowered_query) {
-  std::string lowered(value);
-  std::transform(lowered.begin(), lowered.end(), lowered.begin(),
-                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-  return lowered.find(lowered_query) != std::string::npos;
-}
-
 bool process_matches(const ProcessSample& process, std::string_view query) {
   if (query.empty()) return true;
-  std::string lowered(query);
-  std::transform(lowered.begin(), lowered.end(), lowered.begin(),
-                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
   // PRD token semantics: ":port" matches any owned listening port, "@name"
   // matches the container/cgroup; everything else is a general substring.
-  const auto port_matches_query = [&lowered](std::string_view port) {
-    return contains_lowered(port, lowered);
+  const auto port_matches_query = [query](std::string_view port) {
+    return contains_icase(port, query);
   };
-  if (lowered.front() == ':') {
+  if (query.front() == ':') {
     return std::any_of(process.ports.begin(), process.ports.end(), port_matches_query);
   }
-  if (lowered.front() == '@') {
-    return contains_lowered(process.container, lowered.substr(1));
+  if (query.front() == '@') {
+    return contains_icase(process.container, query.substr(1));
   }
-  if (contains_lowered(process.name, lowered) ||
-      contains_lowered(std::to_string(process.pid.v), lowered) ||
-      contains_lowered(process.user, lowered) || contains_lowered(process.container, lowered)) {
+  char pid_buf[24];
+  const auto [pid_end, pid_ec] = std::to_chars(pid_buf, pid_buf + sizeof(pid_buf), process.pid.v);
+  const std::string_view pid_sv =
+      pid_ec == std::errc{} ? std::string_view(pid_buf, static_cast<std::size_t>(pid_end - pid_buf))
+                            : std::string_view{};
+  if (contains_icase(process.name, query) || contains_icase(pid_sv, query) ||
+      contains_icase(process.user, query) || contains_icase(process.container, query)) {
     return true;
   }
   return std::any_of(process.ports.begin(), process.ports.end(), port_matches_query);
@@ -80,18 +74,25 @@ bool process_matches(const ProcessSample& process, std::string_view query) {
 
 bool port_matches(const PortSample& port, std::string_view query) {
   if (query.empty()) return true;
-  std::string lowered(query);
-  std::transform(lowered.begin(), lowered.end(), lowered.begin(),
-                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-  const std::string text = ":" + std::to_string(port.port);
-  if (lowered.front() == ':') return contains_lowered(text, lowered);
-  if (lowered.front() == '@') return contains_lowered(port.container, lowered.substr(1));
-  return contains_lowered(text, lowered) || contains_lowered(port.process, lowered) ||
-         contains_lowered(port.app, lowered) || contains_lowered(port.cwd, lowered) ||
-         contains_lowered(port.parent, lowered) || contains_lowered(port.service, lowered) ||
-         contains_lowered(port.cmdline, lowered) || contains_lowered(port.bind_address, lowered) ||
-         contains_lowered(std::to_string(port.pid.v), lowered) ||
-         contains_lowered(port.user, lowered) || contains_lowered(port.container, lowered);
+  char port_buf[16];
+  port_buf[0] = ':';
+  const auto [pend, pec] = std::to_chars(port_buf + 1, port_buf + sizeof(port_buf), port.port);
+  const std::string_view text =
+      pec == std::errc{} ? std::string_view(port_buf, static_cast<std::size_t>(pend - port_buf))
+                         : std::string_view{};
+  if (query.front() == ':') return contains_icase(text, query);
+  if (query.front() == '@') return contains_icase(port.container, query.substr(1));
+  char pid_buf[24];
+  const auto [id_end, id_ec] = std::to_chars(pid_buf, pid_buf + sizeof(pid_buf), port.pid.v);
+  const std::string_view pid_sv =
+      id_ec == std::errc{} ? std::string_view(pid_buf, static_cast<std::size_t>(id_end - pid_buf))
+                           : std::string_view{};
+  return contains_icase(text, query) || contains_icase(port.process, query) ||
+         contains_icase(port.app, query) || contains_icase(port.cwd, query) ||
+         contains_icase(port.parent, query) || contains_icase(port.service, query) ||
+         contains_icase(port.cmdline, query) || contains_icase(port.bind_address, query) ||
+         contains_icase(pid_sv, query) || contains_icase(port.user, query) ||
+         contains_icase(port.container, query);
 }
 
 static bool multicast_bind(std::string_view address) {
@@ -345,7 +346,7 @@ std::vector<ProcRow> build_process_rows(const Snapshot& snapshot, const CockpitS
       const std::uint16_t num = parse_port_tag(tag);
       const bool hidden = num != 0 && is_hidden_default_port(num);
       if (hidden && !state.show_hidden &&
-          !(filter_port && contains_lowered(tag, state.filter.substr(1)))) {
+          !(filter_port && contains_icase(tag, state.filter.substr(1)))) {
         continue;
       }
       if (first.empty()) {
@@ -455,27 +456,30 @@ std::vector<ProcRow> build_process_rows(const Snapshot& snapshot, const CockpitS
       double worst_fd_ratio{-1.0};
     };
     std::vector<Group> groups;
-    std::unordered_map<std::string, std::size_t> group_index;
+    groups.reserve(processes.all.size());
+    std::unordered_map<std::string_view, std::size_t> group_index;
+    group_index.reserve(processes.all.size());
     const auto fd_ratio_of = [](const ProcessSample& p) -> double {
       if (!p.fds.has_value() || !p.fd_limit.has_value() || *p.fd_limit <= 0) return -1.0;
       return static_cast<double>(*p.fds) / static_cast<double>(*p.fd_limit);
     };
     for (const auto& process : processes.all) {
       if (!allowed(process) || !matches(process)) continue;
-      std::string key;
+      std::string_view key;
       if (state.lens == Lens::Containers) {
         if (process.container.empty()) continue;
         key = process.container;
       } else if (state.lens == Lens::Services) {
         if (process.service.empty() && process.container.empty()) continue;
-        key = !process.service.empty() ? process.service : process.container;
+        key = !process.service.empty() ? std::string_view(process.service)
+                                       : std::string_view(process.container);
       } else {
         key = process.name;
       }
       const auto found = group_index.find(key);
       if (found == group_index.end()) {
         ProcRow row = make_row(process);
-        row.name = key;
+        row.name = std::string(key);
         row.container_row = state.lens == Lens::Containers;
         group_index.emplace(key, groups.size());
         Group g{std::move(row), {&process}, &process, process.ports, fd_ratio_of(process)};
@@ -582,7 +586,8 @@ std::vector<ProcRow> build_process_rows(const Snapshot& snapshot, const CockpitS
     std::stable_sort(parents.begin(), parents.end(), row_less);
     apply_order_lock(parents);
     // Flatten in the same order; children stay adjacent to their group.
-    std::unordered_map<std::string, std::size_t> parent_index;
+    std::unordered_map<std::string_view, std::size_t> parent_index;
+    parent_index.reserve(parents.size());
     for (std::size_t i = 0; i < parents.size(); ++i) parent_index.emplace(parents[i].name, i);
     std::vector<std::vector<ProcRow>> children(parents.size());
     if (state.lens == Lens::Apps || state.lens == Lens::Services) {
@@ -735,5 +740,39 @@ std::optional<SortColumn> process_sort_column_at(int area_width, int offset, boo
   next += columns.show_io ? 11 : 0;
   if (columns.show_fds && within(next, 11)) return SortColumn::Fds;
   return std::nullopt;
+}
+
+const std::vector<ProcRow>& cached_workload_rows(const Snapshot& snapshot,
+                                                 const CockpitState& state, bool ports_panel,
+                                                 CockpitModelCache& cache) {
+  const bool hit = cache.valid && cache.snapshot_ptr == &snapshot &&
+                   cache.snapshot_at == snapshot.at &&
+                   cache.ports_panel == ports_panel && cache.workspace == state.workspace &&
+                   cache.lens == state.lens && cache.port_lens == state.port_lens &&
+                   cache.sort == state.sort && cache.sort_descending == state.sort_descending &&
+                   cache.show_kernel == state.show_kernel &&
+                   cache.show_hidden == state.show_hidden &&
+                   cache.order_locked == state.order_locked && cache.filter == state.filter &&
+                   cache.expanded_apps == state.expanded_apps &&
+                   std::ranges::equal(cache.locked_order, state.locked_order, {}, &Pid::v, &Pid::v);
+  if (hit) return cache.rows;
+
+  cache.rows = ports_panel ? build_port_rows(snapshot, state) : build_process_rows(snapshot, state);
+  cache.snapshot_ptr = &snapshot;
+  cache.snapshot_at = snapshot.at;
+  cache.ports_panel = ports_panel;
+  cache.workspace = state.workspace;
+  cache.lens = state.lens;
+  cache.port_lens = state.port_lens;
+  cache.sort = state.sort;
+  cache.sort_descending = state.sort_descending;
+  cache.show_kernel = state.show_kernel;
+  cache.show_hidden = state.show_hidden;
+  cache.order_locked = state.order_locked;
+  cache.filter = state.filter;
+  cache.expanded_apps = state.expanded_apps;
+  cache.locked_order = state.locked_order;
+  cache.valid = true;
+  return cache.rows;
 }
 }  // namespace vt

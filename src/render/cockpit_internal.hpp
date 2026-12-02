@@ -124,7 +124,7 @@ void render_connections(Frame& frame, const PanelContent& area, const Snapshot& 
                         const CockpitState& state, bool ascii);
 void render_processes(Frame& frame, const Box& box, const Snapshot& snapshot,
                       const CockpitState& state, bool ascii, bool ports_panel,
-                      const Snapshot* baseline);
+                      const Snapshot* baseline, CockpitModelCache* cache = nullptr);
 void render_topology(Frame& frame, const Box& box, const Snapshot& snapshot, bool ascii);
 void render_sensor_matrix(Frame& frame, const Box& box, const Snapshot& snapshot,
                           const CockpitState& state, bool ascii);

@@ -6,6 +6,7 @@
 
 #include "fixtures.hpp"
 #include "harness.hpp"
+#include "platform/fd.hpp"
 #include "platform/linux/sources.hpp"
 
 using namespace vt;
@@ -261,4 +262,19 @@ VT_TEST(net_speed_rejects_empty_and_path_like_names) {
   VT_CHECK(!net_speed_mbps("..").available());
   VT_CHECK(!net_speed_mbps("eth0/../lo").available());
   VT_CHECK(!net_speed_mbps("lo/").available());
+}
+
+VT_TEST(read_cached_into_refreshes_proc_uptime) {
+  std::string first;
+  std::string second;
+  const auto r1 =
+      platform::read_cached_into("/proc/uptime", first, kMaxSourceBytes, SourceId{"/proc/uptime"});
+  VT_CHECK(r1.has_value());
+  VT_CHECK(!first.empty());
+  ::usleep(30000);
+  const auto r2 =
+      platform::read_cached_into("/proc/uptime", second, kMaxSourceBytes, SourceId{"/proc/uptime"});
+  VT_CHECK(r2.has_value());
+  VT_CHECK(!second.empty());
+  VT_CHECK(first != second);
 }

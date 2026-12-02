@@ -1,8 +1,8 @@
 # AGENTS.md — triage
 
-Project-specific instructions. The global engineering constitution in
-`~/.config/opencode/AGENTS.md` still applies; this file adds the facts an agent
-needs before changing this repository.
+Project-specific instructions. The global engineering constitution still applies;
+this file adds the facts and workflow rules an agent needs before changing this
+repository.
 
 ## What this is
 
@@ -104,6 +104,10 @@ including the user's session. Terminate the `triage` process by pid instead.
 - Sanitizers are wired through `TRIAGE_SANITIZER_LIB_DIR` (see
   `docs/verification.md`). Run ASan, UBSan and TSan before claiming a threading
   or memory change is safe.
+- **Commit every successful iteration.** Whenever a bug fix, planned step, or
+  optimization iteration is completed and verified with passing tests, commit
+  those changes cleanly on `rebuild/v2` (one focused commit per successful
+  iteration) before moving on or finishing.
 
 <!-- gortex:communities:start -->
 ## Community Skills

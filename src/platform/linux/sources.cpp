@@ -36,7 +36,11 @@ constexpr SourceId kSockets{"/proc/net/tcp"};
 constexpr SourceId kEnvironment{"/proc/self/cgroup"};
 std::string join_path(std::string_view a, std::string_view b) {
   std::string out(a);
-  if (!out.empty() && out.back() != '/') out.push_back('/');
+  if (!b.empty() && b.front() == '/') {
+    if (!out.empty() && out.back() == '/') out.pop_back();
+  } else if (!out.empty() && out.back() != '/') {
+    out.push_back('/');
+  }
   out.append(b);
   return out;
 }
@@ -267,15 +271,37 @@ Metric<std::vector<TcpSocket>> read_socket_table() {
   }
   return Metric<std::vector<TcpSocket>>::ok(std::move(out), kSockets);
 }
+
+Metric<SocketSummary> read_socket_table_summary(bool include_active) {
+  constexpr std::size_t kMaxSocketBytes = 32U << 20;
+  thread_local std::string scratch;
+  if (scratch.capacity() < 32768) scratch.reserve(32768);
+  SocketSummary out;
+  bool any_file = false;
+  const auto take = [&](std::string_view path, bool udp) {
+    if (!platform::read_file_into(path, scratch, kMaxSocketBytes, kSockets).has_value()) return;
+    if (parsers::parse_proc_net_sockets_summary(scratch, udp, include_active, out).has_value()) {
+      any_file = true;
+    }
+  };
+  take("/proc/net/tcp", false);
+  take("/proc/net/tcp6", false);
+  take("/proc/net/udp", true);
+  take("/proc/net/udp6", true);
+  if (!any_file) {
+    return Metric<SocketSummary>::absent(Availability::TransientFailure, kSockets);
+  }
+  return Metric<SocketSummary>::ok(std::move(out), kSockets);
+}
 }  // namespace detail
 
 using namespace detail;
 
-Metric<std::vector<GpuInfo>> gpus() {
+Metric<std::vector<GpuInfo>> gpus(bool detailed) {
   // NVML owns NVIDIA telemetry when it is installed; DRM still supplies the
   // Intel/AMD adapters and remains the only source when NVML is absent.
   auto drm = gpus_at("/sys");
-  const auto nvml = nvml_gpus();
+  const auto nvml = nvml_gpus(detailed);
   if (!nvml.available()) return drm;
   std::vector<GpuInfo> out = *nvml;
   if (drm.available()) {

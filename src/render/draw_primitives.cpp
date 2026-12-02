@@ -392,6 +392,17 @@ std::string fmt_fd_ratio(std::optional<int> fds, std::optional<int> limit, bool 
 }
 
 std::string pad_field(std::string_view text, int width, bool ascii) {
+  if (width <= 0) return {};
+  if (plain_ascii(text)) {
+    const int n = static_cast<int>(text.size());
+    if (n <= width) {
+      std::string out;
+      out.reserve(static_cast<std::size_t>(width));
+      out.append(text);
+      if (n < width) out.append(static_cast<std::size_t>(width - n), ' ');
+      return out;
+    }
+  }
   std::string out = clip_text(text, width, ascii);
   const int w = display_width(out);
   if (w < width) out.append(static_cast<std::size_t>(width - w), ' ');

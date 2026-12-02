@@ -5,8 +5,10 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
+#include "domain/metric.hpp"
 #include "domain/samples.hpp"
 
 namespace vt {
@@ -157,6 +159,27 @@ struct EnvironmentInfo {
   std::optional<std::uint64_t> cgroup_memory_limit;
   std::optional<double> cgroup_cpu_limit;
   std::string detail;
+};
+
+struct PortSocketCounts {
+  int established{0};
+  int time_wait{0};
+  int close_wait{0};
+};
+
+// Compact socket scan result: listening sockets plus per-port and global TCP
+// state counts without allocating TcpSocket rows for every non-listening flow.
+struct SocketSummary {
+  std::vector<TcpSocket> sockets;
+  std::unordered_map<std::uint32_t, PortSocketCounts> port_counts;
+  int tcp_established{0};
+  int tcp_time_wait{0};
+  int tcp_close_wait{0};
+  int tcp_syn_sent{0};
+
+  static constexpr std::uint32_t port_key(std::uint16_t port, bool udp) noexcept {
+    return (static_cast<std::uint32_t>(port) << 1) | (udp ? 1U : 0U);
+  }
 };
 
 }  // namespace vt

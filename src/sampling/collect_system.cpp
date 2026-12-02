@@ -63,7 +63,7 @@ bool pseudo_fs(std::string_view type) {
   }
   return false;
 }
-std::vector<DiskSample> build_disk_usage(const MountTable& table) {
+std::vector<DiskSample> build_disk_usage(const MountTable& table, bool show_hidden_mounts) {
   // One row per backing filesystem. Btrfs subvolumes and bind mounts share a
   // device path, so / and /home become one row with both mount points named.
   struct MountStat {
@@ -80,9 +80,12 @@ std::vector<DiskSample> build_disk_usage(const MountTable& table) {
     std::optional<double> inode_percent;
   };
   std::vector<MountStat> mounts;
+  mounts.reserve(table.mounts.size());
   for (const auto& mount : table.mounts) {
     const bool pseudo = pseudo_fs(mount.fstype) || mount.fstype.rfind("fuse.", 0) == 0 ||
                         mount.device.starts_with("/dev/loop");
+    const bool hidden_default = pseudo || mount.mount_point.starts_with("/boot");
+    if (pseudo && !show_hidden_mounts) continue;
     struct statfs st {};
     if (::statfs(mount.mount_point.c_str(), &st) != 0) continue;
     if (st.f_blocks == 0) continue;  // pseudo or empty view
@@ -93,7 +96,7 @@ std::vector<DiskSample> build_disk_usage(const MountTable& table) {
     entry.device = mount.device;
     entry.fstype = mount.fstype;
     entry.read_only = mount.read_only;
-    entry.hidden_default = pseudo || mount.mount_point.starts_with("/boot");
+    entry.hidden_default = hidden_default;
     entry.st_dev = static_cast<std::uint64_t>(meta.st_dev);
     entry.block = static_cast<std::uint64_t>(st.f_bsize);
     entry.blocks = static_cast<std::uint64_t>(st.f_blocks);
@@ -107,6 +110,7 @@ std::vector<DiskSample> build_disk_usage(const MountTable& table) {
   }
 
   std::vector<DiskSample> out;
+  out.reserve(mounts.size());
   std::map<std::string, std::size_t> group_of;
   for (const auto& mount : mounts) {
     std::string key;
@@ -328,6 +332,12 @@ void collect_cpu(Snapshot& s, Baselines& baselines) {
   if (la.available()) {
     sample.load1 = la->one;
   }
+  for (auto& core : sample.cores) {
+    const auto it = baselines.last_task_by_cpu.find(core.index);
+    if (it == baselines.last_task_by_cpu.end()) continue;
+    core.last_pid = it->second.first;
+    core.last_name = it->second.second;
+  }
   s.cpu = Metric<CpuSample>::ok(std::move(sample), stat.source());
   baselines.cpu = *stat;
 }
@@ -413,27 +423,25 @@ void collect_disks(Snapshot& s, Baselines& baselines, const CollectOptions& opti
   // Usage is a two-second tier; the counters that produce read/write rates are
   // read every tick.
   const bool usage_due =
-      !baselines.disk_usage || options.disk_usage_period <= std::chrono::milliseconds{0} ||
+      !baselines.disk_usage || baselines.disk_usage_hidden != baselines.show_hidden_mounts ||
+      options.disk_usage_period <= std::chrono::milliseconds{0} ||
       now - baselines.disk_usage_at >= options.disk_usage_period;
   if (usage_due) {
-    baselines.disk_usage = build_disk_usage(*baselines.mounts);
+    baselines.disk_usage = build_disk_usage(*baselines.mounts, baselines.show_hidden_mounts);
+    baselines.disk_usage_hidden = baselines.show_hidden_mounts;
     baselines.disk_usage_at = now;
   }
 
   const auto stats = linux_sources::diskstats();
-#if TRIAGE_HAS_FLAT_MAP
-  std::flat_map<std::string, const DiskStat*> current;
-  std::flat_map<std::string, const DiskStat*> previous;
-#else
-  std::map<std::string, const DiskStat*> current;
-  std::map<std::string, const DiskStat*> previous;
-#endif
-  if (stats.available()) {
-    for (const auto& d : stats->devices) current[d.name] = &d;
-    if (baselines.valid && baselines.disks) {
-      for (const auto& d : baselines.disks->devices) previous[d.name] = &d;
+  const auto find_disk_stat = [](const DiskStats& ds, std::string_view name) -> const DiskStat* {
+    for (const auto& entry : ds.devices) {
+      if (entry.name == name) return &entry;
     }
-  }
+    return nullptr;
+  };
+  const auto has_disk_stat = [&](std::string_view name) -> bool {
+    return stats.available() && find_disk_stat(*stats, name) != nullptr;
+  };
 
   if (!baselines.disk_usage || baselines.disk_usage->empty()) {
     s.disks = Metric<std::vector<DiskSample>>::absent(Availability::NotExposed,
@@ -444,7 +452,7 @@ void collect_disks(Snapshot& s, Baselines& baselines, const CollectOptions& opti
       std::string name = device_basename(d.device);
       // LVM mounts name the mapper node (/dev/mapper/vg-root) while
       // /proc/diskstats uses dm-0. The block-device cache carries the dm name.
-      if (!current.contains(name) && baselines.block_devices) {
+      if (!has_disk_stat(name) && baselines.block_devices) {
         for (const auto& info : *baselines.block_devices) {
           if (info.model == name) {
             name = info.name;
@@ -452,21 +460,20 @@ void collect_disks(Snapshot& s, Baselines& baselines, const CollectOptions& opti
           }
         }
       }
-      const auto cur_it = current.find(name);
-      if (cur_it == current.end()) continue;
-      const auto prev_it = previous.find(name);
-      if (prev_it == previous.end()) continue;
-      const auto& cur = *cur_it->second;
-      const auto& prev = *prev_it->second;
-      d.read_bps = compute_rate(prev.sectors_read, cur.sectors_read, seconds)
+      const DiskStat* cur = stats.available() ? find_disk_stat(*stats, name) : nullptr;
+      if (cur == nullptr) continue;
+      const DiskStat* prev =
+          (baselines.valid && baselines.disks) ? find_disk_stat(*baselines.disks, name) : nullptr;
+      if (prev == nullptr) continue;
+      d.read_bps = compute_rate(prev->sectors_read, cur->sectors_read, seconds)
                        .transform([](double v) { return v * 512.0; });
-      d.write_bps = compute_rate(prev.sectors_written, cur.sectors_written, seconds)
+      d.write_bps = compute_rate(prev->sectors_written, cur->sectors_written, seconds)
                         .transform([](double v) { return v * 512.0; });
-      const auto cur_ios = cur.reads_completed + cur.writes_completed;
-      const auto prev_ios = prev.reads_completed + prev.writes_completed;
+      const auto cur_ios = cur->reads_completed + cur->writes_completed;
+      const auto prev_ios = prev->reads_completed + prev->writes_completed;
       d.iops = compute_rate(prev_ios, cur_ios, seconds);
-      if (cur.io_ms >= prev.io_ms && cur_ios > prev_ios) {
-        d.latency_ms = static_cast<double>(cur.io_ms - prev.io_ms) /
+      if (cur->io_ms >= prev->io_ms && cur_ios > prev_ios) {
+        d.latency_ms = static_cast<double>(cur->io_ms - prev->io_ms) /
                        static_cast<double>(cur_ios - prev_ios);
       }
     }
@@ -487,24 +494,24 @@ void collect_disks(Snapshot& s, Baselines& baselines, const CollectOptions& opti
       d.size = Bytes{info.sectors * 512ULL};
       d.rotational = info.rotational;
       d.temp_celsius = info.temp_celsius;
-      const auto cur_it = current.find(info.name);
-      const auto prev_it = previous.find(info.name);
-      if (cur_it != current.end() && prev_it != previous.end()) {
-        const auto& cur = *cur_it->second;
-        const auto& prev = *prev_it->second;
-        d.read_bps = compute_rate(prev.sectors_read, cur.sectors_read, seconds)
+      const DiskStat* cur = stats.available() ? find_disk_stat(*stats, info.name) : nullptr;
+      const DiskStat* prev =
+          (baselines.valid && baselines.disks) ? find_disk_stat(*baselines.disks, info.name)
+                                               : nullptr;
+      if (cur != nullptr && prev != nullptr) {
+        d.read_bps = compute_rate(prev->sectors_read, cur->sectors_read, seconds)
                          .transform([](double v) { return v * 512.0; });
-        d.write_bps = compute_rate(prev.sectors_written, cur.sectors_written, seconds)
+        d.write_bps = compute_rate(prev->sectors_written, cur->sectors_written, seconds)
                           .transform([](double v) { return v * 512.0; });
-        const auto cur_ios = cur.reads_completed + cur.writes_completed;
-        const auto prev_ios = prev.reads_completed + prev.writes_completed;
+        const auto cur_ios = cur->reads_completed + cur->writes_completed;
+        const auto prev_ios = prev->reads_completed + prev->writes_completed;
         d.iops = compute_rate(prev_ios, cur_ios, seconds);
-        if (cur.io_ms >= prev.io_ms && cur_ios > prev_ios) {
-          d.latency_ms = static_cast<double>(cur.io_ms - prev.io_ms) /
+        if (cur->io_ms >= prev->io_ms && cur_ios > prev_ios) {
+          d.latency_ms = static_cast<double>(cur->io_ms - prev->io_ms) /
                          static_cast<double>(cur_ios - prev_ios);
         }
-        if (seconds > 0.0 && cur.io_ms >= prev.io_ms) {
-          const double busy_ms = static_cast<double>(cur.io_ms - prev.io_ms);
+        if (seconds > 0.0 && cur->io_ms >= prev->io_ms) {
+          const double busy_ms = static_cast<double>(cur->io_ms - prev->io_ms);
           d.util_percent = std::clamp(busy_ms / (seconds * 1000.0) * 100.0, 0.0, 100.0);
         }
       }
@@ -577,24 +584,43 @@ void collect_network(Snapshot& s, Baselines& baselines, const CollectOptions& op
     }
     baselines.net_states.clear();
     baselines.net_speeds.clear();
+    std::string operstate_buf;
     for (const auto& iface : net->ifaces) {
-      const auto state = platform::read_file("/sys/class/net/" + iface.name + "/operstate",
-                                             SourceId{"/sys/class/net/<if>/operstate"});
-      if (state.has_value()) baselines.net_states[iface.name] = std::string(trim(*state));
-      if (const auto speed = linux_sources::net_speed_mbps(iface.name); speed.available()) {
-        baselines.net_speeds[iface.name] = *speed;
+      const bool is_virtual = virtual_iface(iface.name) || iface.name == "lo";
+      if (is_virtual && !baselines.collect_connections && !baselines.show_hidden_mounts) {
+        continue;
+      }
+      const std::string op_path = "/sys/class/net/" + iface.name + "/operstate";
+      if (platform::read_cached_into(op_path, operstate_buf, kMaxSourceBytes,
+                                     SourceId{"/sys/class/net/<if>/operstate"})
+              .has_value()) {
+        baselines.net_states[iface.name] = std::string(trim(operstate_buf));
+      }
+      if (!is_virtual && !baselines.unsupported_net_speeds.contains(iface.name)) {
+        if (const auto speed = linux_sources::net_speed_mbps(iface.name); speed.available()) {
+          baselines.net_speeds[iface.name] = *speed;
+        } else if (speed.why() == Availability::NotExposed) {
+          baselines.unsupported_net_speeds.insert(iface.name);
+        }
       }
     }
     baselines.net_identity_at = now;
   }
 
-  std::map<std::string, const NetIfaceStat*> previous;
-  if (baselines.valid && baselines.net) {
-    for (const auto& i : baselines.net->ifaces) previous[i.name] = &i;
-  }
+  const auto find_prev_iface = [&](std::size_t idx, std::string_view name) -> const NetIfaceStat* {
+    if (!baselines.valid || !baselines.net) return nullptr;
+    const auto& ifaces = baselines.net->ifaces;
+    if (idx < ifaces.size() && ifaces[idx].name == name) return &ifaces[idx];
+    for (const auto& entry : ifaces) {
+      if (entry.name == name) return &entry;
+    }
+    return nullptr;
+  };
 
   std::vector<NetSample> out;
-  for (const auto& iface : net->ifaces) {
+  out.reserve(net->ifaces.size());
+  for (std::size_t idx = 0; idx < net->ifaces.size(); ++idx) {
+    const auto& iface = net->ifaces[idx];
     NetSample sample;
     sample.name = iface.name;
     sample.is_virtual = virtual_iface(iface.name);
@@ -605,9 +631,9 @@ void collect_network(Snapshot& s, Baselines& baselines, const CollectOptions& op
     if (const auto it = baselines.net_states.find(iface.name); it != baselines.net_states.end()) {
       sample.state = it->second;
     }
-    if (const auto it = previous.find(iface.name); it != previous.end()) {
-      sample.rx_bps = compute_rate(it->second->rx_bytes, iface.rx_bytes, seconds);
-      sample.tx_bps = compute_rate(it->second->tx_bytes, iface.tx_bytes, seconds);
+    if (const NetIfaceStat* prev = find_prev_iface(idx, iface.name)) {
+      sample.rx_bps = compute_rate(prev->rx_bytes, iface.rx_bytes, seconds);
+      sample.tx_bps = compute_rate(prev->tx_bytes, iface.tx_bytes, seconds);
     }
     sample.rx_drop = iface.rx_drop;
     sample.tx_drop = iface.tx_drop;

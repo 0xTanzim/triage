@@ -113,8 +113,23 @@ void collect_sensors(Snapshot& s, Baselines& baselines, std::chrono::steady_cloc
       }
       set.power_rails.push_back(std::move(rail));
     }
-    if (const auto policy = linux_sources::cpu_policy(); policy.available()) {
-      set.cpu_policy = *policy;
+    constexpr auto kPolicyPeriod = std::chrono::seconds{60};
+    if (!baselines.cpu_policy || now - baselines.cpu_policy_at >= kPolicyPeriod) {
+      if (const auto policy = linux_sources::cpu_policy(); policy.available()) {
+        baselines.cpu_policy = *policy;
+        baselines.cpu_policy_at = now;
+      }
+    }
+    if (baselines.cpu_policy) {
+      CpuPolicyInfo policy = *baselines.cpu_policy;
+      if (s.cpu.available()) {
+        double max_mhz = 0.0;
+        for (const auto& core : s.cpu->cores) {
+          if (core.mhz.has_value() && *core.mhz > max_mhz) max_mhz = *core.mhz;
+        }
+        if (max_mhz > 0.0) policy.cur_mhz = max_mhz;
+      }
+      set.cpu_policy = std::move(policy);
     }
     s.sensors = Metric<SensorSet>::ok(std::move(set), raw.source());
     baselines.sensors = s.sensors;
@@ -141,7 +156,7 @@ static void collect_gpus(Snapshot& s, Baselines& baselines,
                                                                          SourceId{"drm+nvml"});
     return;
   }
-  s.gpus = linux_sources::gpus();
+  s.gpus = linux_sources::gpus(baselines.collect_gpu_processes);
   baselines.gpus = s.gpus;
   baselines.gpus_at = now;
 
@@ -287,25 +302,26 @@ Snapshot collect(const CollectOptions& options, Baselines& baselines) {
       now - baselines.sensors_at >= options.sensor_period;
   const bool details_due =
       baselines.process_details_at == std::chrono::steady_clock::time_point{} ||
-      !baselines.processes_primed ||
       options.process_detail_period <= std::chrono::milliseconds{0} ||
       now - baselines.process_details_at >= options.process_detail_period;
 
+  const bool ports_wanted = baselines.need_live_ports || baselines.collect_connections;
   const bool port_due =
       !baselines.ports || baselines.ports_at == std::chrono::steady_clock::time_point{} ||
-      options.port_period <= std::chrono::milliseconds{0} ||
-      now - baselines.ports_at >= options.port_period;
+      (ports_wanted ? (options.port_period <= std::chrono::milliseconds{0} ||
+                       now - baselines.ports_at >= options.port_period)
+                    : process_due);
 
   collect_system(snapshot, baselines);
   collect_cpu(snapshot, baselines);
   collect_memory(snapshot, baselines, options, effective_page_size(options));
   collect_disks(snapshot, baselines, options, seconds);
   collect_network(snapshot, baselines, options, now, seconds);
-  std::optional<Metric<std::vector<TcpSocket>>> shared_sockets;
+  std::optional<Metric<SocketSummary>> shared_sockets;
   if (process_due || port_due) {
-    shared_sockets = linux_sources::all_sockets();
+    shared_sockets = linux_sources::socket_summary(baselines.collect_connections);
   }
-  const Metric<std::vector<TcpSocket>>* sockets_ptr =
+  const Metric<SocketSummary>* sockets_ptr =
       shared_sockets.has_value() ? &*shared_sockets : nullptr;
   collect_processes(snapshot, baselines, options, now, process_due, details_due, sockets_ptr);
   collect_ports(snapshot, baselines, options, now, sockets_ptr);

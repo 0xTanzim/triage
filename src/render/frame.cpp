@@ -13,6 +13,16 @@ Frame::Frame(int width, int height) : width_(width), height_(height) {
   cells_.resize(static_cast<std::size_t>(width) * static_cast<std::size_t>(height));
 }
 
+void Frame::reset(int width, int height, Style fill_style) {
+  if (width <= 0 || height <= 0) throw std::invalid_argument("frame must be non-empty");
+  if (width != width_ || height != height_) {
+    width_ = width;
+    height_ = height;
+    cells_.resize(static_cast<std::size_t>(width) * static_cast<std::size_t>(height));
+  }
+  fill(fill_style);
+}
+
 Cell& Frame::at(int x, int y) {
   return cells_[static_cast<std::size_t>(y) * static_cast<std::size_t>(width_) +
                 static_cast<std::size_t>(x)];
@@ -24,25 +34,22 @@ const Cell& Frame::at(int x, int y) const {
 }
 
 void Frame::fill(Style style) {
-  for (auto& cell : cells_) {
-    cell.set_char(' ');
-    cell.style = style;
-    cell.width = 1;
-    cell.continuation = false;
-  }
+  Cell blank{};
+  blank.style = style;
+  std::fill(cells_.begin(), cells_.end(), blank);
 }
 
 void Frame::fill_rect(int x, int y, int width, int height, Style style) {
-  for (int row = y; row < y + height; ++row) {
-    if (row < 0 || row >= height_) continue;
-    for (int col = x; col < x + width; ++col) {
-      if (col < 0 || col >= width_) continue;
-      Cell& cell = at(col, row);
-      cell.set_char(' ');
-      cell.style = style;
-      cell.width = 1;
-      cell.continuation = false;
-    }
+  const int y0 = std::max(0, y);
+  const int y1 = std::min(height_, y + height);
+  const int x0 = std::max(0, x);
+  const int x1 = std::min(width_, x + width);
+  if (x0 >= x1 || y0 >= y1) return;
+  Cell blank{};
+  blank.style = style;
+  const std::size_t span = static_cast<std::size_t>(x1 - x0);
+  for (int row = y0; row < y1; ++row) {
+    std::fill_n(row_data(row) + x0, span, blank);
   }
 }
 
@@ -86,7 +93,7 @@ void Frame::put_text(int x, int y, std::string_view text, Style style) {
     const int cell_width = control ? 1 : (unit.valid ? cp_width(unit.cp) : 1);
 
     if (cell_width == 0) {  // combining marks attach to the previous cell
-      if (cursor > 0 && cursor - 1 < width_ && at(cursor - 1, y).len < 16) {
+      if (cursor > 0 && cursor - 1 < width_ && at(cursor - 1, y).len < Cell::kMaxUtf8) {
         at(cursor - 1, y).append_sv(text.substr(i, bytes));
       }
       i += bytes;
@@ -112,6 +119,7 @@ void Frame::put_text(int x, int y, std::string_view text, Style style) {
 
     if (cell_width == 2 && cursor + 1 < width_) {
       Cell& next = at(cursor + 1, y);
+      next.utf8 = {};
       next.len = 0;
       next.style = style;
       next.width = 0;

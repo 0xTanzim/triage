@@ -4,6 +4,7 @@
 #include <string>
 #include <string_view>
 
+#include "domain/text.hpp"
 #include "harness.hpp"
 #include "parsers/linux.hpp"
 
@@ -351,4 +352,30 @@ VT_TEST(parse_mountinfo_preserves_nul_octal_escape) {
   VT_CHECK(r.has_value());
   VT_CHECK_EQ(r->mounts.size(), std::size_t{1});
   VT_CHECK(r->mounts[0].mount_point.find('\0') == std::string::npos);
+}
+
+VT_TEST(parse_proc_net_sockets_summary_counts_listening_and_tcp_states) {
+  const std::string_view tcp_text =
+      "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
+      "   0: 00000000:0BB8 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 1001 1 0 0 0\n"
+      "   1: 0100007F:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 1002 1 0 0 0\n"
+      "   2: 0100007F:0BB8 0100007F:C350 01 00000000:00000000 00:00000000 00000000  1000        0 1003 1 0 0 0\n"
+      "   3: 0100007F:0BB8 0100007F:C351 06 00000000:00000000 00:00000000 00000000  1000        0 1004 1 0 0 0\n";
+  SocketSummary summary;
+  VT_CHECK(parse_proc_net_sockets_summary(tcp_text, false, true, summary));
+  VT_CHECK_EQ(summary.tcp_established, 1);
+  VT_CHECK_EQ(summary.tcp_time_wait, 1);
+  VT_CHECK_EQ(summary.tcp_close_wait, 0);
+  VT_CHECK_EQ(summary.tcp_syn_sent, 0);
+  const auto it3000 = summary.port_counts.find(SocketSummary::port_key(3000, false));
+  VT_CHECK(it3000 != summary.port_counts.end());
+  VT_CHECK_EQ(it3000->second.established, 1);
+  VT_CHECK_EQ(it3000->second.time_wait, 1);
+}
+
+VT_TEST(display_width_ascii_fast_path_matches_utf8) {
+  VT_CHECK_EQ(display_width(""), 0);
+  VT_CHECK_EQ(display_width("hello world"), 11);
+  VT_CHECK_EQ(display_width("abc" "\x01" "def"), 6);
+  VT_CHECK_EQ(display_width("caf\xc3\xa9"), 4);
 }

@@ -117,17 +117,48 @@ void draw_port_title(Frame& frame, const Box& box, const CockpitState& state, bo
   if (roomy) add(ascii ? " >] " : " \u25b6] ", bracket);
   else add("] ", bracket);
 }
+void add_right_col(Pen& line, int width, std::string_view text, Style style,
+                   bool leading_space = true) {
+  static constexpr std::string_view kSpaces = "                ";
+  if (leading_space) line.add(" ", style);
+  const int w = display_width(text);
+  int pad = width - w;
+  while (pad > 0) {
+    const int chunk = std::min(pad, static_cast<int>(kSpaces.size()));
+    line.add(kSpaces.substr(0, static_cast<std::size_t>(chunk)), style);
+    pad -= chunk;
+  }
+  line.add(text, style);
+}
+
+void add_pid_col(Pen& line, Pid pid, Style style) {
+  char buf[24];
+  const auto [end, ec] = std::to_chars(buf, buf + sizeof(buf), pid.v);
+  const std::string_view digits =
+      ec == std::errc{} ? std::string_view(buf, static_cast<std::size_t>(end - buf))
+                        : std::string_view{};
+  add_right_col(line, 7, digits, style, false);
+  line.add("  ", style);
+}
 }  // namespace
 
 void render_processes(Frame& frame, const Box& box, const Snapshot& snapshot,
                       const CockpitState& state, bool ascii, bool ports_panel,
-                      const Snapshot* baseline) {
+                      const Snapshot* baseline, CockpitModelCache* cache) {
   const bool focused = state.focus == (ports_panel ? PanelId::Ports : PanelId::Processes);
-  const std::vector<ProcRow> rows =
-      ports_panel ? build_port_rows(snapshot, state) : build_process_rows(snapshot, state);
+  std::vector<ProcRow> owned_rows;
+  const std::vector<ProcRow>& rows =
+      cache != nullptr
+          ? cached_workload_rows(snapshot, state, ports_panel, *cache)
+          : (owned_rows = ports_panel ? build_port_rows(snapshot, state)
+                                      : build_process_rows(snapshot, state));
 
   int hidden_ports = 0;
-  if (snapshot.ports.available()) {
+  const bool need_hidden_ports =
+      (ports_panel && state.port_lens == PortLens::Dev) ||
+      (!ports_panel && state.lens == Lens::Ports);
+  if (need_hidden_ports && !state.show_hidden && state.filter.empty() &&
+      snapshot.ports.available()) {
     for (const auto& port : *snapshot.ports) {
       if (port.hidden_default && port_matches(port, state.filter)) ++hidden_ports;
     }
@@ -244,16 +275,18 @@ void render_processes(Frame& frame, const Box& box, const Snapshot& snapshot,
         state.lens == Lens::Containers
             ? "CONTAINER"
             : (state.lens == Lens::Services ? "SERVICE / UNIT" : "PROCESS / APP");
-    std::string out = std::format("{:>7}  {}", sort_label("PID", SortColumn::Pid),
-                                  pad_field(sort_label(name_header, SortColumn::Name),
-                                            name_width, ascii));
-    out += std::format("  {:>2} {:>7} {:>7}", sort_label("ST", SortColumn::State),
-                       sort_label("CPU%", SortColumn::Cpu),
-                       sort_label("MEM", SortColumn::Memory));
-    if (show_delta) out += std::format(" {:>8}", "DELTA");
-    if (show_io) out += std::format(" {:>10}", sort_label("DISK I/O", SortColumn::Io));
-    if (show_fds) out += std::format(" {:>11}", sort_label("FDs", SortColumn::Fds));
-    put(frame, area.x, area.y, area.w, out, make_style(ColorRole::Dim), ascii);
+    const Style dim = make_style(ColorRole::Dim);
+    Pen hdr(frame, area.x, area.y, area.w, ascii);
+    add_right_col(hdr, 7, sort_label("PID", SortColumn::Pid), dim, false);
+    hdr.add("  ", dim);
+    hdr.add(pad_field(sort_label(name_header, SortColumn::Name), name_width, ascii), dim);
+    hdr.add("  ", dim);
+    add_right_col(hdr, 2, sort_label("ST", SortColumn::State), dim, false);
+    add_right_col(hdr, 7, sort_label("CPU%", SortColumn::Cpu), dim);
+    add_right_col(hdr, 7, sort_label("MEM", SortColumn::Memory), dim);
+    if (show_delta) add_right_col(hdr, 8, "DELTA", dim);
+    if (show_io) add_right_col(hdr, 10, sort_label("DISK I/O", SortColumn::Io), dim);
+    if (show_fds) add_right_col(hdr, 11, sort_label("FDs", SortColumn::Fds), dim);
   };
   header_line();
 
@@ -319,15 +352,16 @@ void render_processes(Frame& frame, const Box& box, const Snapshot& snapshot,
         if (*row.throttle_percent >= 5.0) badge_role = ColorRole::Warn;
       }
     }
-    const std::string port_tag = row.port;
-    const int badge_width = display_width(container_badge);
+    const std::string_view port_tag = row.port;
+    const int badge_width = container_badge.empty() ? 0 : display_width(container_badge);
     const int port_width = port_tag.empty() ? 0 : display_width(port_tag) + 1;
 
-    line.add(std::format("{:>7}  ", row.pid.v),
-             make_style(selected ? ColorRole::Bright : ColorRole::Dim, row_bg));
+    add_pid_col(line, row.pid,
+                make_style(selected ? ColorRole::Bright : ColorRole::Dim, row_bg));
     const auto name_style =
         make_style(row.state == 'D' ? ColorRole::Critical : ColorRole::Default, row_bg, selected);
-    if (display_width(base_name) + badge_width + port_width <= name_width) {
+    const int base_name_w = display_width(base_name);
+    if (base_name_w + badge_width + port_width <= name_width) {
       line.add(pad_field(base_name, name_width - badge_width - port_width, ascii), name_style);
       if (port_width > 0) {
         line.add(" ", make_style(ColorRole::Default, row_bg));
@@ -336,27 +370,25 @@ void render_processes(Frame& frame, const Box& box, const Snapshot& snapshot,
       if (badge_width > 0) {
         line.add(container_badge, make_style(badge_role, row_bg, selected));
       }
-    } else if ((display_width(base_name) + badge_width <= name_width) ||
+    } else if ((base_name_w + badge_width <= name_width) ||
                (badge_width > 0 && badge_width < name_width)) {
       // The container limit badge is diagnostic data; shed the port tag first.
       line.add(pad_field(base_name, name_width - badge_width, ascii), name_style);
       line.add(container_badge, make_style(badge_role, row_bg, selected));
-    } else if (display_width(base_name) + port_width <= name_width) {
+    } else if (base_name_w + port_width <= name_width) {
       line.add(pad_field(base_name, name_width - port_width, ascii), name_style);
       line.add(" ", make_style(ColorRole::Default, row_bg));
       line.add(port_tag, make_style(ColorRole::Accent, row_bg, selected));
     } else {
       line.add(pad_field(base_name, name_width, ascii), name_style);
     }
-    line.add(std::format("  {:>2}", cpu_state_text(row.state, ascii)),
-             make_style(state_color(row.state), row_bg));
-    std::string cpu_field = fmt_percent(row.cpu, ascii);
-    if (const int width = display_width(cpu_field); width < 7) {
-      cpu_field.insert(0, static_cast<std::size_t>(7 - width), ' ');
-    }
-    line.add(" " + cpu_field, make_style(cpu_color(row.cpu.value_or(0.0)), row_bg));
-    line.add(std::format(" {:>7}", fmt_compact_bytes(row.mem.v)),
-             make_style(ColorRole::Default, row_bg));
+    line.add("  ", make_style(state_color(row.state), row_bg));
+    add_right_col(line, 2, cpu_state_text(row.state, ascii),
+                  make_style(state_color(row.state), row_bg), false);
+    const std::string cpu_field = fmt_percent(row.cpu, ascii);
+    add_right_col(line, 7, cpu_field, make_style(cpu_color(row.cpu.value_or(0.0)), row_bg));
+    add_right_col(line, 7, fmt_compact_bytes(row.mem.v),
+                  make_style(ColorRole::Default, row_bg));
     if (show_delta) {
       std::optional<long long> delta;
       if (baseline != nullptr && baseline->processes.available()) {
@@ -405,8 +437,8 @@ void render_processes(Frame& frame, const Box& box, const Snapshot& snapshot,
       }
     }
     if (show_io) {
-      line.add(std::format(" {:>10}", fmt_rate(row.io_bps, ascii)),
-               make_style(selected ? ColorRole::Default : ColorRole::Dim, row_bg));
+      add_right_col(line, 10, fmt_rate(row.io_bps, ascii),
+                    make_style(selected ? ColorRole::Default : ColorRole::Dim, row_bg));
     }
     if (show_fds) {
       const bool tight =
@@ -419,10 +451,10 @@ void render_processes(Frame& frame, const Box& box, const Snapshot& snapshot,
           (row.fd_grouped && row.fds.has_value() && row.worst_fd_ratio >= 0.0)
               ? std::format("{} ({:.0f}%)", *row.fds, row.worst_fd_ratio * 100.0)
               : fmt_fd_ratio(row.fds, row.fd_limit, ascii);
-      line.add(std::format(" {:>11}", fd_text),
-               make_style(tight ? ColorRole::Warn : selected ? ColorRole::Default
-                                                             : ColorRole::Dim,
-                          row_bg));
+      add_right_col(line, 11, fd_text,
+                    make_style(tight ? ColorRole::Warn : selected ? ColorRole::Default
+                                                                  : ColorRole::Dim,
+                               row_bg));
     }
   }
 }

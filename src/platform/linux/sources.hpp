@@ -46,7 +46,7 @@ Metric<NetDev> net_dev();
 Metric<ProcessScan> processes();
 std::optional<std::int32_t> process_uid(Pid pid);
 Metric<SensorSet> sensors();
-Metric<std::vector<GpuInfo>> gpus();
+Metric<std::vector<GpuInfo>> gpus(bool detailed = true);
 Metric<std::vector<GpuProcessSample>> nvml_gpu_processes();
 Metric<EnvironmentInfo> environment();
 
@@ -69,12 +69,13 @@ Metric<ProcessIo> process_io(Pid pid);
 Metric<std::uint64_t> process_starttime(Pid pid);
 Metric<ProcessLimits> process_limits(Pid pid);
 Metric<CgroupPath> process_cgroup(Pid pid);
-Metric<ProcessFds> process_fds(Pid pid);
+Metric<ProcessFds> process_fds(Pid pid, bool collect_drm = true);
 Metric<std::vector<TcpSocket>> listening_sockets();
 // Every TCP/UDP socket with its kernel state, for ESTABLISHED/TIME_WAIT/
 // CLOSE_WAIT counts. The parser fills local_ip and bind flags from the kernel's
 // hex address without byte-order helpers.
 Metric<std::vector<TcpSocket>> all_sockets();
+[[nodiscard]] Metric<SocketSummary> socket_summary(bool include_active);
 Metric<TcpSnmpStats> tcp_snmp();
 Metric<DefaultRoute> default_route();
 Metric<std::vector<std::string>> resolv_conf();

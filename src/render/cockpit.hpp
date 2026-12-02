@@ -208,6 +208,25 @@ static_assert(std::is_nothrow_move_constructible_v<ProcRow>);
 [[nodiscard]] std::string_view lens_name(Lens lens);
 [[nodiscard]] std::string_view port_lens_name(PortLens lens);
 
+struct CockpitModelCache {
+  const Snapshot* snapshot_ptr{nullptr};
+  std::chrono::steady_clock::time_point snapshot_at{};
+  bool ports_panel{false};
+  int workspace{1};
+  Lens lens{Lens::Apps};
+  PortLens port_lens{PortLens::Dev};
+  SortColumn sort{SortColumn::Cpu};
+  bool sort_descending{true};
+  bool show_kernel{false};
+  bool show_hidden{false};
+  bool order_locked{false};
+  std::string filter;
+  std::vector<std::string> expanded_apps;
+  std::vector<Pid> locked_order;
+  std::vector<ProcRow> rows;
+  bool valid{false};
+};
+
 [[nodiscard]] Breakpoint breakpoint_for(int width, int height);
 [[nodiscard]] CockpitPlan plan_cockpit(int width, int height, const Snapshot& snapshot,
                                        const CockpitState& state);
@@ -218,6 +237,12 @@ static_assert(std::is_nothrow_move_constructible_v<ProcRow>);
                                   const CockpitState& state, GlyphMode glyphs,
                                   const CockpitPlan& plan,
                                   const Snapshot* baseline = nullptr);
+void build_cockpit_into(Frame& target, int width, int height, const Snapshot& snapshot,
+                        const CockpitState& state, GlyphMode glyphs,
+                        const CockpitPlan& plan, const Snapshot* baseline = nullptr,
+                        CockpitModelCache* cache = nullptr);
+void patch_cockpit_topbar(Frame& frame, const CockpitPlan& plan, const Snapshot& snapshot,
+                          const CockpitState& state, GlyphMode glyphs);
 
 // The visible, sorted workload rows. Shared by the renderer and the input
 // layer so navigation and drawing always agree on what a "row" is.
@@ -228,6 +253,10 @@ static_assert(std::is_nothrow_move_constructible_v<ProcRow>);
 // panel.
 [[nodiscard]] std::vector<ProcRow> build_port_rows(const Snapshot& snapshot,
                                                    const CockpitState& state);
+[[nodiscard]] const std::vector<ProcRow>& cached_workload_rows(const Snapshot& snapshot,
+                                                               const CockpitState& state,
+                                                               bool ports_panel,
+                                                               CockpitModelCache& cache);
 // [4] Ifaces lens and the Disk I/O culprit table. Both are shared by the
 // renderer and the input layer so a click/key cannot resolve a different row
 // than the one under the cursor.

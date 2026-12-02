@@ -239,3 +239,48 @@ VT_TEST(frequency_source_policy_respects_the_probe_budget) {
   VT_CHECK(choose_frequency_source(false, 0.0, true) == FrequencySource::CpuInfo);
   VT_CHECK(choose_frequency_source(false, 0.0, false) == FrequencySource::None);
 }
+
+VT_TEST(collect_details_not_doubled_and_live_ports_respects_demand) {
+  Baselines baselines;
+  baselines.need_live_ports = false;
+  baselines.collect_connections = false;
+  CollectOptions options;
+  options.include_sensors = false;
+  options.process_detail_period = std::chrono::seconds{30};
+
+  const Snapshot s1 = collect(options, baselines);
+  VT_CHECK(s1.processes.available());
+  VT_CHECK(baselines.process_details_at != std::chrono::steady_clock::time_point{});
+  VT_CHECK(!baselines.ports_built_live);
+  const auto first_details_at = baselines.process_details_at;
+
+  const Snapshot s2 = collect(options, baselines);
+  VT_CHECK(s2.processes.available());
+  VT_CHECK(baselines.process_details_at == first_details_at);
+  VT_CHECK(!baselines.ports_built_live);
+
+  baselines.need_live_ports = true;
+  const Snapshot s3 = collect(options, baselines);
+  VT_CHECK(s3.ports.available());
+  VT_CHECK(baselines.ports_built_live);
+}
+
+VT_TEST(sampler_retire_and_single_thread_staleness) {
+  auto release = std::make_shared<std::atomic<bool>>(false);
+  Sampler sampler(SamplerOptions{10ms, 20ms, {}}, [release](Baselines&) {
+    while (!release->load()) std::this_thread::sleep_for(2ms);
+    return make_snapshot(5);
+  });
+  sampler.start();
+  std::this_thread::sleep_for(50ms);
+  VT_CHECK(sampler.stale());
+  VT_CHECK(sampler.skipped_ticks() > 0);
+  release->store(true);
+  std::this_thread::sleep_for(50ms);
+  auto snap = sampler.latest();
+  VT_CHECK(snap != nullptr);
+  sampler.retire(std::move(snap));
+  std::this_thread::sleep_for(30ms);
+  sampler.stop();
+  VT_CHECK(sampler.completed_ticks() > 0);
+}

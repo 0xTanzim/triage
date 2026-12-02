@@ -96,6 +96,12 @@ int display_width(std::string_view s) {
   int width = 0;
   std::size_t i = 0;
   while (i < s.size()) {
+    const auto b = static_cast<unsigned char>(s[i]);
+    if (b < 0x80U) {
+      if (b >= 0x20U && b != 0x7FU) ++width;
+      ++i;
+      continue;
+    }
     const Utf8Unit u = decode_at(s, i);
     if (!u.valid) {
       ++i;

@@ -33,6 +33,33 @@ using namespace detail;
 namespace {
 constexpr SourceId kSensors{"/sys/class/hwmon"};
 constexpr SourceId kDrm{"/sys/class/drm"};
+
+std::string& sys_scratch() {
+  thread_local std::string buf = [] {
+    std::string s;
+    s.reserve(256);
+    return s;
+  }();
+  return buf;
+}
+
+std::optional<std::uint64_t> read_cached_u64(std::string_view path) {
+  auto& scratch = sys_scratch();
+  if (!platform::read_cached_into(path, scratch, kMaxSourceBytes, SourceId{path}).has_value()) {
+    return std::nullopt;
+  }
+  const auto trimmed = trim(scratch);
+  if (trimmed == "max") return std::nullopt;
+  return parse_u64(trimmed);
+}
+
+std::string read_cached_trimmed(std::string_view path) {
+  auto& scratch = sys_scratch();
+  if (!platform::read_cached_into(path, scratch, kMaxSourceBytes, SourceId{path}).has_value()) {
+    return {};
+  }
+  return std::string(trim(scratch));
+}
 }  // namespace
 
 Metric<std::map<int, int>> numa_nodes() { return numa_nodes_at("/sys"); }
@@ -153,21 +180,59 @@ Metric<std::map<int, double>> cpu_frequencies() { return cpu_frequencies_at("/sy
 
 Metric<std::map<int, double>> cpu_frequencies_at(std::string_view sys_root) {
   constexpr SourceId kCpuFreq{"/sys/devices/system/cpu/cpu0/cpufreq"};
-  const std::string root = join_path(sys_root, "/devices/system/cpu");
   std::map<int, double> mhz;
-  for (const auto& name : list_dir(root)) {
-    if (name.rfind("cpu", 0) != 0) continue;
-    const auto suffix = std::string_view(name).substr(3);
-    if (suffix.empty() ||
-        !std::all_of(suffix.begin(), suffix.end(),
-                     [](char c) { return c >= '0' && c <= '9'; })) {
-      continue;
+  if (sys_root == "/sys") {
+    struct CpuFreqPath {
+      int index{0};
+      std::string path;
+    };
+    static std::mutex cpu_freq_mutex;
+    static bool cpu_freq_probed = false;
+    static std::vector<CpuFreqPath> cpu_freq_paths;
+    std::vector<CpuFreqPath> paths_copy;
+    {
+      const std::lock_guard lock(cpu_freq_mutex);
+      if (!cpu_freq_probed) {
+        const std::string root = join_path(sys_root, "/devices/system/cpu");
+        for (const auto& name : list_dir(root)) {
+          if (name.rfind("cpu", 0) != 0) continue;
+          const auto suffix = std::string_view(name).substr(3);
+          if (suffix.empty() ||
+              !std::all_of(suffix.begin(), suffix.end(),
+                           [](char c) { return c >= '0' && c <= '9'; })) {
+            continue;
+          }
+          const auto index = parse_u64(suffix);
+          if (!index) continue;
+          cpu_freq_paths.push_back(
+              CpuFreqPath{static_cast<int>(*index),
+                          join_path(root, name + "/cpufreq/scaling_cur_freq")});
+        }
+        cpu_freq_probed = true;
+      }
+      paths_copy = cpu_freq_paths;
     }
-    const auto index = parse_u64(suffix);
-    if (!index) continue;
-    const auto khz = read_u64(join_path(root, name + "/cpufreq/scaling_cur_freq"));
-    if (!khz || *khz == 0) continue;
-    mhz[static_cast<int>(*index)] = static_cast<double>(*khz) / 1000.0;
+    for (const auto& entry : paths_copy) {
+      const auto khz = read_cached_u64(entry.path);
+      if (!khz || *khz == 0) continue;
+      mhz[entry.index] = static_cast<double>(*khz) / 1000.0;
+    }
+  } else {
+    const std::string root = join_path(sys_root, "/devices/system/cpu");
+    for (const auto& name : list_dir(root)) {
+      if (name.rfind("cpu", 0) != 0) continue;
+      const auto suffix = std::string_view(name).substr(3);
+      if (suffix.empty() ||
+          !std::all_of(suffix.begin(), suffix.end(),
+                       [](char c) { return c >= '0' && c <= '9'; })) {
+        continue;
+      }
+      const auto index = parse_u64(suffix);
+      if (!index) continue;
+      const auto khz = read_u64(join_path(root, name + "/cpufreq/scaling_cur_freq"));
+      if (!khz || *khz == 0) continue;
+      mhz[static_cast<int>(*index)] = static_cast<double>(*khz) / 1000.0;
+    }
   }
   if (mhz.empty()) {
     return Metric<std::map<int, double>>::absent(Availability::NotExposed, kCpuFreq);
@@ -267,130 +332,214 @@ Metric<SensorSet> sensors_at(std::string_view sys_root) {
 }
 
 Metric<std::vector<GpuInfo>> gpus_at(std::string_view sys_root) {
+  struct CachedCardProbe {
+    std::string vendor_name;
+    std::string device_id;
+    std::string driver;
+    std::string pci_slot;
+    std::string model;
+    bool model_known{false};
+    std::optional<double> min_freq_mhz;
+    std::optional<double> max_freq_mhz;
+    std::string busy_path;
+    std::string vram_used_path;
+    std::string vram_total_path;
+    std::string memory_label{"VRAM"};
+    std::string cur_freq_path;
+    std::string temp_path;
+    std::string power_path;
+    bool probed{false};
+  };
+  static std::mutex probe_mutex;
+  static std::map<std::string, CachedCardProbe> probe_cache;
+  static bool cards_probed = false;
+  static std::vector<std::string> cached_cards;
+
   std::vector<GpuInfo> out;
   const std::string drm_root = join_path(sys_root, "/class/drm");
-  for (const auto& card : list_dir(drm_root)) {
-    if (card.rfind("card", 0) != 0) continue;
-    if (card.find('-') != std::string::npos) continue;  // connector, not a card
+  const bool use_cache = (sys_root == "/sys");
+  std::vector<std::string> cards;
+  if (use_cache) {
+    const std::lock_guard lock(probe_mutex);
+    if (!cards_probed) {
+      for (const auto& card : list_dir(drm_root)) {
+        if (card.rfind("card", 0) != 0) continue;
+        if (card.find('-') != std::string::npos) continue;
+        cached_cards.push_back(card);
+      }
+      cards_probed = true;
+    }
+    cards = cached_cards;
+  } else {
+    for (const auto& card : list_dir(drm_root)) {
+      if (card.rfind("card", 0) != 0) continue;
+      if (card.find('-') != std::string::npos) continue;
+      cards.push_back(card);
+    }
+  }
+  for (const auto& card : cards) {
     const std::string device = join_path(drm_root, card + "/device");
-    const std::string vendor_id = read_trimmed(join_path(device, "vendor"));
-    const std::string device_id = read_trimmed(join_path(device, "device"));
-    if (vendor_id.empty() && device_id.empty()) continue;
-    GpuInfo info;
-    info.vendor = vendor_name(vendor_id);
-    info.device_id = device_id;
-    const std::string uevent = read_trimmed(join_path(device, "uevent"));
-    info.driver = uevent;
-    if (info.driver.find("DRIVER=") != std::string::npos) {
-      const auto pos = info.driver.find("DRIVER=");
-      const auto end = info.driver.find('\n', pos);
-      info.driver = info.driver.substr(pos + 7, end == std::string::npos ? std::string::npos
+
+    CachedCardProbe cached;
+    if (use_cache) {
+      const std::lock_guard lock(probe_mutex);
+      const auto it = probe_cache.find(card);
+      if (it != probe_cache.end() && it->second.probed) cached = it->second;
+    }
+
+    if (!cached.probed) {
+      const std::string vendor_id = read_trimmed(join_path(device, "vendor"));
+      const std::string device_id = read_trimmed(join_path(device, "device"));
+      if (vendor_id.empty() && device_id.empty()) continue;
+      cached.vendor_name = vendor_name(vendor_id);
+      cached.device_id = device_id;
+      const std::string uevent = read_trimmed(join_path(device, "uevent"));
+      if (const auto pos = uevent.find("DRIVER="); pos != std::string::npos) {
+        const auto end = uevent.find('\n', pos);
+        cached.driver = uevent.substr(pos + 7, end == std::string::npos ? std::string::npos
                                                                         : end - pos - 7);
-    } else {
-      info.driver.clear();
-    }
-    if (const auto slot = uevent.find("PCI_SLOT_NAME="); slot != std::string::npos) {
-      const auto end = uevent.find('\n', slot);
-      info.pci_slot = uevent.substr(slot + 14, end == std::string::npos ? std::string::npos
-                                                                       : end - slot - 14);
-    }
-    info.power_state = read_trimmed(join_path(device, "power_state"));
-    // Vendor sysfs telemetry. Each attribute is optional and driver-specific;
-    // an absent attribute stays nullopt.
-    if (const auto busy = read_u64(join_path(device, "gpu_busy_percent")); busy && *busy <= 100) {
-      info.util_percent = static_cast<double>(*busy);
-    } else if (const auto gt_busy = read_u64(join_path(device, "gt_busy_percent"));
-               gt_busy && *gt_busy <= 100) {
-      info.util_percent = static_cast<double>(*gt_busy);
-    }
-    if (const auto used = read_u64(join_path(device, "mem_info_vram_used"))) {
-      info.vram_used_mb = static_cast<double>(*used) / (1024.0 * 1024.0);
-    }
-    if (const auto total = read_u64(join_path(device, "mem_info_vram_total"))) {
-      info.vram_total_mb = static_cast<double>(*total) / (1024.0 * 1024.0);
-    }
-    if (!info.vram_used_mb.has_value() || !info.vram_total_mb.has_value()) {
-      // i915 and xe expose shared graphics memory (GTT/local memory) instead.
-      // The label keeps the panel honest about what is being counted.
-      if (const auto used = read_u64(join_path(device, "mem_info_gtt_used"))) {
-        info.vram_used_mb = static_cast<double>(*used) / (1024.0 * 1024.0);
-        info.memory_label = "GTT";
       }
-      if (const auto total = read_u64(join_path(device, "mem_info_gtt_total"))) {
-        info.vram_total_mb = static_cast<double>(*total) / (1024.0 * 1024.0);
-        info.memory_label = "GTT";
+      if (const auto slot = uevent.find("PCI_SLOT_NAME="); slot != std::string::npos) {
+        const auto end = uevent.find('\n', slot);
+        cached.pci_slot = uevent.substr(slot + 14, end == std::string::npos ? std::string::npos
+                                                                            : end - slot - 14);
       }
-    }
-    // i915 exposes the current GT frequency even when it cannot report a
-    // busyness percentage. Showing 350 MHz is real; showing 0% would not be.
-    for (const char* relative : {"device/gt_cur_freq_mhz", "gt_cur_freq_mhz",
-                                 "device/gt/gt0/rps/cur_freq_mhz",
-                                 "gt/gt0/rps/cur_freq_mhz",
-                                 "device/tile0/gt0/freq0/cur_freq"}) {
-      if (const auto mhz = read_u64(join_path(drm_root, std::string(card) + "/" + relative));
-          mhz && *mhz > 0) {
-        info.freq_mhz = static_cast<double>(*mhz);
-        break;
+      for (const char* rel : {"gpu_busy_percent", "gt_busy_percent"}) {
+        const std::string p = join_path(device, rel);
+        if (const auto v = read_u64(p); v && *v <= 100) {
+          cached.busy_path = p;
+          break;
+        }
       }
-    }
-    for (const char* relative : {"device/gt_min_freq_mhz", "gt_min_freq_mhz",
-                                 "device/gt/gt0/rps/min_freq_mhz",
-                                 "gt/gt0/rps/min_freq_mhz",
-                                 "device/tile0/gt0/freq0/min_freq"}) {
-      if (const auto mhz = read_u64(join_path(drm_root, std::string(card) + "/" + relative));
-          mhz && *mhz > 0) {
-        info.min_freq_mhz = static_cast<double>(*mhz);
-        break;
+      const std::string vram_u = join_path(device, "mem_info_vram_used");
+      const std::string vram_t = join_path(device, "mem_info_vram_total");
+      if (read_u64(vram_u).has_value() || read_u64(vram_t).has_value()) {
+        cached.vram_used_path = vram_u;
+        cached.vram_total_path = vram_t;
+        cached.memory_label = "VRAM";
+      } else {
+        const std::string gtt_u = join_path(device, "mem_info_gtt_used");
+        const std::string gtt_t = join_path(device, "mem_info_gtt_total");
+        if (read_u64(gtt_u).has_value() || read_u64(gtt_t).has_value()) {
+          cached.vram_used_path = gtt_u;
+          cached.vram_total_path = gtt_t;
+          cached.memory_label = "GTT";
+        }
       }
-    }
-    for (const char* relative : {"device/gt_max_freq_mhz", "device/gt_RP0_freq_mhz",
-                                 "gt_max_freq_mhz", "device/gt/gt0/rps/max_freq_mhz",
-                                 "gt/gt0/rps/max_freq_mhz",
-                                 "device/tile0/gt0/freq0/max_freq"}) {
-      if (const auto mhz = read_u64(join_path(drm_root, std::string(card) + "/" + relative));
-          mhz && *mhz > 0) {
-        info.max_freq_mhz = static_cast<double>(*mhz);
-        break;
+      for (const char* relative : {"device/gt_cur_freq_mhz", "gt_cur_freq_mhz",
+                                   "device/gt/gt0/rps/cur_freq_mhz",
+                                   "gt/gt0/rps/cur_freq_mhz",
+                                   "device/tile0/gt0/freq0/cur_freq"}) {
+        const std::string p = join_path(drm_root, std::string(card) + "/" + relative);
+        if (const auto mhz = read_u64(p); mhz && *mhz > 0) {
+          cached.cur_freq_path = p;
+          break;
+        }
       }
-    }
-    for (const auto& hw : list_dir(join_path(device, "hwmon"))) {
-      const auto temp = read_u64(join_path(join_path(device, "hwmon"), hw + "/temp1_input"));
-      if (temp && *temp > 0) {
-        info.temp_celsius = static_cast<double>(*temp) / 1000.0;
-        break;
+      for (const char* relative : {"device/gt_min_freq_mhz", "gt_min_freq_mhz",
+                                   "device/gt/gt0/rps/min_freq_mhz",
+                                   "gt/gt0/rps/min_freq_mhz",
+                                   "device/tile0/gt0/freq0/min_freq"}) {
+        if (const auto mhz = read_u64(join_path(drm_root, std::string(card) + "/" + relative));
+            mhz && *mhz > 0) {
+          cached.min_freq_mhz = static_cast<double>(*mhz);
+          break;
+        }
       }
-    }
-    if (const auto power = read_u64(join_path(device, "power1_average"));
-        power && *power > 0) {
-      info.power_watts = static_cast<double>(*power) / 1'000'000.0;
-    } else if (const auto power_input = read_u64(join_path(device, "power1_input"));
-               power_input && *power_input > 0) {
-      info.power_watts = static_cast<double>(*power_input) / 1'000'000.0;
-    }
-    // NVIDIA does not expose its marketing name through DRM. The driver's
-    // procfs node does; it is a read, not an NVML call, so it works without
-    // any vendor library and without root.
-    if (sys_root == "/sys" && vendor_id == "0x10de" && !info.pci_slot.empty() &&
-        info.pci_slot.find('/') == std::string::npos &&
-        info.pci_slot.find("..") == std::string::npos) {
-      const std::string information =
-          "/proc/driver/nvidia/gpus/" + info.pci_slot + "/information";
+      for (const char* relative : {"device/gt_max_freq_mhz", "device/gt_RP0_freq_mhz",
+                                   "gt_max_freq_mhz", "device/gt/gt0/rps/max_freq_mhz",
+                                   "gt/gt0/rps/max_freq_mhz",
+                                   "device/tile0/gt0/freq0/max_freq"}) {
+        if (const auto mhz = read_u64(join_path(drm_root, std::string(card) + "/" + relative));
+            mhz && *mhz > 0) {
+          cached.max_freq_mhz = static_cast<double>(*mhz);
+          break;
+        }
+      }
+      for (const auto& hw : list_dir(join_path(device, "hwmon"))) {
+        const std::string p = join_path(join_path(device, "hwmon"), hw + "/temp1_input");
+        if (const auto temp = read_u64(p); temp && *temp > 0) {
+          cached.temp_path = p;
+          break;
+        }
+      }
+      for (const char* rel : {"power1_average", "power1_input"}) {
+        const std::string p = join_path(device, rel);
+        if (const auto power = read_u64(p); power && *power > 0) {
+          cached.power_path = p;
+          break;
+        }
+      }
+      if (sys_root == "/sys" && vendor_id == "0x10de" && !cached.pci_slot.empty() &&
+          cached.pci_slot.find('/') == std::string::npos &&
+          cached.pci_slot.find("..") == std::string::npos) {
+        const std::string information =
+            "/proc/driver/nvidia/gpus/" + cached.pci_slot + "/information";
         const std::string information_text = read_trimmed(information);
         for (const auto line : split_lines(information_text)) {
           if (!line.starts_with("Model:")) continue;
-          info.model = std::string(trim(line.substr(6)));
-          info.model_known = !info.model.empty();
+          cached.model = std::string(trim(line.substr(6)));
+          cached.model_known = !cached.model.empty();
           break;
         }
+      }
+      if (!cached.model_known && sys_root == "/sys") {
+        const std::string name = pci_device_name(vendor_id, device_id);
+        if (!name.empty()) {
+          cached.model = cached.vendor_name.empty() ? name : cached.vendor_name + " " + name;
+          cached.model_known = true;
+        }
+      }
+      cached.probed = true;
+      if (use_cache) {
+        const std::lock_guard lock(probe_mutex);
+        probe_cache[card] = cached;
+      }
     }
-    // Intel/AMD marketing names come from the PCI id database. The vendor
-    // prefix keeps the panel readable when the database only says
-    // "UHD Graphics 630".
-    if (!info.model_known && sys_root == "/sys") {
-      const std::string name = pci_device_name(vendor_id, device_id);
-      if (!name.empty()) {
-        info.model = info.vendor.empty() ? name : info.vendor + " " + name;
-        info.model_known = true;
+
+    GpuInfo info;
+    info.vendor = cached.vendor_name;
+    info.device_id = cached.device_id;
+    info.driver = cached.driver;
+    info.pci_slot = cached.pci_slot;
+    info.model = cached.model;
+    info.model_known = cached.model_known;
+    info.min_freq_mhz = cached.min_freq_mhz;
+    info.max_freq_mhz = cached.max_freq_mhz;
+    info.memory_label = cached.memory_label;
+    const auto read_opt_u64 = [use_cache](std::string_view path) {
+      return use_cache ? read_cached_u64(path) : read_u64(path);
+    };
+    info.power_state = use_cache ? read_cached_trimmed(join_path(device, "power_state"))
+                                 : read_trimmed(join_path(device, "power_state"));
+    if (!cached.busy_path.empty()) {
+      if (const auto busy = read_opt_u64(cached.busy_path); busy && *busy <= 100) {
+        info.util_percent = static_cast<double>(*busy);
+      }
+    }
+    if (!cached.vram_used_path.empty()) {
+      if (const auto used = read_opt_u64(cached.vram_used_path)) {
+        info.vram_used_mb = static_cast<double>(*used) / (1024.0 * 1024.0);
+      }
+    }
+    if (!cached.vram_total_path.empty()) {
+      if (const auto total = read_opt_u64(cached.vram_total_path)) {
+        info.vram_total_mb = static_cast<double>(*total) / (1024.0 * 1024.0);
+      }
+    }
+    if (!cached.cur_freq_path.empty()) {
+      if (const auto mhz = read_opt_u64(cached.cur_freq_path); mhz && *mhz > 0) {
+        info.freq_mhz = static_cast<double>(*mhz);
+      }
+    }
+    if (!cached.temp_path.empty()) {
+      if (const auto temp = read_opt_u64(cached.temp_path); temp && *temp > 0) {
+        info.temp_celsius = static_cast<double>(*temp) / 1000.0;
+      }
+    }
+    if (!cached.power_path.empty()) {
+      if (const auto power = read_opt_u64(cached.power_path); power && *power > 0) {
+        info.power_watts = static_cast<double>(*power) / 1'000'000.0;
       }
     }
     out.push_back(std::move(info));

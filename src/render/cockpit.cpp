@@ -31,9 +31,17 @@ Frame build_cockpit(int width, int height, const Snapshot& snapshot, const Cockp
 
 Frame build_cockpit(int width, int height, const Snapshot& snapshot, const CockpitState& state,
                     GlyphMode glyphs, const CockpitPlan& plan, const Snapshot* baseline) {
-  const bool ascii = is_ascii(glyphs);
   Frame frame(width, height);
-  frame.fill(make_style(ColorRole::Default, ColorRole::Canvas));
+  build_cockpit_into(frame, width, height, snapshot, state, glyphs, plan, baseline, nullptr);
+  return frame;
+}
+
+void build_cockpit_into(Frame& target, int width, int height, const Snapshot& snapshot,
+                        const CockpitState& state, GlyphMode glyphs, const CockpitPlan& plan,
+                        const Snapshot* baseline, CockpitModelCache* cache) {
+  const bool ascii = is_ascii(glyphs);
+  target.reset(width, height, make_style(ColorRole::Default, ColorRole::Canvas));
+  Frame& frame = target;
   if (width < kMinCockpitWidth || height < kMinCockpitHeight) {
     const std::string message =
         std::format("triage needs at least {}x{} (now {}x{})", kMinCockpitWidth,
@@ -41,7 +49,7 @@ Frame build_cockpit(int width, int height, const Snapshot& snapshot, const Cockp
     put(frame, 0, height / 2, width, message, make_style(ColorRole::Dim, ColorRole::Canvas,
                                                          true),
         ascii);
-    return frame;
+    return;
   }
   const Diagnosis& diagnosis = plan.diagnosis;
   draw_topbar(frame, plan.topbar, snapshot, state, diagnosis, ascii);
@@ -56,7 +64,7 @@ Frame build_cockpit(int width, int height, const Snapshot& snapshot, const Cockp
       case PanelId::Disk: render_disk(frame, region.box, snapshot, state, ascii); break;
       case PanelId::Network: render_network(frame, region.box, snapshot, state, ascii); break;
       case PanelId::Processes:
-        render_processes(frame, region.box, snapshot, state, ascii, false, baseline);
+        render_processes(frame, region.box, snapshot, state, ascii, false, baseline, cache);
         break;
       case PanelId::Thermals:
         if (state.workspace == 3 || state.zoom == PanelId::Thermals) {
@@ -66,7 +74,7 @@ Frame build_cockpit(int width, int height, const Snapshot& snapshot, const Cockp
         }
         break;
       case PanelId::Ports:
-        render_processes(frame, region.box, snapshot, state, ascii, true, nullptr);
+        render_processes(frame, region.box, snapshot, state, ascii, true, nullptr, cache);
         break;
       case PanelId::Topology: render_topology(frame, region.box, snapshot, ascii); break;
       default: break;
@@ -121,7 +129,11 @@ Frame build_cockpit(int width, int height, const Snapshot& snapshot, const Cockp
     draw_inspect(frame, plan.workspace, snapshot, state, ascii);
   }
   draw_toast(frame, plan.workspace, state, ascii);
-  return frame;
+}
+
+void patch_cockpit_topbar(Frame& frame, const CockpitPlan& plan, const Snapshot& snapshot,
+                          const CockpitState& state, GlyphMode glyphs) {
+  draw_topbar(frame, plan.topbar, snapshot, state, plan.diagnosis, is_ascii(glyphs));
 }
 
 }  // namespace vt

@@ -29,5 +29,6 @@ std::string vendor_name(std::string_view id);
 std::string sensor_category(std::string_view chip, std::string_view label);
 BatteryReading read_battery(std::string_view base, std::string_view name);
 Metric<std::vector<TcpSocket>> read_socket_table();
+Metric<SocketSummary> read_socket_table_summary(bool include_active);
 
 }  // namespace vt::linux_sources::detail

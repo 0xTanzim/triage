@@ -38,67 +38,66 @@
 namespace vt::collect_internal {
 void collect_ports(Snapshot& s, Baselines& baselines, const CollectOptions& options,
                    std::chrono::steady_clock::time_point now,
-                   const Metric<std::vector<TcpSocket>>* shared_sockets) {
+                   const Metric<SocketSummary>* shared_sockets) {
+  const bool ports_wanted = baselines.need_live_ports || baselines.collect_connections;
   const bool due =
       !baselines.ports || baselines.ports_at == std::chrono::steady_clock::time_point{} ||
-      options.port_period <= std::chrono::milliseconds{0} ||
-      now - baselines.ports_at >= options.port_period;
+      (ports_wanted && !baselines.ports_built_live) ||
+      (ports_wanted ? (options.port_period <= std::chrono::milliseconds{0} ||
+                       now - baselines.ports_at >= options.port_period)
+                    : (shared_sockets != nullptr));
   if (!due) {
     if (baselines.ports) {
       s.ports = *baselines.ports;
       s.ports_age =
           std::chrono::duration_cast<std::chrono::milliseconds>(now - baselines.ports_at);
     }
+    if (baselines.tcp_health.has_value()) {
+      TcpHealthStats th = *baselines.tcp_health;
+      if (s.tcp_health.has_value() && s.tcp_health->retrans_per_sec.has_value()) {
+        th.retrans_per_sec = s.tcp_health->retrans_per_sec;
+      }
+      s.tcp_health = th;
+    }
     return;
   }
 
-  std::optional<Metric<std::vector<TcpSocket>>> fallback_sockets;
-  const Metric<std::vector<TcpSocket>>& sockets =
-      shared_sockets != nullptr ? *shared_sockets
-                                : (fallback_sockets = linux_sources::all_sockets(), *fallback_sockets);
+  std::optional<Metric<SocketSummary>> fallback_sockets;
+  const Metric<SocketSummary>& sockets =
+      shared_sockets != nullptr
+          ? *shared_sockets
+          : (fallback_sockets = linux_sources::socket_summary(baselines.collect_connections),
+             *fallback_sockets);
   if (!sockets.available()) {
     baselines.ports = Metric<std::vector<PortSample>>::absent(sockets.why(), sockets.source());
     baselines.ports_at = now;
+    baselines.ports_built_live = ports_wanted;
     s.ports = *baselines.ports;
     s.ports_age = std::chrono::milliseconds{0};
     return;
   }
 
-  struct Counts {
-    int established{0};
-    int time_wait{0};
-    int close_wait{0};
-  };
-#if TRIAGE_HAS_FLAT_MAP
-  std::flat_map<std::pair<std::uint16_t, bool>, Counts> counts;
-#else
-  std::map<std::pair<std::uint16_t, bool>, Counts> counts;
-#endif
   TcpHealthStats tcp_health = s.tcp_health.value_or(TcpHealthStats{});
+  tcp_health.established = sockets->tcp_established;
+  tcp_health.time_wait = sockets->tcp_time_wait;
+  tcp_health.close_wait = sockets->tcp_close_wait;
+  tcp_health.syn_sent = sockets->tcp_syn_sent;
+  baselines.tcp_health = tcp_health;
+  s.tcp_health = tcp_health;
+
+  if (!ports_wanted && baselines.ports) {
+    baselines.ports_at = now;
+    baselines.ports_built_live = false;
+    s.ports = *baselines.ports;
+    s.ports_age = std::chrono::milliseconds{0};
+    return;
+  }
+
   std::unordered_map<std::uint64_t, const TcpSocket*> listening;
-  for (const auto& socket : *sockets) {
-    auto& entry = counts[{socket.local_port, socket.udp}];
-    switch (socket.state) {
-      case SocketState::Established:
-        ++entry.established;
-        if (!socket.udp) ++tcp_health.established;
-        break;
-      case SocketState::TimeWait:
-        ++entry.time_wait;
-        if (!socket.udp) ++tcp_health.time_wait;
-        break;
-      case SocketState::CloseWait:
-        ++entry.close_wait;
-        if (!socket.udp) ++tcp_health.close_wait;
-        break;
-      case SocketState::SynSent:
-        if (!socket.udp) ++tcp_health.syn_sent;
-        break;
-      default: break;
-    }
+  listening.reserve(sockets->sockets.size());
+  for (const auto& socket : sockets->sockets) {
     if (socket.listening) listening.emplace(socket.inode, &socket);
   }
-  s.tcp_health = tcp_health;
 
   // New listeners must not wait for the 30 s fd-detail tier to acquire an
   // owner. Scan fds only when a listening inode is unknown to every cached
@@ -152,7 +151,7 @@ void collect_ports(Snapshot& s, Baselines& baselines, const CollectOptions& opti
         if (process.kernel_thread) continue;
         if (only_known_servers && !known_servers.contains(process.pid.v)) continue;
         if (!scanned.insert(process.pid.v).second) continue;
-        const auto fds = linux_sources::process_fds(process.pid);
+        const auto fds = linux_sources::process_fds(process.pid, baselines.collect_gpu_processes);
         if (!fds.available()) continue;
         const std::uint64_t key =
             (static_cast<std::uint64_t>(static_cast<std::uint32_t>(process.pid.v)) << 32) |
@@ -185,29 +184,46 @@ void collect_ports(Snapshot& s, Baselines& baselines, const CollectOptions& opti
     }
   }
 
-  std::unordered_map<int, const ProcessSample*> by_pid;
-  std::unordered_map<int, std::vector<const ProcessSample*>> children;
+  std::vector<std::pair<int, std::size_t>> pid_index;
+  std::vector<std::pair<int, std::size_t>> child_edges;
   if (processes != nullptr) {
-    by_pid.reserve(processes->all.size());
-    for (const auto& process : processes->all) by_pid.emplace(process.pid.v, &process);
-    for (const auto& process : processes->all) {
-      if (process.ppid > 0) children[process.ppid].push_back(&process);
+    pid_index.reserve(processes->all.size());
+    child_edges.reserve(processes->all.size());
+    for (std::size_t i = 0; i < processes->all.size(); ++i) {
+      const auto& process = processes->all[i];
+      pid_index.emplace_back(process.pid.v, i);
+      if (process.ppid > 0) child_edges.emplace_back(process.ppid, i);
     }
+    std::sort(pid_index.begin(), pid_index.end(),
+              [](const auto& a, const auto& b) { return a.first < b.first; });
+    std::sort(child_edges.begin(), child_edges.end(),
+              [](const auto& a, const auto& b) { return a.first < b.first; });
   }
-  const auto descendant_count = [&children](int root) {
+  const auto find_proc = [&](int pid) -> const ProcessSample* {
+    const auto it = std::lower_bound(pid_index.begin(), pid_index.end(), pid,
+                                     [](const auto& entry, int target) { return entry.first < target; });
+    if (it == pid_index.end() || it->first != pid) return nullptr;
+    return &processes->all[it->second];
+  };
+  std::vector<int> desc_stack;
+  std::vector<int> desc_seen;
+  const auto descendant_count = [&](int root) {
     int count = 0;
-    std::vector<int> stack{root};
-    std::unordered_set<int> seen;
-    while (!stack.empty() && count < 512) {
-      const int pid = stack.back();
-      stack.pop_back();
-      if (!seen.insert(pid).second) continue;
-      const auto found = children.find(pid);
-      if (found == children.end()) continue;
-      for (const auto* child : found->second) {
-        if (child->kernel_thread) continue;
+    desc_stack.clear();
+    desc_seen.clear();
+    desc_stack.push_back(root);
+    while (!desc_stack.empty() && count < 512) {
+      const int pid = desc_stack.back();
+      desc_stack.pop_back();
+      if (std::find(desc_seen.begin(), desc_seen.end(), pid) != desc_seen.end()) continue;
+      desc_seen.push_back(pid);
+      auto it = std::lower_bound(child_edges.begin(), child_edges.end(), pid,
+                                 [](const auto& entry, int target) { return entry.first < target; });
+      for (; it != child_edges.end() && it->first == pid; ++it) {
+        const auto& child = processes->all[it->second];
+        if (child.kernel_thread) continue;
         ++count;
-        stack.push_back(child->pid.v);
+        desc_stack.push_back(child.pid.v);
       }
     }
     return count;
@@ -266,16 +282,15 @@ void collect_ports(Snapshot& s, Baselines& baselines, const CollectOptions& opti
       // actionable owner, because killing only its child respawns the server.
       int cursor = row.pid.v;
       for (int level = 0; level < 3; ++level) {
-        const auto process_it = by_pid.find(cursor);
-        if (process_it == by_pid.end()) break;
-        const int parent = process_it->second->ppid;
+        const auto* proc = find_proc(cursor);
+        if (proc == nullptr) break;
+        const int parent = proc->ppid;
         if (parent <= 2) break;
-        const auto parent_it = by_pid.find(parent);
-        if (parent_it == by_pid.end()) break;
-        const auto& ancestor = *parent_it->second;
-        if (is_watcher_stop_process(ancestor.name)) break;
-        if (is_watcher_process(ancestor.name)) {
-          row.parent = std::format("\u2190 {} (+{})", ancestor.name, descendant_count(parent));
+        const auto* ancestor = find_proc(parent);
+        if (ancestor == nullptr) break;
+        if (is_watcher_stop_process(ancestor->name)) break;
+        if (is_watcher_process(ancestor->name)) {
+          row.parent = std::format("\u2190 {} (+{})", ancestor->name, descendant_count(parent));
           break;
         }
         cursor = parent;
@@ -290,15 +305,15 @@ void collect_ports(Snapshot& s, Baselines& baselines, const CollectOptions& opti
           // supervising systemd service or container.
           int anc = row.pid.v;
           for (int hop = 0; hop < 6; ++hop) {
-            const auto pit = by_pid.find(anc);
-            if (pit == by_pid.end()) break;
-            const int ppid = pit->second->ppid;
+            const auto* proc = find_proc(anc);
+            if (proc == nullptr) break;
+            const int ppid = proc->ppid;
             if (ppid <= 2) break;
-            const auto parent_it = by_pid.find(ppid);
-            if (parent_it == by_pid.end()) break;
+            const auto* parent_proc = find_proc(ppid);
+            if (parent_proc == nullptr) break;
             const std::uint64_t pkey =
                 (static_cast<std::uint64_t>(static_cast<std::uint32_t>(ppid)) << 32) |
-                (parent_it->second->starttime & 0xFFFFFFFFULL);
+                (parent_proc->starttime & 0xFFFFFFFFULL);
             const auto pdet = baselines.process_details.find(pkey);
             if (pdet != baselines.process_details.end()) {
               if (!pdet->second.service.empty()) {
@@ -329,8 +344,9 @@ void collect_ports(Snapshot& s, Baselines& baselines, const CollectOptions& opti
                        : (row.user.empty() ? std::format("uid {} (perm)", socket->uid)
                                            : row.user + " (perm)");
     }
-    const auto count_it = counts.find({row.port, row.udp});
-    if (count_it != counts.end()) {
+    const auto count_it =
+        sockets->port_counts.find(SocketSummary::port_key(row.port, row.udp));
+    if (count_it != sockets->port_counts.end()) {
       row.established = count_it->second.established;
       row.time_wait = count_it->second.time_wait;
       row.close_wait = count_it->second.close_wait;
@@ -378,16 +394,22 @@ void collect_ports(Snapshot& s, Baselines& baselines, const CollectOptions& opti
   baselines.ports = Metric<std::vector<PortSample>>::ok(
       std::move(rows), SourceId{"/proc/net/tcp + /proc/<pid>/fd"});
   baselines.ports_at = now;
+  baselines.ports_built_live = ports_wanted;
   s.ports = *baselines.ports;
   s.ports_age = std::chrono::milliseconds{0};
 
   if (baselines.collect_connections && processes != nullptr) {
-    std::unordered_map<std::uint64_t, const TcpSocket*> active_by_inode;
-    for (const auto& socket : *sockets) {
+    std::unordered_map<std::uint64_t, const TcpSocket*> active_owned_by_inode;
+    for (const auto& socket : sockets->sockets) {
       if (socket.listening || socket.inode == 0) continue;
+      if (socket.uid != self_uid) continue;
       if (socket.state == SocketState::Established || socket.state == SocketState::CloseWait ||
           socket.state == SocketState::SynSent || socket.state == SocketState::SynRecv) {
-        active_by_inode.emplace(socket.inode, &socket);
+        const auto miss = baselines.socket_owner_misses.find(socket.inode);
+        if (miss != baselines.socket_owner_misses.end() && now - miss->second < kOwnerRetry) {
+          continue;
+        }
+        active_owned_by_inode.emplace(socket.inode, &socket);
       }
     }
     std::unordered_map<std::uint64_t, const ProcessSample*> owner_of_active;
@@ -395,20 +417,24 @@ void collect_ports(Snapshot& s, Baselines& baselines, const CollectOptions& opti
     for (const auto& [pkey, detail] : baselines.process_details) {
       (void)pkey;
       if (detail.socket_inodes.empty()) continue;
-      const auto pit = by_pid.find(detail.pid.v);
-      if (pit == by_pid.end() || pit->second->starttime != detail.starttime) continue;
+      const auto* proc = find_proc(detail.pid.v);
+      if (proc == nullptr || proc->starttime != detail.starttime) continue;
       for (const auto inode : detail.socket_inodes) {
-        if (active_by_inode.contains(inode)) owner_of_active.emplace(inode, pit->second);
+        if (active_owned_by_inode.contains(inode)) owner_of_active.emplace(inode, proc);
       }
     }
-    if (owner_of_active.size() < active_by_inode.size()) {
+    if (owner_of_active.size() < active_owned_by_inode.size()) {
       for (const auto& process : processes->all) {
         if (process.kernel_thread) continue;
-        const auto fds = linux_sources::process_fds(process.pid);
+        const auto fds = linux_sources::process_fds(process.pid, baselines.collect_gpu_processes);
         if (!fds.available()) continue;
         for (const auto inode : fds->socket_inodes) {
-          if (active_by_inode.contains(inode)) owner_of_active.try_emplace(inode, &process);
+          if (active_owned_by_inode.contains(inode)) owner_of_active.try_emplace(inode, &process);
         }
+      }
+      for (const auto& [inode, sock] : active_owned_by_inode) {
+        (void)sock;
+        if (!owner_of_active.contains(inode)) baselines.socket_owner_misses[inode] = now;
       }
     }
     struct ConnMergeKey {
@@ -429,9 +455,9 @@ void collect_ports(Snapshot& s, Baselines& baselines, const CollectOptions& opti
       }
     };
     std::vector<ConnectionSample> conns;
-    conns.reserve(sockets->size());
+    conns.reserve(sockets->sockets.size());
     std::unordered_map<ConnMergeKey, std::size_t, ConnMergeHash> conn_idx;
-    for (const auto& socket : *sockets) {
+    for (const auto& socket : sockets->sockets) {
       if (socket.listening) continue;
       if (socket.state != SocketState::Established && socket.state != SocketState::CloseWait &&
           socket.state != SocketState::SynSent && socket.state != SocketState::SynRecv &&

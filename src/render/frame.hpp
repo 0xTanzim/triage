@@ -24,22 +24,25 @@ struct Style {
   friend bool operator==(const Style&, const Style&) = default;
 };
 
-struct Cell {
-  std::array<char, 16> utf8{' '};
+struct alignas(16) Cell {
+  static constexpr std::size_t kMaxUtf8 = 10;
+  std::array<char, kMaxUtf8> utf8{' '};
   std::uint8_t len{1};
-  Style style{};
   std::uint8_t width{1};
   bool continuation{false};
+  Style style{};
 
   [[nodiscard]] std::string_view text_view() const noexcept TRIAGE_LIFETIMEBOUND {
     return {utf8.data(), len};
   }
   void set_char(char c) noexcept {
+    utf8 = {};
     utf8[0] = c;
     len = 1;
   }
   void set_sv(std::string_view sv) noexcept {
     const std::size_t n = std::min<std::size_t>(sv.size(), utf8.size());
+    utf8 = {};
     if (n > 0) std::memcpy(utf8.data(), sv.data(), n);
     len = static_cast<std::uint8_t>(n);
   }
@@ -50,11 +53,10 @@ struct Cell {
   }
 
   friend bool operator==(const Cell& a, const Cell& b) noexcept {
-    return a.len == b.len && a.width == b.width && a.continuation == b.continuation &&
-           a.style == b.style && std::memcmp(a.utf8.data(), b.utf8.data(), a.len) == 0;
+    return std::memcmp(&a, &b, sizeof(Cell)) == 0;
   }
 };
-static_assert(sizeof(Cell) <= 32);
+static_assert(sizeof(Cell) == 16);
 static_assert(std::is_nothrow_move_constructible_v<Cell>);
 
 class Frame {
@@ -66,7 +68,14 @@ class Frame {
 
   [[nodiscard]] Cell& at(int x, int y) TRIAGE_LIFETIMEBOUND;
   [[nodiscard]] const Cell& at(int x, int y) const TRIAGE_LIFETIMEBOUND;
+  [[nodiscard]] Cell* row_data(int y) noexcept TRIAGE_LIFETIMEBOUND {
+    return cells_.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(width_);
+  }
+  [[nodiscard]] const Cell* row_data(int y) const noexcept TRIAGE_LIFETIMEBOUND {
+    return cells_.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(width_);
+  }
 
+  void reset(int width, int height, Style fill_style);
   void fill(Style style);
   void fill_rect(int x, int y, int width, int height, Style style);
   void put_text(int x, int y, std::string_view text, Style style);

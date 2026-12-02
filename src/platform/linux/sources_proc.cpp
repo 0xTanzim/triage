@@ -67,12 +67,27 @@ Result<bool> read_proc_pid_into(Pid pid, std::string_view suffix, std::string& o
   platform::UniqueFd guard(fd);
   return platform::read_all_into(guard.get(), out, kMaxSourceBytes, id);
 }
+std::string& proc_scratch() {
+  thread_local std::string buf = [] {
+    std::string s;
+    s.reserve(16384);
+    return s;
+  }();
+  return buf;
+}
+
+template <typename Fn>
+auto parse_cached(std::string_view path, SourceId id, Fn&& parse) {
+  auto& scratch = proc_scratch();
+  const auto r = platform::read_cached_into(path, scratch, kMaxSourceBytes, id);
+  using MetricType = decltype(metric_from(parse(std::string_view{}), id));
+  if (!r.has_value()) return MetricType::absent(r.error().why, r.error().source);
+  return metric_from(parse(std::string_view(scratch)), id);
+}
 }  // namespace
 
 Metric<CpuStat> cpu_stat() {
-  const auto text = platform::read_file("/proc/stat", kProcStat);
-  if (!text.has_value()) return Metric<CpuStat>::absent(text.error().why, text.error().source);
-  return metric_from(parsers::parse_proc_stat(*text), kProcStat);
+  return parse_cached("/proc/stat", kProcStat, parsers::parse_proc_stat);
 }
 
 Metric<CpuInfo> cpu_info() {
@@ -82,21 +97,16 @@ Metric<CpuInfo> cpu_info() {
   return metric_from(parsers::parse_cpuinfo(*text), kCpuInfoId);
 }
 
-Metric<MemInfo> meminfo() {  const auto text = platform::read_file("/proc/meminfo", kMemInfo);
-  if (!text.has_value()) return Metric<MemInfo>::absent(text.error().why, text.error().source);
-  return metric_from(parsers::parse_meminfo(*text), kMemInfo);
+Metric<MemInfo> meminfo() {
+  return parse_cached("/proc/meminfo", kMemInfo, parsers::parse_meminfo);
 }
 
 Metric<LoadAvg> loadavg() {
-  const auto text = platform::read_file("/proc/loadavg", kLoadAvg);
-  if (!text.has_value()) return Metric<LoadAvg>::absent(text.error().why, text.error().source);
-  return metric_from(parsers::parse_loadavg(*text), kLoadAvg);
+  return parse_cached("/proc/loadavg", kLoadAvg, parsers::parse_loadavg);
 }
 
 Metric<double> uptime_seconds() {
-  const auto text = platform::read_file("/proc/uptime", kUptime);
-  if (!text.has_value()) return Metric<double>::absent(text.error().why, text.error().source);
-  return metric_from(parsers::parse_uptime_seconds(*text), kUptime);
+  return parse_cached("/proc/uptime", kUptime, parsers::parse_uptime_seconds);
 }
 
 
@@ -107,37 +117,49 @@ Metric<MountTable> mounts() {
 }
 
 Metric<DiskStats> diskstats() {
-  const auto text = platform::read_file("/proc/diskstats", kDiskStats);
-  if (!text.has_value()) return Metric<DiskStats>::absent(text.error().why, text.error().source);
-  return metric_from(parsers::parse_diskstats(*text), kDiskStats);
+  return parse_cached("/proc/diskstats", kDiskStats, parsers::parse_diskstats);
 }
 
 Metric<NetDev> net_dev() {
-  const auto text = platform::read_file("/proc/net/dev", kNetDev);
-  if (!text.has_value()) return Metric<NetDev>::absent(text.error().why, text.error().source);
-  return metric_from(parsers::parse_net_dev(*text), kNetDev);
+  return parse_cached("/proc/net/dev", kNetDev, parsers::parse_net_dev);
 }
 
 Metric<ProcessScan> processes() {
   ProcessScan scan;
-  platform::UniqueFd dir = platform::open_proc_dir();
-  if (!dir.valid()) {
+  const int raw_fd = ::open("/proc", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  platform::UniqueDir dir(raw_fd >= 0 ? ::fdopendir(raw_fd) : nullptr);
+  if (!dir) {
+    if (raw_fd >= 0) ::close(raw_fd);
     return Metric<ProcessScan>::absent(Availability::NotExposed, SourceId{"/proc"});
   }
-  // The sweep runs every few seconds over every PID. openat + one stack-buffer
-  // read avoids a std::string and a Result allocation per process.
+  const int proc_fd = ::dirfd(dir.get());
+  // Single /proc directory walk + stack buffer read avoids opening /proc twice
+  // and avoids per-PID heap allocations across 300+ processes.
   std::array<char, 4096> buffer;
-  for (const Pid pid : platform::enumerate_pids()) {
+  while (const dirent* ent = ::readdir(dir.get())) {
+    const char* name = ent->d_name;
+    if (name == nullptr || *name == '\0') continue;
+    bool numeric = true;
+    for (const char* p = name; *p != '\0'; ++p) {
+      if (*p < '0' || *p > '9') {
+        numeric = false;
+        break;
+      }
+    }
+    if (!numeric) continue;
+    const std::string_view sv(name);
+    std::int32_t pid_val = 0;
+    const auto [ptr, ec] = std::from_chars(sv.data(), sv.data() + sv.size(), pid_val);
+    if (ec != std::errc{} || ptr != sv.data() + sv.size() || pid_val <= 0) continue;
     if (scan.records.size() >= kProcessCap) {
       ++scan.dropped;
       continue;
     }
+    if (sv.size() + 6 > 32) continue;
     std::array<char, 32> relative{};
-    const auto number = std::to_chars(relative.data(), relative.data() + relative.size() - 6, pid.v);
-    if (number.ec != std::errc{}) continue;
-    char* end = number.ptr;
-    std::memcpy(end, "/stat", 6);  // includes the terminator
-    const int fd = ::openat(dir.get(), relative.data(), O_RDONLY | O_CLOEXEC);
+    std::memcpy(relative.data(), sv.data(), sv.size());
+    std::memcpy(relative.data() + sv.size(), "/stat", 6);
+    const int fd = ::openat(proc_fd, relative.data(), O_RDONLY | O_CLOEXEC);
     if (fd < 0) continue;  // vanished mid-scan
     ssize_t n = 0;
     do {
@@ -145,8 +167,8 @@ Metric<ProcessScan> processes() {
     } while (n < 0 && errno == EINTR);
     ::close(fd);
     if (n <= 0) continue;
-    auto stat =
-        parsers::parse_proc_pid_stat(pid, std::string_view(buffer.data(), static_cast<std::size_t>(n)));
+    auto stat = parsers::parse_proc_pid_stat(
+        Pid{pid_val}, std::string_view(buffer.data(), static_cast<std::size_t>(n)));
     if (!stat.has_value()) continue;
     ProcessRecord record;
     record.stat = std::move(*stat);
@@ -172,9 +194,10 @@ Metric<PressureReading> pressure() {
   PressureReading out;
   bool any = false;
   const auto read_one = [](std::string_view path) -> std::optional<PressureFile> {
-    const auto text = read_text(path);
-    if (!text) return std::nullopt;
-    auto parsed = parsers::parse_pressure(*text);
+    auto& scratch = proc_scratch();
+    const auto r = platform::read_cached_into(path, scratch, kMaxSourceBytes, kPressure);
+    if (!r.has_value()) return std::nullopt;
+    auto parsed = parsers::parse_pressure(scratch);
     if (!parsed.has_value()) return std::nullopt;
     return parsed.value();
   };
@@ -209,16 +232,12 @@ Metric<PressureReading> pressure() {
 
 Metric<VmStat> vmstat() {
   constexpr SourceId kVmStat{"/proc/vmstat"};
-  const auto text = platform::read_file("/proc/vmstat", kVmStat);
-  if (!text.has_value()) return Metric<VmStat>::absent(text.error().why, text.error().source);
-  return metric_from(parsers::parse_vmstat(*text), kVmStat);
+  return parse_cached("/proc/vmstat", kVmStat, parsers::parse_vmstat);
 }
 
 Metric<TcpSnmpStats> tcp_snmp() {
   constexpr SourceId kSnmp{"/proc/net/snmp"};
-  const auto text = platform::read_file("/proc/net/snmp", kSnmp);
-  if (!text.has_value()) return Metric<TcpSnmpStats>::absent(text.error().why, text.error().source);
-  return metric_from(parsers::parse_proc_net_snmp(*text), kSnmp);
+  return parse_cached("/proc/net/snmp", kSnmp, parsers::parse_proc_net_snmp);
 }
 
 Metric<DefaultRoute> default_route() {
@@ -239,10 +258,43 @@ Metric<std::vector<std::string>> resolv_conf() {
 
 Metric<ProcessIo> process_io(Pid pid) {
   constexpr SourceId kPidIo{"/proc/<pid>/io"};
+  const int pfd = proc_dir_fd();
+  if (pfd < 0) return Metric<ProcessIo>::absent(Availability::NotExposed, kPidIo);
+  std::array<char, 48> rel{};
+  const auto num = std::to_chars(rel.data(), rel.data() + rel.size() - 4, pid.v);
+  if (num.ec != std::errc{}) return Metric<ProcessIo>::absent(Availability::TransientFailure, kPidIo);
+  std::memcpy(num.ptr, "/io", 4);
+  const int fd = ::openat(pfd, rel.data(), O_RDONLY | O_CLOEXEC);
+  if (fd < 0) {
+    const int err = errno;
+    Availability why = Availability::TransientFailure;
+    if (err == ENOENT || err == ESRCH) why = Availability::NotExposed;
+    else if (err == EACCES || err == EPERM) why = Availability::PermissionDenied;
+    return Metric<ProcessIo>::absent(why, kPidIo);
+  }
+  platform::UniqueFd guard(fd);
+  std::array<char, 512> buf{};
+  ssize_t n = 0;
+  do {
+    n = ::read(guard.get(), buf.data(), buf.size());
+  } while (n < 0 && errno == EINTR);
+  if (n < 0) return Metric<ProcessIo>::absent(Availability::TransientFailure, kPidIo);
+  if (static_cast<std::size_t>(n) < buf.size()) {
+    return metric_from(
+        parsers::parse_proc_pid_io(std::string_view(buf.data(), static_cast<std::size_t>(n))),
+        kPidIo);
+  }
   thread_local std::string scratch;
-  const auto status = read_proc_pid_into(pid, "/io", scratch, kPidIo);
-  if (!status.has_value()) {
-    return Metric<ProcessIo>::absent(status.error().why, status.error().source);
+  scratch.assign(buf.data(), static_cast<std::size_t>(n));
+  std::array<char, 4096> tail{};
+  while (true) {
+    const ssize_t more = ::read(guard.get(), tail.data(), tail.size());
+    if (more < 0) {
+      if (errno == EINTR) continue;
+      return Metric<ProcessIo>::absent(Availability::TransientFailure, kPidIo);
+    }
+    if (more == 0) break;
+    scratch.append(tail.data(), static_cast<std::size_t>(more));
   }
   return metric_from(parsers::parse_proc_pid_io(scratch), kPidIo);
 }
@@ -281,7 +333,7 @@ Metric<CgroupPath> process_cgroup(Pid pid) {
   return metric_from(parsers::parse_proc_pid_cgroup(scratch), kPidCgroup);
 }
 
-Metric<ProcessFds> process_fds(Pid pid) {
+Metric<ProcessFds> process_fds(Pid pid, bool collect_drm) {
   constexpr SourceId kPidFds{"/proc/<pid>/fd"};
   ProcessFds out;
   const int pfd = proc_dir_fd();
@@ -306,7 +358,7 @@ Metric<ProcessFds> process_fds(Pid pid) {
     const std::string_view name(ent->d_name);
     if (name == "." || name == "..") continue;
     if (out.count < 65535) ++out.count;
-    if (out.socket_inodes.size() >= 4096 && out.drm_fds.size() >= 16) continue;
+    if (out.socket_inodes.size() >= 4096 && (!collect_drm || out.drm_fds.size() >= 16)) continue;
     std::array<char, 128> target{};
     const ssize_t n = dir_fd >= 0 ? ::readlinkat(dir_fd, ent->d_name, target.data(), target.size() - 1)
                                   : -1;
@@ -318,7 +370,7 @@ Metric<ProcessFds> process_fds(Pid pid) {
       if (inode) out.socket_inodes.push_back(*inode);
       continue;
     }
-    if (link.starts_with("/dev/dri/") && out.drm_fds.size() < 16) {
+    if (collect_drm && link.starts_with("/dev/dri/") && out.drm_fds.size() < 16) {
       if (const auto fd_num = parse_u64(name); fd_num && *fd_num <= 1'000'000ULL) {
         out.drm_fds.push_back(static_cast<int>(*fd_num));
       }
@@ -353,6 +405,10 @@ Metric<std::vector<DrmFdInfo>> process_drm_fdinfo(Pid pid, std::span<const int> 
 }
 
 Metric<std::vector<TcpSocket>> all_sockets() { return read_socket_table(); }
+
+Metric<SocketSummary> socket_summary(bool include_active) {
+  return read_socket_table_summary(include_active);
+}
 
 Metric<std::vector<TcpSocket>> listening_sockets() {
   auto table = read_socket_table();

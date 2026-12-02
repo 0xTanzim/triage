@@ -42,10 +42,10 @@ void collect_network(Snapshot& s, Baselines& baselines, const CollectOptions& op
 void apply_last_tasks(Snapshot& s, const Baselines& baselines);
 void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& options,
                        std::chrono::steady_clock::time_point now, bool due, bool details_due,
-                       const Metric<std::vector<TcpSocket>>* shared_sockets);
+                       const Metric<SocketSummary>* shared_sockets);
 void collect_ports(Snapshot& s, Baselines& baselines, const CollectOptions& options,
                    std::chrono::steady_clock::time_point now,
-                   const Metric<std::vector<TcpSocket>>* shared_sockets);
+                   const Metric<SocketSummary>* shared_sockets);
 void attach_core_temps(Snapshot& s);
 void collect_sensors(Snapshot& s, Baselines& baselines, std::chrono::steady_clock::time_point now,
                      bool due);

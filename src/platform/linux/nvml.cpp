@@ -75,6 +75,16 @@ T symbol(void* library, const char* name) {
 // on driver 580.196.07). It is therefore loaded once and deliberately never
 // unloaded; a host that needs the smallest possible footprint can set
 // TRIAGE_DISABLE_NVML=1 and keep the DRM/procfs identity-only path.
+struct CachedDevice {
+  NvmlDevice handle{nullptr};
+  std::string model;
+  bool model_known{false};
+  std::string pci_slot;
+  std::optional<double> max_freq_mhz;
+  std::optional<double> max_mem_freq_mhz;
+  std::optional<double> power_limit_watts;
+};
+
 struct Session {
   void* handle{nullptr};
   void (*shutdown)(){nullptr};
@@ -100,8 +110,11 @@ struct Session {
   int (*gfx_procs_v1)(NvmlDevice, unsigned int*, NvmlProcessInfoV1*){nullptr};
   int (*comp_procs_v3)(NvmlDevice, unsigned int*, NvmlProcessInfoV3*){nullptr};
   int (*comp_procs_v1)(NvmlDevice, unsigned int*, NvmlProcessInfoV1*){nullptr};
+  std::vector<CachedDevice> devices;
   bool ready{false};
 };
+
+std::string normalize_pci_bus_id(const char* raw);
 
 Session& session() {
   static Session loaded = [] {
@@ -179,6 +192,47 @@ Session& session() {
       return Session{};
     }
     s.ready = true;
+    unsigned int count = 0;
+    if (s.device_count(&count) == kNvmlSuccess) {
+      s.devices.reserve(count);
+      for (unsigned int index = 0; index < count; ++index) {
+        NvmlDevice dev = nullptr;
+        if (s.handle_by_index(index, &dev) != kNvmlSuccess || dev == nullptr) continue;
+        CachedDevice cd;
+        cd.handle = dev;
+        if (s.device_name != nullptr) {
+          std::array<char, 96> name{};
+          if (s.device_name(dev, name.data(), static_cast<unsigned int>(name.size())) ==
+                  kNvmlSuccess &&
+              name[0] != '\0') {
+            cd.model = name.data();
+            cd.model_known = true;
+          }
+        }
+        if (s.pci_info != nullptr) {
+          NvmlPciInfo pci{};
+          if (s.pci_info(dev, &pci) == kNvmlSuccess) {
+            cd.pci_slot = normalize_pci_bus_id(pci.busId.data());
+          }
+        }
+        if (s.max_clock_info != nullptr) {
+          unsigned int mhz = 0;
+          if (s.max_clock_info(dev, kNvmlClockGraphics, &mhz) == kNvmlSuccess && mhz > 0) {
+            cd.max_freq_mhz = static_cast<double>(mhz);
+          }
+          if (s.max_clock_info(dev, kNvmlClockMem, &mhz) == kNvmlSuccess && mhz > 0) {
+            cd.max_mem_freq_mhz = static_cast<double>(mhz);
+          }
+        }
+        unsigned int limit_mw = 0;
+        if ((s.power_limit != nullptr && s.power_limit(dev, &limit_mw) == kNvmlSuccess) ||
+            (s.enforced_power_limit != nullptr &&
+             s.enforced_power_limit(dev, &limit_mw) == kNvmlSuccess)) {
+          if (limit_mw > 0) cd.power_limit_watts = static_cast<double>(limit_mw) / 1000.0;
+        }
+        s.devices.push_back(std::move(cd));
+      }
+    }
     // Deliberately no shutdown/dlclose: unloading this library is what leaks
     // the vendor eventfd. The process exit reclaims both mappings and fds.
     return s;
@@ -217,124 +271,96 @@ std::string format_throttle_reasons(unsigned long long mask) {
 
 }  // namespace
 
-Metric<std::vector<GpuInfo>> nvml_gpus() {
+Metric<std::vector<GpuInfo>> nvml_gpus(bool detailed) {
   static constexpr SourceId kSource{
       "libnvidia-ml.so (set TRIAGE_DISABLE_NVML=1 to skip the vendor library)"};
   Session& s = session();
   if (!s.ready) return Metric<std::vector<GpuInfo>>::absent(Availability::NotExposed, kSource);
 
-  unsigned int count = 0;
   std::vector<GpuInfo> out;
-  if (s.device_count(&count) == kNvmlSuccess) {
-    out.reserve(count);
-    for (unsigned int index = 0; index < count; ++index) {
-      NvmlDevice device = nullptr;
-      if (s.handle_by_index(index, &device) != kNvmlSuccess || device == nullptr) continue;
-      GpuInfo info;
-      info.vendor = "NVIDIA";
-      info.driver = "nvml";
-      if (s.device_name != nullptr) {
-        std::array<char, 96> name{};
-        if (s.device_name(device, name.data(), static_cast<unsigned int>(name.size())) ==
-                kNvmlSuccess &&
-            name[0] != '\0') {
-          info.model = name.data();
-          info.model_known = true;
-        }
+  out.reserve(s.devices.size());
+  for (const auto& cd : s.devices) {
+    NvmlDevice device = cd.handle;
+    GpuInfo info;
+    info.vendor = "NVIDIA";
+    info.driver = "nvml";
+    info.model = cd.model;
+    info.model_known = cd.model_known;
+    info.pci_slot = cd.pci_slot;
+    info.max_freq_mhz = cd.max_freq_mhz;
+    info.max_mem_freq_mhz = cd.max_mem_freq_mhz;
+    info.power_limit_watts = cd.power_limit_watts;
+    if (s.utilization != nullptr) {
+      NvmlUtilization sample{};
+      if (s.utilization(device, &sample) == kNvmlSuccess) {
+        info.util_percent = static_cast<double>(sample.gpu);
+        info.mem_util_percent = static_cast<double>(sample.memory);
       }
-      if (s.pci_info != nullptr) {
-        NvmlPciInfo pci{};
-        if (s.pci_info(device, &pci) == kNvmlSuccess) {
-          info.pci_slot = normalize_pci_bus_id(pci.busId.data());
-        }
-      }
-      if (s.utilization != nullptr) {
-        NvmlUtilization sample{};
-        if (s.utilization(device, &sample) == kNvmlSuccess) {
-          info.util_percent = static_cast<double>(sample.gpu);
-          info.mem_util_percent = static_cast<double>(sample.memory);
-        }
-      }
-      if (s.enc_util != nullptr) {
-        unsigned int util = 0;
-        unsigned int period = 0;
-        if (s.enc_util(device, &util, &period) == kNvmlSuccess) {
-          info.enc_util_percent = static_cast<double>(util);
-        }
-      }
-      if (s.dec_util != nullptr) {
-        unsigned int util = 0;
-        unsigned int period = 0;
-        if (s.dec_util(device, &util, &period) == kNvmlSuccess) {
-          info.dec_util_percent = static_cast<double>(util);
-        }
-      }
-      if (s.memory_info != nullptr) {
-        NvmlMemory memory{};
-        if (s.memory_info(device, &memory) == kNvmlSuccess) {
-          info.vram_used_mb = static_cast<double>(memory.used) / (1024.0 * 1024.0);
-          info.vram_total_mb = static_cast<double>(memory.total) / (1024.0 * 1024.0);
-        }
-      }
-      if (s.temperature != nullptr) {
-        unsigned int celsius = 0;
-        if (s.temperature(device, kNvmlTemperatureGpu, &celsius) == kNvmlSuccess) {
-          info.temp_celsius = static_cast<double>(celsius);
-        }
-      }
-      if (s.power_usage != nullptr) {
-        unsigned int milliwatts = 0;
-        if (s.power_usage(device, &milliwatts) == kNvmlSuccess) {
-          info.power_watts = static_cast<double>(milliwatts) / 1000.0;
-        }
-      }
-      unsigned int limit_mw = 0;
-      if ((s.power_limit != nullptr && s.power_limit(device, &limit_mw) == kNvmlSuccess) ||
-          (s.enforced_power_limit != nullptr &&
-           s.enforced_power_limit(device, &limit_mw) == kNvmlSuccess)) {
-        if (limit_mw > 0) info.power_limit_watts = static_cast<double>(limit_mw) / 1000.0;
-      }
-      if (s.clock_info != nullptr) {
-        unsigned int mhz = 0;
-        if (s.clock_info(device, kNvmlClockGraphics, &mhz) == kNvmlSuccess) {
-          info.freq_mhz = static_cast<double>(mhz);
-        }
-        if (s.clock_info(device, kNvmlClockMem, &mhz) == kNvmlSuccess) {
-          info.mem_freq_mhz = static_cast<double>(mhz);
-        }
-      }
-      if (s.max_clock_info != nullptr) {
-        unsigned int mhz = 0;
-        if (s.max_clock_info(device, kNvmlClockGraphics, &mhz) == kNvmlSuccess && mhz > 0) {
-          info.max_freq_mhz = static_cast<double>(mhz);
-        }
-        if (s.max_clock_info(device, kNvmlClockMem, &mhz) == kNvmlSuccess && mhz > 0) {
-          info.max_mem_freq_mhz = static_cast<double>(mhz);
-        }
-      }
-      if (s.pstate != nullptr) {
-        unsigned int state = 0;
-        if (s.pstate(device, &state) == kNvmlSuccess && state <= 15) {
-          info.pstate = static_cast<int>(state);
-        }
-      }
-      if (s.pcie_gen != nullptr && s.pcie_width != nullptr) {
-        unsigned int gen = 0;
-        unsigned int width = 0;
-        if (s.pcie_gen(device, &gen) == kNvmlSuccess &&
-            s.pcie_width(device, &width) == kNvmlSuccess) {
-          info.pcie_gen = static_cast<int>(gen);
-          info.pcie_width = static_cast<int>(width);
-        }
-      }
-      if (s.throttle_reasons != nullptr) {
-        unsigned long long mask = 0;
-        if (s.throttle_reasons(device, &mask) == kNvmlSuccess) {
-          info.throttle_reason = format_throttle_reasons(mask);
-        }
-      }
-      out.push_back(std::move(info));
     }
+    if (detailed && s.enc_util != nullptr) {
+      unsigned int util = 0;
+      unsigned int period = 0;
+      if (s.enc_util(device, &util, &period) == kNvmlSuccess) {
+        info.enc_util_percent = static_cast<double>(util);
+      }
+    }
+    if (detailed && s.dec_util != nullptr) {
+      unsigned int util = 0;
+      unsigned int period = 0;
+      if (s.dec_util(device, &util, &period) == kNvmlSuccess) {
+        info.dec_util_percent = static_cast<double>(util);
+      }
+    }
+    if (s.memory_info != nullptr) {
+      NvmlMemory memory{};
+      if (s.memory_info(device, &memory) == kNvmlSuccess) {
+        info.vram_used_mb = static_cast<double>(memory.used) / (1024.0 * 1024.0);
+        info.vram_total_mb = static_cast<double>(memory.total) / (1024.0 * 1024.0);
+      }
+    }
+    if (s.temperature != nullptr) {
+      unsigned int celsius = 0;
+      if (s.temperature(device, kNvmlTemperatureGpu, &celsius) == kNvmlSuccess) {
+        info.temp_celsius = static_cast<double>(celsius);
+      }
+    }
+    if (s.power_usage != nullptr) {
+      unsigned int milliwatts = 0;
+      if (s.power_usage(device, &milliwatts) == kNvmlSuccess) {
+        info.power_watts = static_cast<double>(milliwatts) / 1000.0;
+      }
+    }
+    if (detailed && s.clock_info != nullptr) {
+      unsigned int mhz = 0;
+      if (s.clock_info(device, kNvmlClockGraphics, &mhz) == kNvmlSuccess) {
+        info.freq_mhz = static_cast<double>(mhz);
+      }
+      if (s.clock_info(device, kNvmlClockMem, &mhz) == kNvmlSuccess) {
+        info.mem_freq_mhz = static_cast<double>(mhz);
+      }
+    }
+    if (detailed && s.pstate != nullptr) {
+      unsigned int state = 0;
+      if (s.pstate(device, &state) == kNvmlSuccess && state <= 15) {
+        info.pstate = static_cast<int>(state);
+      }
+    }
+    if (detailed && s.pcie_gen != nullptr && s.pcie_width != nullptr) {
+      unsigned int gen = 0;
+      unsigned int width = 0;
+      if (s.pcie_gen(device, &gen) == kNvmlSuccess &&
+          s.pcie_width(device, &width) == kNvmlSuccess) {
+        info.pcie_gen = static_cast<int>(gen);
+        info.pcie_width = static_cast<int>(width);
+      }
+    }
+    if (detailed && s.throttle_reasons != nullptr) {
+      unsigned long long mask = 0;
+      if (s.throttle_reasons(device, &mask) == kNvmlSuccess) {
+        info.throttle_reason = format_throttle_reasons(mask);
+      }
+    }
+    out.push_back(std::move(info));
   }
 
   if (out.empty()) {

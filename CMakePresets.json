@@ -51,7 +51,8 @@
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
         "TRIAGE_BUILD_TESTS": "OFF",
-        "CMAKE_CXX_FLAGS_RELEASE": "-O2 -DNDEBUG"
+        "TRIAGE_LTO": "ON",
+        "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG"
       }
     },
     {

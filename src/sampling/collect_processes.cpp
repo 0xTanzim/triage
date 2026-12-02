@@ -206,14 +206,14 @@ void apply_last_tasks(Snapshot& s, const Baselines& baselines) {
 
 void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& options,
                        std::chrono::steady_clock::time_point now, bool due, bool details_due,
-                       const Metric<std::vector<TcpSocket>>* shared_sockets) {
+                       const Metric<SocketSummary>* shared_sockets) {
+  (void)details_due;
   if (!due) {
     if (baselines.processes) {
       s.processes = *baselines.processes;
       s.processes_age =
           std::chrono::duration_cast<std::chrono::milliseconds>(now - baselines.processes_at);
     }
-    apply_last_tasks(s, baselines);
     return;
   }
 
@@ -236,8 +236,8 @@ void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& 
   // Listening sockets are shared from the single-pass scan in collect().
   std::unordered_map<std::uint64_t, std::string> port_of_inode;
   if (shared_sockets != nullptr && shared_sockets->available()) {
-    port_of_inode.reserve((*shared_sockets)->size());
-    for (const auto& socket : **shared_sockets) {
+    port_of_inode.reserve((*shared_sockets)->sockets.size());
+    for (const auto& socket : (*shared_sockets)->sockets) {
       if (socket.listening) {
         port_of_inode.emplace(socket.inode, ":" + std::to_string(socket.local_port));
       }
@@ -270,10 +270,16 @@ void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& 
   auto& uids_now = baselines.process_uids_scratch;
   uids_now.clear();
   uids_now.reserve(scan->records.size());
-  std::unordered_set<std::uint64_t> seen_details;
+  auto& seen_details = baselines.seen_details_scratch;
+  seen_details.clear();
   seen_details.reserve(scan->records.size());
-  std::unordered_map<int, std::pair<double, Pid>> best_cpu_score;
-  std::unordered_map<int, std::string> best_cpu_name;
+  struct BestCpuTask {
+    bool set{false};
+    double score{0.0};
+    Pid pid{};
+    std::string_view name;
+  };
+  std::vector<BestCpuTask> best_cpu(32);
 
   for (const auto& record : scan->records) {
     ++summary.total;
@@ -308,8 +314,8 @@ void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& 
       Baselines::ProcessDetail& detail = baselines.process_details[key];
       detail.pid = sample.pid;
       detail.starttime = sample.starttime;
-      detail.name = sample.name;
-      detail.user = sample.user;
+      if (detail.name != sample.name) detail.name = sample.name;
+      if (detail.user != sample.user) detail.user = sample.user;
       // I/O counters are one small read per process; refresh them with every
       // process scan so the DISK I/O column and culprit table share a window.
       if (!detail.io_denied) {
@@ -345,12 +351,20 @@ void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& 
           detail.io_write_bps.reset();
         }
       }
-      // The fd walk is the expensive part. It runs on the 30 s detail tier,
-      // and immediately for a process that has never been inspected.
+      // The fd walk is staggered across process scans after initial discovery so
+      // 150+ PIDs never burst in a single 30 s tick; newly spawned PIDs scan
+      // immediately.
       const bool first_detail = detail.fds_at == std::chrono::steady_clock::time_point{};
-      const bool fd_due = details_due || first_detail;
+      const bool fd_due =
+          first_detail ||
+          (options.process_detail_period > std::chrono::milliseconds{0} &&
+           (detail.next_fd_refresh_at == std::chrono::steady_clock::time_point{} ||
+            now >= detail.next_fd_refresh_at)) ||
+          options.process_detail_period <= std::chrono::milliseconds{0};
       if (fd_due) {
-        if (const auto fds = linux_sources::process_fds(record.stat.pid); fds.available()) {
+        if (const auto fds =
+                linux_sources::process_fds(record.stat.pid, baselines.collect_gpu_processes);
+            fds.available()) {
           detail.fds = fds->count;
           detail.drm_fds = fds->drm_fds;
           detail.ports.clear();
@@ -377,52 +391,61 @@ void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& 
           detail.socket_inodes.clear();
         }
         detail.fds_at = now;
-        if (const auto limits = linux_sources::process_limits(record.stat.pid);
-            limits.available() && limits->open_files.has_value()) {
-          detail.fd_limit = static_cast<int>(std::min<std::uint64_t>(
-              *limits->open_files, static_cast<std::uint64_t>(std::numeric_limits<int>::max())));
-        } else {
-          detail.fd_limit.reset();
-        }
-        if (const auto cg = linux_sources::process_cgroup(record.stat.pid); cg.available()) {
-          detail.cgroup = cg->path;
-          detail.container = container_name(cg->path);
-          detail.service = service_from_cgroup(cg->path);
-          detail.stop_command =
-              stop_command_for(cg->path, detail.service, detail.container);
-          if (!detail.container.empty()) {
-            auto cached = cgroup_info.find(detail.cgroup);
-            if (cached == cgroup_info.end()) {
-              CgroupInfo info;
-              if (const auto read = linux_sources::cgroup_memory_max(detail.cgroup);
-                  read.available()) {
-                info.limit = *read;
-              }
-              if (const auto read = linux_sources::cgroup_memory_current(detail.cgroup);
-                  read.available()) {
-                info.current = *read;
-              }
-              if (const auto read = linux_sources::cgroup_cpu_throttle_percent(detail.cgroup);
-                  read.available()) {
-                info.throttle_percent = *read;
-              }
-              cached = cgroup_info.emplace(detail.cgroup, info).first;
-            }
-            detail.cgroup_mem_current = cached->second.current;
-            detail.cgroup_mem_limit = cached->second.limit;
-            detail.cgroup_throttle_percent = cached->second.throttle_percent;
+        const auto stagger =
+            first_detail
+                ? std::chrono::milliseconds{static_cast<std::int64_t>(std::max(0, record.stat.pid.v) % 7) * 4000}
+                : std::chrono::milliseconds{0};
+        detail.next_fd_refresh_at = now + options.process_detail_period + stagger;
+
+        const bool limits_cgroup_due =
+            detail.limits_cgroup_at == std::chrono::steady_clock::time_point{} ||
+            now - detail.limits_cgroup_at >= std::chrono::seconds{120};
+        if (limits_cgroup_due) {
+          if (const auto limits = linux_sources::process_limits(record.stat.pid);
+              limits.available() && limits->open_files.has_value()) {
+            detail.fd_limit = static_cast<int>(std::min<std::uint64_t>(
+                *limits->open_files, static_cast<std::uint64_t>(std::numeric_limits<int>::max())));
           } else {
-            // A process that left a container scope must not keep its old
-            // memory limit or throttle badge.
-            detail.cgroup_mem_current.reset();
-            detail.cgroup_mem_limit.reset();
-            detail.cgroup_throttle_percent.reset();
+            detail.fd_limit.reset();
           }
+          if (const auto cg = linux_sources::process_cgroup(record.stat.pid); cg.available()) {
+            detail.cgroup = cg->path;
+            detail.container = container_name(cg->path);
+            detail.service = service_from_cgroup(cg->path);
+            detail.stop_command =
+                stop_command_for(cg->path, detail.service, detail.container);
+          } else {
+            detail.cgroup.clear();
+            detail.container.clear();
+            detail.service.clear();
+            detail.stop_command.clear();
+          }
+          detail.limits_cgroup_at = now;
+        }
+        if (!detail.container.empty() && !detail.cgroup.empty()) {
+          auto cached = cgroup_info.find(detail.cgroup);
+          if (cached == cgroup_info.end()) {
+            CgroupInfo info;
+            if (const auto read = linux_sources::cgroup_memory_max(detail.cgroup);
+                read.available()) {
+              info.limit = *read;
+            }
+            if (const auto read = linux_sources::cgroup_memory_current(detail.cgroup);
+                read.available()) {
+              info.current = *read;
+            }
+            if (const auto read = linux_sources::cgroup_cpu_throttle_percent(detail.cgroup);
+                read.available()) {
+              info.throttle_percent = *read;
+            }
+            cached = cgroup_info.emplace(detail.cgroup, info).first;
+          }
+          detail.cgroup_mem_current = cached->second.current;
+          detail.cgroup_mem_limit = cached->second.limit;
+          detail.cgroup_throttle_percent = cached->second.throttle_percent;
         } else {
-          detail.cgroup.clear();
-          detail.container.clear();
-          detail.service.clear();
-          detail.stop_command.clear();
+          // A process that left a container scope must not keep its old
+          // memory limit or throttle badge.
           detail.cgroup_mem_current.reset();
           detail.cgroup_mem_limit.reset();
           detail.cgroup_throttle_percent.reset();
@@ -475,11 +498,13 @@ void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& 
     // Which task last ran on a CPU is the kernel's own accounting (field 39),
     // not a live assignment; the UI labels it "last".
     if (record.stat.processor >= 0) {
-      const double score = sample.cpu_percent.value_or(0.0);
-      const auto found = best_cpu_score.find(record.stat.processor);
-      if (found == best_cpu_score.end() || score > found->second.first) {
-        best_cpu_score[record.stat.processor] = {score, record.stat.pid};
-        best_cpu_name[record.stat.processor] = record.stat.comm;
+      const auto cpu_idx = static_cast<std::size_t>(record.stat.processor);
+      if (cpu_idx < 4096) {
+        if (cpu_idx >= best_cpu.size()) best_cpu.resize(cpu_idx + 1);
+        const double score = sample.cpu_percent.value_or(0.0);
+        if (!best_cpu[cpu_idx].set || score > best_cpu[cpu_idx].score) {
+          best_cpu[cpu_idx] = BestCpuTask{true, score, record.stat.pid, record.stat.comm};
+        }
       }
     }
 
@@ -513,9 +538,10 @@ void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& 
     }
   }
   baselines.last_task_by_cpu.clear();
-  for (const auto& [cpu, entry] : best_cpu_score) {
-    const auto name = best_cpu_name.find(cpu);
-    baselines.last_task_by_cpu[cpu] = {entry.second, name == best_cpu_name.end() ? std::string{} : name->second};
+  for (std::size_t cpu = 0; cpu < best_cpu.size(); ++cpu) {
+    if (!best_cpu[cpu].set) continue;
+    baselines.last_task_by_cpu[static_cast<int>(cpu)] = {
+        best_cpu[cpu].pid, std::string(best_cpu[cpu].name)};
   }
   apply_last_tasks(s, baselines);
 }
@@ -527,25 +553,38 @@ std::vector<CoreSample> build_core_samples(const CpuStat& current, const CpuStat
                                            const CpuInfo* info,
                                            const std::map<int, int>* numa,
                                            const std::set<int>* cpuset, bool cpuset_known) {
-  std::map<int, const CpuTimes*> previous_cores;
-  if (previous != nullptr) {
-    for (const auto& core : previous->cores) previous_cores[core.index] = &core.times;
-  }
   std::vector<CoreSample> out;
   out.reserve(current.cores.size());
-  // /proc/stat and /proc/cpuinfo are both ascending; walk the topology once
-  // instead of a find per core (256 cores would be 65k comparisons per tick).
+  // /proc/stat and /proc/cpuinfo are both ascending; walk both once with zero
+  // heap allocations instead of building a per-tick std::map.
+  std::size_t prev_index = 0;
   std::size_t info_index = 0;
   for (const auto& core : current.cores) {
     CoreSample sample;
     sample.index = core.index;
-    const auto it = previous_cores.find(core.index);
-    if (it != previous_cores.end()) {
-      sample.percent = cpu_percent_between(*it->second, core.times);
-      const CpuSplit split = cpu_split_between(*it->second, core.times);
-      sample.usr_percent = split.usr;
-      sample.sys_percent = split.sys;
-      sample.iow_percent = split.iow;
+    if (previous != nullptr) {
+      const auto& prev_cores = previous->cores;
+      while (prev_index < prev_cores.size() && prev_cores[prev_index].index < core.index) {
+        ++prev_index;
+      }
+      const CpuTimes* prev_times = nullptr;
+      if (prev_index < prev_cores.size() && prev_cores[prev_index].index == core.index) {
+        prev_times = &prev_cores[prev_index].times;
+      } else {
+        for (const auto& candidate : prev_cores) {
+          if (candidate.index == core.index) {
+            prev_times = &candidate.times;
+            break;
+          }
+        }
+      }
+      if (prev_times != nullptr) {
+        sample.percent = cpu_percent_between(*prev_times, core.times);
+        const CpuSplit split = cpu_split_between(*prev_times, core.times);
+        sample.usr_percent = split.usr;
+        sample.sys_percent = split.sys;
+        sample.iow_percent = split.iow;
+      }
     }
     if (info != nullptr) {
       while (info_index < info->cores.size() && info->cores[info_index].index < core.index) {

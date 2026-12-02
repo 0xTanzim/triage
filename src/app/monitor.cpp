@@ -17,6 +17,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <version>
 #if !defined(TRIAGE_FORCE_FALLBACKS) && defined(__cpp_lib_print)
 #include <print>
@@ -154,10 +155,6 @@ int run_monitor(const MonitorOptions& options) {
   }
 #endif
 
-  Sampler sampler{make_sampler_options(options.interval_ms)};
-  sampler.set_demand(false, false, options.no_gpu);
-  sampler.start();
-
   CockpitState state;
   state.theme_index = theme_index_by_name(options.theme);
   const std::size_t history_cap = std::max<std::size_t>(1, options.history_cap);
@@ -167,11 +164,17 @@ int run_monitor(const MonitorOptions& options) {
   std::shared_ptr<const Snapshot> live;
   std::shared_ptr<const Snapshot> shown;
   std::shared_ptr<const Snapshot> baseline_snapshot;
-  std::unique_ptr<Frame> previous;
+  Frame current_frame(1, 1);
+  Frame previous_frame(1, 1);
+  bool has_previous = false;
+  std::string render_bytes;
+  std::string sync_bytes;
+  CockpitModelCache model_cache;
   CockpitPlan plan;
   std::string pending;
   auto last_input = std::chrono::steady_clock::now();
   bool redraw = true;
+  bool full_redraw = true;
   int last_theme = state.theme_index;
   std::optional<std::chrono::steady_clock::time_point> stale_since;
   std::string last_stale;
@@ -184,6 +187,19 @@ int run_monitor(const MonitorOptions& options) {
   const GlyphMode glyphs = caps.ascii() ? GlyphMode::Ascii : GlyphMode::Unicode;
   const Snapshot empty_snapshot;
 
+  Sampler sampler{make_sampler_options(options.interval_ms)};
+  const auto update_demand = [&]() {
+    const bool need_live_ports =
+        state.workspace == 4 || state.lens == Lens::Ports || state.zoom == PanelId::Ports ||
+        (!state.filter.empty() && state.filter.front() == ':') || free_watch.has_value();
+    sampler.set_demand(state.workspace == 4 && state.port_lens == PortLens::Conns,
+                       state.workspace == 3 || state.zoom == PanelId::Gpu, options.no_gpu,
+                       need_live_ports, state.show_hidden);
+  };
+
+  update_demand();
+  sampler.start();
+
   std::array<pollfd, 3> fds{};
   fds[0].fd = STDIN_FILENO;
   fds[0].events = POLLIN;
@@ -194,11 +210,12 @@ int run_monitor(const MonitorOptions& options) {
 
   bool quit_requested = false;
   bool resize_requested = false;
+  std::int64_t last_clock_sec = -1;
   while (!quit_requested) {
     // When an incomplete escape sits in the buffer, wake at the ambiguity
     // timeout instead of a full second; otherwise a following key can be
     // swallowed into a bogus CSI before the flush runs.
-    const int timeout_ms = pending.empty() ? 1000 : 25;
+    const int timeout_ms = pending.empty() ? (state.paused ? 1000 : 1100) : 25;
     const int ready = ::poll(fds.data(), fds.size(), timeout_ms);
     if (ready > 0 && (fds[2].revents & POLLIN) != 0) {
       while (true) {
@@ -230,9 +247,6 @@ int run_monitor(const MonitorOptions& options) {
         plan = plan_cockpit(caps.width, caps.height, current, state);
         const InputOutcome outcome =
             process_cockpit_input(state, pending, shown.get(), plan, mouse);
-        sampler.set_demand(state.workspace == 4 && state.port_lens == PortLens::Conns,
-                           state.workspace == 3 || state.zoom == PanelId::Gpu,
-                           options.no_gpu);
         if (outcome.quit) break;
         if (outcome.signal.has_value()) {
           execute_signal(state, *outcome.signal);
@@ -240,12 +254,14 @@ int run_monitor(const MonitorOptions& options) {
             free_watch = std::chrono::steady_clock::now();
           }
         }
+        update_demand();
         if (!outcome.copy_text.empty()) {
           state.toast = copy_to_clipboard(STDOUT_FILENO, outcome.copy_text)
                             ? "Stop command copied to the clipboard (OSC 52)"
                             : "Clipboard copy failed";
         }
         redraw = true;
+        full_redraw = true;
       } else if (n == 0 || (errno != EINTR && errno != EAGAIN)) {
         break;  // EOF or tty hangup must not spin the loop
       }
@@ -255,8 +271,12 @@ int run_monitor(const MonitorOptions& options) {
     if (!pending.empty() && std::chrono::steady_clock::now() - last_input >
                                 std::chrono::milliseconds{25}) {
       const InputOutcome flushed = process_cockpit_escape(state, pending, shown.get());
+      update_demand();
       if (flushed.quit) break;
-      if (flushed.redraw) redraw = true;
+      if (flushed.redraw) {
+        redraw = true;
+        full_redraw = true;
+      }
     }
 
     if (resize_requested) {
@@ -265,18 +285,21 @@ int run_monitor(const MonitorOptions& options) {
       if (resized.width != caps.width || resized.height != caps.height) {
         caps.width = resized.width;
         caps.height = resized.height;
-        previous.reset();
+        has_previous = false;
         redraw = true;
+        full_redraw = true;
       }
     }
 
     if (auto latest = sampler.latest(); latest != nullptr && latest != live) {
       live = std::move(latest);
       history.push_back(live);
-      if (history.size() > history_cap) history.pop_front();
+      if (history.size() > history_cap) {
+        sampler.retire(std::move(history.front()));
+        history.pop_front();
+      }
       if (!state.paused && !state.replay) {
         shown = live;
-        ensure_selection(state, *shown);
         ensure_core_selection(state, *shown);
       }
       if (live->cpu.available() && live->cpu->total_percent.has_value()) {
@@ -302,7 +325,9 @@ int run_monitor(const MonitorOptions& options) {
                   holder->app.empty() ? holder->process : holder->app);
               free_watch.reset();
               state.pending_free_port = 0;
+              update_demand();
               redraw = true;
+              full_redraw = true;
             }
           } else if (!live->ports.available() &&
                      elapsed < std::chrono::milliseconds{1500}) {
@@ -314,11 +339,14 @@ int run_monitor(const MonitorOptions& options) {
                 live->ports.available() ? "freed" : "check unavailable (port table down)");
             free_watch.reset();
             state.pending_free_port = 0;
+            update_demand();
             redraw = true;
+            full_redraw = true;
           }
         }
       }
       redraw = true;
+      full_redraw = true;
     }
 
     // Replay and pause choose which immutable snapshot is on screen.
@@ -374,6 +402,7 @@ int run_monitor(const MonitorOptions& options) {
           }
         }
         redraw = true;
+        full_redraw = true;
       }
     }
 
@@ -382,14 +411,21 @@ int run_monitor(const MonitorOptions& options) {
 
     if (state.theme_index != last_theme) {
       last_theme = state.theme_index;
-      previous.reset();  // a diff cannot repaint colours when cells are equal
+      has_previous = false;  // a diff cannot repaint colours when cells are equal
       redraw = true;
+      full_redraw = true;
     }
 
-    const std::string clock = format_clock(std::chrono::system_clock::now());
-    if (clock != state.clock) {
-      state.clock = clock;
-      redraw = true;
+    const auto now_sys = std::chrono::system_clock::now();
+    const auto now_sec =
+        std::chrono::duration_cast<std::chrono::seconds>(now_sys.time_since_epoch()).count();
+    if (now_sec != last_clock_sec) {
+      last_clock_sec = now_sec;
+      const std::string clock = format_clock(now_sys);
+      if (clock != state.clock) {
+        state.clock = clock;
+        redraw = true;
+      }
     }
 
     if (sampler.stale()) {
@@ -398,12 +434,14 @@ int run_monitor(const MonitorOptions& options) {
         last_stale = age;
         state.stale = age;
         redraw = true;
+        full_redraw = true;
       }
     } else if (!state.stale.empty()) {
       stale_since.reset();
       last_stale.clear();
       state.stale.clear();
       redraw = true;
+      full_redraw = true;
     }
 
     if (state.toast != last_toast) {
@@ -415,19 +453,30 @@ int run_monitor(const MonitorOptions& options) {
       state.toast.clear();
       last_toast.clear();
       redraw = true;
+      full_redraw = true;
     }
 
     if (redraw) {
       const Snapshot& snapshot = shown ? *shown : empty_snapshot;
-      state.cpu_history = cpu_history.values();
-      plan = plan_cockpit(caps.width, caps.height, snapshot, state);
-      Frame frame = build_cockpit(caps.width, caps.height, snapshot, state, glyphs, plan,
-                                  state.baseline ? baseline_snapshot.get() : nullptr);
+      if (!full_redraw && has_previous && previous_frame.width() == caps.width &&
+          previous_frame.height() == caps.height && plan.topbar.w > 0 && plan.topbar.h > 0) {
+        current_frame = previous_frame;
+        patch_cockpit_topbar(current_frame, plan, snapshot, state, glyphs);
+      } else {
+        state.cpu_history = cpu_history.values();
+        plan = plan_cockpit(caps.width, caps.height, snapshot, state);
+        build_cockpit_into(current_frame, caps.width, caps.height, snapshot, state, glyphs, plan,
+                           state.baseline ? baseline_snapshot.get() : nullptr, &model_cache);
+      }
       const Theme& theme = theme_at_index(state.theme_index);
-      const std::string bytes = synchronized_output(render_frame(frame, previous.get(), caps, theme));
-      if (!write_all(STDOUT_FILENO, bytes)) break;
-      previous = std::make_unique<Frame>(std::move(frame));
+      render_frame_into(current_frame, has_previous ? &previous_frame : nullptr, caps, theme,
+                        render_bytes);
+      synchronized_output_into(render_bytes, sync_bytes);
+      if (!write_all(STDOUT_FILENO, sync_bytes)) break;
+      std::swap(current_frame, previous_frame);
+      has_previous = true;
       redraw = false;
+      full_redraw = false;
     }
   }
 

@@ -30,9 +30,13 @@ class UniqueFd {
 
 [[nodiscard]] Result<bool> read_all_into(int fd, std::string& out, std::size_t max_bytes,
                                          SourceId id);
+[[nodiscard]] Result<bool> read_fd_at_zero_into(int fd, std::string& out, std::size_t max_bytes,
+                                                SourceId id);
 [[nodiscard]] Result<std::string> read_all(int fd, std::size_t max_bytes, SourceId id);
 [[nodiscard]] Result<std::string> read_file(std::string_view path, SourceId id);
 [[nodiscard]] Result<bool> read_file_into(std::string_view path, std::string& out,
                                           std::size_t max_bytes, SourceId id);
+[[nodiscard]] Result<bool> read_cached_into(std::string_view path, std::string& out,
+                                            std::size_t max_bytes, SourceId id);
 
 }  // namespace vt::platform

@@ -3,9 +3,8 @@
 #include <unistd.h>
 
 #include <cerrno>
+#include <charconv>
 #include <cstddef>
-#include <format>
-#include <iterator>
 #include <string>
 #include <string_view>
 
@@ -48,8 +47,18 @@ std::string base64_encode(std::string_view text) {
   return out;
 }
 
+void append_uint(std::string& out, int value) {
+  char buf[16];
+  const auto [end, ec] = std::to_chars(buf, buf + sizeof(buf), value);
+  if (ec == std::errc{}) out.append(buf, static_cast<std::size_t>(end - buf));
+}
+
 void append_cup(std::string& out, int x, int y) {
-  std::format_to(std::back_inserter(out), "\x1b[{};{}H", y + 1, x + 1);
+  out.append("\x1b[");
+  append_uint(out, y + 1);
+  out.push_back(';');
+  append_uint(out, x + 1);
+  out.push_back('H');
 }
 
 void append_color(std::string& out, const Theme& theme, const Capabilities& caps,
@@ -64,17 +73,24 @@ void append_color(std::string& out, const Theme& theme, const Capabilities& caps
     case ColorDepth::None:
       return;
     case ColorDepth::Ansi16:
-      std::format_to(std::back_inserter(out), "\x1b[{};{}m", foreground ? 38 : 48,
-                     theme.ansi16(role));
+      out.append(foreground ? "\x1b[38;" : "\x1b[48;");
+      append_uint(out, theme.ansi16(role));
+      out.push_back('m');
       break;
     case ColorDepth::Ansi256:
-      std::format_to(std::back_inserter(out), "\x1b[{};5;{}m", foreground ? 38 : 48,
-                     theme.ansi256(role));
+      out.append(foreground ? "\x1b[38;5;" : "\x1b[48;5;");
+      append_uint(out, theme.ansi256(role));
+      out.push_back('m');
       break;
     case ColorDepth::TrueColor: {
       const Rgb c = theme.rgb(role);
-      std::format_to(std::back_inserter(out), "\x1b[{};2;{};{};{}m", foreground ? 38 : 48, c.r,
-                     c.g, c.b);
+      out.append(foreground ? "\x1b[38;2;" : "\x1b[48;2;");
+      append_uint(out, static_cast<int>(c.r));
+      out.push_back(';');
+      append_uint(out, static_cast<int>(c.g));
+      out.push_back(';');
+      append_uint(out, static_cast<int>(c.b));
+      out.push_back('m');
       break;
     }
   }
@@ -88,10 +104,6 @@ void append_style(std::string& out, const Theme& theme, const Capabilities& caps
   append_color(out, theme, caps, style.bg, false);
 }
 
-bool is_bottom_right(const Frame& frame, int x, int y) {
-  return x == frame.width() - 1 && y == frame.height() - 1;
-}
-
 }  // namespace
 
 std::string encode_style(const Theme& theme, const Capabilities& caps, Style style) {
@@ -100,55 +112,57 @@ std::string encode_style(const Theme& theme, const Capabilities& caps, Style sty
   return out;
 }
 
-std::string synchronized_output(std::string_view frame_bytes) {
-  std::string out;
-  out.reserve(frame_bytes.size() + 16);
+void synchronized_output_into(std::string_view frame_bytes, std::string& out) {
+  out.clear();
+  if (out.capacity() < frame_bytes.size() + 16) out.reserve(frame_bytes.size() + 16);
   out.append("\x1b[?2026h");
   out.append(frame_bytes);
   out.append("\x1b[?2026l");
+}
+
+std::string synchronized_output(std::string_view frame_bytes) {
+  std::string out;
+  synchronized_output_into(frame_bytes, out);
   return out;
 }
 
+void render_frame_into(const Frame& frame, const Frame* previous, const Capabilities& caps,
+                       const Theme& theme, std::string& out) {
+  out.clear();
+  const std::size_t min_cap = static_cast<std::size_t>(frame.width() * frame.height()) * 4;
+  if (out.capacity() < min_cap) out.reserve(min_cap);
 
-
-std::string render_frame(const Frame& frame, const Frame* previous, const Capabilities& caps,
-                         const Theme& theme) {
-  std::string out;
-  out.reserve(static_cast<std::size_t>(frame.width() * frame.height()) * 4);
-
-  if (caps.alternate_screen && (previous == nullptr || previous->width() != frame.width() ||
-                                previous->height() != frame.height())) {
+  const bool has_prev =
+      previous != nullptr && previous->width() == frame.width() &&
+      previous->height() == frame.height();
+  if (caps.alternate_screen && !has_prev) {
     out.append("\x1b[2J");
   }
 
   Style current{};
   bool style_set = false;
-  for (int y = 0; y < frame.height(); ++y) {
+  const int w = frame.width();
+  const int h = frame.height();
+  for (int y = 0; y < h; ++y) {
+    const Cell* cur_row = frame.row_data(y);
+    const Cell* prev_row = has_prev ? previous->row_data(y) : nullptr;
+    const int row_limit = (y == h - 1) ? (w - 1) : w;  // never write the bottom-right cell
     int x = 0;
-    while (x < frame.width()) {
-      const bool changed =
-          previous == nullptr || previous->width() != frame.width() ||
-          previous->height() != frame.height() || !(frame.at(x, y) == previous->at(x, y));
-      if (!changed) {
+    while (x < row_limit) {
+      if (prev_row != nullptr && cur_row[x] == prev_row[x]) {
         ++x;
         continue;
       }
       const int run_start = x;
-      while (x < frame.width()) {
-        const bool cell_changed =
-            previous == nullptr || previous->width() != frame.width() ||
-            previous->height() != frame.height() || !(frame.at(x, y) == previous->at(x, y));
-        if (!cell_changed) break;
-        if (is_bottom_right(frame, x, y)) break;  // never write the final cell
-        ++x;
-      }
-      if (run_start == x) {
-        ++x;  // nothing writable in this run
-        continue;
+      ++x;
+      if (prev_row != nullptr) {
+        while (x < row_limit && !(cur_row[x] == prev_row[x])) ++x;
+      } else {
+        x = row_limit;
       }
       append_cup(out, run_start, y);
       for (int i = run_start; i < x; ++i) {
-        const Cell& cell = frame.at(i, y);
+        const Cell& cell = cur_row[i];
         if (cell.continuation) continue;
         if (!style_set || !(cell.style == current)) {
           append_style(out, theme, caps, cell.style);
@@ -159,6 +173,12 @@ std::string render_frame(const Frame& frame, const Frame* previous, const Capabi
       }
     }
   }
+}
+
+std::string render_frame(const Frame& frame, const Frame* previous, const Capabilities& caps,
+                         const Theme& theme) {
+  std::string out;
+  render_frame_into(frame, previous, caps, theme, out);
   return out;
 }
 

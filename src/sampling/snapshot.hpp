@@ -8,6 +8,7 @@
 #include <set>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "domain/metric.hpp"
@@ -309,6 +310,9 @@ struct Baselines {
   bool collect_connections{false};
   bool collect_gpu_processes{false};
   bool disable_gpu{false};
+  bool need_live_ports{true};
+  bool show_hidden_mounts{false};
+  bool disk_usage_hidden{false};
   std::string cached_hostname;
   std::chrono::steady_clock::time_point at{};
   std::optional<CpuStat> cpu;
@@ -324,6 +328,7 @@ struct Baselines {
   // needed for processes that are new since the previous scan.
   std::unordered_map<std::uint64_t, std::int32_t> process_uids;
   std::unordered_map<std::uint64_t, std::int32_t> process_uids_scratch;
+  std::unordered_set<std::uint64_t> seen_details_scratch;
 
   // Per-process slow data (I/O counters, fd count/limit, cgroup, socket
   // inode → port). Keyed by pid+starttime so a recycled pid cannot inherit the
@@ -358,6 +363,8 @@ struct Baselines {
     std::string stop_command;
     std::chrono::steady_clock::time_point context_at{};
     std::chrono::steady_clock::time_point fds_at{};
+    std::chrono::steady_clock::time_point limits_cgroup_at{};
+    std::chrono::steady_clock::time_point next_fd_refresh_at{};
     std::optional<std::uint64_t> cgroup_mem_current;
     std::optional<std::uint64_t> cgroup_mem_limit;
     std::optional<double> cgroup_throttle_percent;
@@ -370,6 +377,8 @@ struct Baselines {
   // Published on every tick so the port table stays visible between walks.
   std::optional<Metric<std::vector<PortSample>>> ports;
   std::chrono::steady_clock::time_point ports_at{};
+  bool ports_built_live{false};
+  std::optional<TcpHealthStats> tcp_health;
   // Listening inodes whose owner could not be resolved (root/permission or a
   // process not yet scanned). Retrying the whole /proc/<pid>/fd sweep every
   // second for those would be pure cost, so a miss is retried on a slower tier.
@@ -436,6 +445,8 @@ struct Baselines {
   // is probed once, then refreshed on a 2 s tier.
   std::optional<std::map<int, double>> frequencies;  // kernel index -> MHz
   std::chrono::steady_clock::time_point freq_at{};
+  std::optional<CpuPolicyInfo> cpu_policy;
+  std::chrono::steady_clock::time_point cpu_policy_at{};
   FrequencySource frequency_source{FrequencySource::None};
   std::optional<Availability> frequency_why;
   bool frequency_probed{false};
@@ -481,6 +492,7 @@ struct Baselines {
   // Transparent lookup: note runs every tick and must not
   // allocate a std::string just to look up a section name.
   std::unordered_map<std::string, Health, StringHash, StringEqual> health;
+  std::unordered_set<std::string, StringHash, StringEqual> unsupported_net_speeds;
 
   void note(std::string_view name, bool ok, std::chrono::steady_clock::time_point now,
             Availability why = Availability::TransientFailure) {
