@@ -1,11 +1,13 @@
 #pragma once
 // Result<T>: either a value or a Failure carrying reason, source and detail.
 // Uses std::expected when available and a variant-based fallback otherwise.
+#include <cstdint>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <variant>
 
+#include "compat/attributes.hpp"
 #include "compat/features.hpp"
 #include "domain/metric.hpp"
 
@@ -15,11 +17,38 @@
 
 namespace vt {
 
+enum class RecoveryAction : std::uint8_t { Retryable, FixInput, EscalateHuman };
+
+enum class ErrorCode : std::uint16_t {
+  None = 0,
+  TransientIo = 1001,
+  ParseError = 2001,
+  InvalidInput = 2002,
+  PermissionDenied = 3001,
+  Unsupported = 3002,
+};
+
+[[nodiscard]] constexpr RecoveryAction default_recovery(Availability why) noexcept {
+  switch (why) {
+    case Availability::TransientFailure: return RecoveryAction::Retryable;
+    case Availability::ParseFailure: return RecoveryAction::FixInput;
+    case Availability::Available:
+    case Availability::NotExposed:
+    case Availability::NeedsRoot:
+    case Availability::PermissionDenied:
+    case Availability::UnsupportedPlatform: return RecoveryAction::EscalateHuman;
+  }
+  return RecoveryAction::EscalateHuman;
+}
+
 struct Failure {
   Availability why{Availability::TransientFailure};
   SourceId source{};
   std::string detail{};
   int sys_error{0};  // errno, when the failure came from a syscall
+  ErrorCode code{ErrorCode::None};
+  RecoveryAction action{RecoveryAction::Retryable};
+  std::string fix_hint{};
 };
 
 #if TRIAGE_HAS_EXPECTED

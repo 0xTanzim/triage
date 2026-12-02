@@ -4,15 +4,17 @@ namespace vt {
 
 std::vector<Feature> feature_report() {
   return {
-      // Only features the binary actually exercises are reported, with the
-      // fallback that is compiled in when the feature is unavailable. Features
-      // detected in compat/ but unused (std::print, ranges::to, std::stacktrace,
-      // std::jthread, std::mdspan) are deliberately absent: they would be a
-      // claim, not a fact.
       {"std::expected", TRIAGE_HAS_EXPECTED != 0},
       {"std::generator", TRIAGE_HAS_GENERATOR != 0},
-      {"std::format", 1},
-      {"std::span", 1},
+      {"std::jthread", TRIAGE_HAS_JTHREAD != 0},
+      {"std::print", TRIAGE_HAS_PRINT != 0},
+      {"std::flat_map", TRIAGE_HAS_FLAT_MAP != 0},
+      {"std::function_ref", TRIAGE_HAS_FUNCTION_REF != 0},
+      {"std::move_only_function", TRIAGE_HAS_MOVE_ONLY_FUNCTION != 0},
+      {"std::mul_sat", TRIAGE_HAS_SATURATION != 0},
+      {"contracts", TRIAGE_HAS_CONTRACTS != 0},
+      {"std::format", true},
+      {"std::span", true},
   };
 }
 

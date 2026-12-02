@@ -8,6 +8,8 @@
 #include <string_view>
 #include <utility>
 
+#include "compat/attributes.hpp"
+
 namespace vt {
 
 enum class Availability : std::uint8_t {
@@ -47,21 +49,23 @@ class Metric {
   // Default construction is always "absent": no value can appear by accident.
   Metric() : value_(std::nullopt), why_(Availability::NotExposed), source_{} {}
 
-  static Metric ok(T value, SourceId source) {
+  [[nodiscard]] static Metric ok(T value, SourceId source) {
     return Metric(std::optional<T>(std::move(value)), Availability::Available, source);
   }
 
-  static Metric absent(Availability why, SourceId source) {
+  [[nodiscard]] static Metric absent(Availability why, SourceId source) {
     assert(why != Availability::Available);
     return Metric(std::nullopt, why, source);
   }
 
-  [[nodiscard]] bool available() const { return value_.has_value(); }
-  [[nodiscard]] const T& operator*() const { return *value_; }
-  [[nodiscard]] const T* operator->() const { return &*value_; }
-  [[nodiscard]] const std::optional<T>& value() const { return value_; }
-  [[nodiscard]] Availability why() const { return why_; }
-  [[nodiscard]] SourceId source() const { return source_; }
+  [[nodiscard]] bool available() const noexcept { return value_.has_value(); }
+  [[nodiscard]] const T& operator*() const TRIAGE_LIFETIMEBOUND { return *value_; }
+  [[nodiscard]] const T* operator->() const TRIAGE_LIFETIMEBOUND { return &*value_; }
+  [[nodiscard]] const std::optional<T>& value() const noexcept TRIAGE_LIFETIMEBOUND {
+    return value_;
+  }
+  [[nodiscard]] Availability why() const noexcept { return why_; }
+  [[nodiscard]] SourceId source() const noexcept { return source_; }
 
  private:
   Metric(std::optional<T> value, Availability why, SourceId source)

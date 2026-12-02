@@ -1,5 +1,6 @@
 #pragma once
 // Plain data produced by parsers and consumed by sampling and rendering.
+#include <array>
 #include <charconv>
 #include <chrono>
 #include <cstdint>
@@ -245,7 +246,7 @@ struct CpuInfo {
 }
 
 [[nodiscard]] inline constexpr bool is_watcher_process(std::string_view name) {
-  constexpr std::string_view kWatchers[] = {
+  constexpr std::array<std::string_view, 12> kWatchers{
       "npm", "pnpm", "yarn", "bun", "nodemon", "tsx", "vite", "cargo-watch",
       "watchexec", "air", "make", "ninja"};
   for (const auto candidate : kWatchers) {
@@ -255,7 +256,7 @@ struct CpuInfo {
 }
 
 [[nodiscard]] inline constexpr bool is_watcher_stop_process(std::string_view name) {
-  constexpr std::string_view kStops[] = {
+  constexpr std::array<std::string_view, 12> kStops{
       "bash", "zsh", "fish", "tmux", "screen", "sshd", "systemd",
       "init", "login", "gnome-terminal", "ptyxis", "kgx"};
   for (const auto candidate : kStops) {
