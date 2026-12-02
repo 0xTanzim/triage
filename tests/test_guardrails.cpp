@@ -1,6 +1,7 @@
 // Guardrails: mechanical checks that a policy is actually enforced, proven by
 // the fact that this test fails on a planted violation.
 #include <algorithm>
+#include <array>
 #include <filesystem>
 #include <string>
 #include <string_view>
@@ -141,17 +142,14 @@ VT_TEST(include_direction_respects_layer_order) {
   // directory and lower-numbered layers only. compat is a header-only feature
   // seam any layer may include. A new legitimate edge is added by editing this
   // table with a comment justifying it — never by weakening the scan.
-  static constexpr std::string_view kLayerOrder[] = {
+  static constexpr std::array<std::string_view, 11> kLayerOrder{
       "compat", "domain", "parsers", "platform", "sampling",
       "core", "render", "terminal", "input", "app", "cli",
   };
   const auto layer_of = [](std::string_view dir) -> int {
-    // Levels: compat/domain 0; parsers 1; platform 2 (it reuses the pure
-    // parsers); sampling 3; core 4; render 5; terminal 6; input 7; app/cli 8.
-    // core and input were previously absent and therefore unchecked.
-    for (std::size_t i = 0; i < std::size(kLayerOrder); ++i) {
+    for (std::size_t i = 0; i < kLayerOrder.size(); ++i) {
       if (kLayerOrder[i] == dir) {
-        constexpr int kLevels[] = {0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 8};
+        constexpr std::array<int, 11> kLevels{0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 8};
         return kLevels[i];
       }
     }
@@ -211,4 +209,25 @@ VT_TEST(include_direction_respects_layer_order) {
   }
   VT_CHECK(inspected >= 20);
   VT_CHECK(edges > 20);  // the scan must genuinely cover the include graph
+}
+
+VT_TEST(zero_legacy_cpp26_gate_enforced_across_src) {
+  int inspected = 0;
+  for (const auto& file : all_sources()) {
+    const auto rel = relative(file);
+    if (rel.rfind("tests/", 0) == 0) continue;
+    ++inspected;
+    const std::string text = read_source_file(rel);
+    for (const std::string_view banned :
+         {"std::endl", "reinterpret_cast", "std::auto_ptr", "std::bind("}) {
+      if (contains(text, banned)) {
+        VT_FAIL_AT("Gate 1 violation: " + std::string(banned) + " in " + rel, __FILE__, __LINE__);
+      }
+    }
+    if (rel.size() > 4 && rel.substr(rel.size() - 4) == ".hpp" &&
+        contains(text, "using namespace ")) {
+      VT_FAIL_AT("SF.7 violation: using namespace in header " + rel, __FILE__, __LINE__);
+    }
+  }
+  VT_CHECK(inspected >= 30);
 }

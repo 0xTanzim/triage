@@ -1,84 +1,56 @@
-# Modern C++26 Universal Engineering & Modernization Playbook
+# Modern C++26 Universal Engineering, Systems & AX/DX Playbook (v3)
 
-**Standards Target:** ISO C++26 (Primary, `-std=c++26`) | ISO C++23 (Fallback, `-std=c++23`) | C++29 Anti-Hallucination Guardrails  
-**Scope:** Universal reference for Principal C++ Engineers & Autonomous AI Coding Agents (Claude Code, Cursor, Codex, OpenCode, Windsurf, Copilot).
-
----
-
-## 1. Philosophy & Standards Governance
-
-Modern C++26 eliminates entire classes of legacy vulnerabilities through value semantics, explicit ownership, bounds-carrying views, compile-time reflection, contracts, and hardened standard libraries—without sacrificing zero-overhead performance. This playbook synthesizes:
-- [ISO C++26 Finalized Technical Work (Nov 2026 Búzios Trip Report)](https://herbsutter.com/2026/11/21/c26-is-done-again-trip-report-november-2026-iso-c-standards-meeting-buzios-brazil/)
-- [C++ Core Guidelines](https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines)
-- [Trail of Bits Modern C++ Security Skill](https://github.com/trailofbits/skills/blob/main/plugins/modern-cpp/skills/modern-cpp/SKILL.md)
-- [ECC C++ Coding Standards](https://github.com/affaan-m/ecc/blob/main/skills/cpp-coding-standards/SKILL.md)
-- [Safeguard 2026 C++ Security Best Practices](https://safeguard.sh/resources/blog/cpp-security-best-practices)
-- [Factory.ai C++ Modernization with clang-tidy](https://factory.com/articles/cpp-modernization-clang-tidy)
-
-### Four-Tier Feature Governance
-1. **Tier 1 — Mandatory Baseline (C++20/23):** `concepts`, `requires`, `std::ranges`, `std::span`, `std::string_view`, `std::mdspan`, `std::expected`, `std::print`/`std::format`, `std::jthread`, `std::flat_map`, deducing `this`, `<=>`, `std::out_ptr`.
-2. **Tier 2 — Active C++26 Upgrades:** Erroneous Behavior ([P2795](https://www.wholetomato.com/blog/c26-memory-safety-what-actually-ships-for-existing-code/)), Hardened Standard Library ([P3471](https://www.open-std.org/jtc1/sc22/wg21/docs/papers/2025/p3471r4.html)), `std::inplace_vector`, `std::hive`, `std::indirect`/`std::polymorphic`, `std::function_ref`, `= delete("reason")`, placeholder `_`, pack indexing `Ts...[N]`, `#embed`, `std::views::concat`, `std::string + std::string_view`, `<charconv>` bool checks, `<debugging>`, saturation arithmetic.
-3. **Tier 3 — Feature-Gated C++26 Systems:** Static Reflection (`^^T`, `[:...:]`, `template for`), Contracts (`pre`, `post`, `contract_assert`, `enforced` label P4451R2), `std::execution` (P2300 + P4453R1), `std::simd`, `std::linalg`, `std::hazard_pointer`, `std::rcu`. Always guard with `__cpp_*` macros.
-4. **Tier 4 — C++29 Horizon (Strictly Banned in C++26 Code):** Safety Profiles (P3984), Safe C++ (P3390 — discontinued), labeled `break`/`continue` (P3568R4), `0o` octal literals (P0085R5), `std::ranges::any_view` (P3411R7), `views::slice` (P3216R6), `std::optional::get_ptr()` (P4189R0).
+**Standards Target:** ISO C++26 (Finalized Nov 2026) | ISO C++23 Fallback | C++29 Anti-Hallucination Guardrails  
+**Compilers Supported:** GCC 15/16+ (`libstdc++`) | Clang 19/20+ (`libc++` / `libstdc++`) | MSVC 19.50+ / VS 2026 (`cl.exe` / `clang-cl`)  
+**Architecture:** DRY Single Source of Truth (`agents/`, `playbook/`, `skill/`, `templates/`)
 
 ---
 
-## 2. Architecture Pillars
+## 1. Mission & The 4 Hard Quality Gates
 
-### 2.1 Honest Memory Safety & Ownership
-- **What C++26 Gives You for Free:** Recompiling as C++26 turns uninitialized local reads from UB into deterministic **Erroneous Behavior** (P2795), and enabling **Hardened Standard Library** (P3471) adds terminating bounds checks to `vector::operator[]`, `span`, `string`, and `optional::operator*` (cutting Google's fleet segfaults by ~30% at ~0.3% CPU cost — [Whole Tomato](https://www.wholetomato.com/blog/c26-memory-safety-what-actually-ships-for-existing-code/)).
-- **What Remains Your Job:** Lifetime safety. `std::span` and `std::string_view` check **bounds**, never **lifetimes**. Enforce strict ownership trees (`std::unique_ptr` down, non-owning references/views across, `std::weak_ptr` for back-edges) and pass owned values into coroutines and threads.
-- **Rule of Zero:** Never write custom destructors, copy constructors, or move operators in business-logic classes; compose RAII primitives instead.
+AI coding agents default to legacy C++98/11 idioms and introduce ~2x redundant loops and memory growth ([r/cpp 2026 study](https://www.reddit.com/r/cpp/comments/1vtecoh/aigenerated_c_passes_tests_it_also_uses_nearly_2x/)), while ~70% of critical C/C++ CVEs remain memory-safety defects ([Safeguard 2026](https://safeguard.sh/resources/blog/cpp-security-best-practices)). This playbook eliminates both through **4 mechanical gates**:
 
-### 2.2 Modern Design Patterns (Value-First, Zero-Overhead)
-Replace classic GoF heap-heavy OOP hierarchies with modern C++23/26 patterns (detailed with code in `skill/modern-cpp26-universal/references/design-patterns.md`):
-- **Closed Polymorphism:** `std::variant` + `overloaded` + `std::visit` instead of virtual Visitor.
-- **Open Value Polymorphism:** `std::polymorphic<T>` / `std::indirect<T>` (C++26) or External Type Erasure instead of `shared_ptr<IBase>`.
-- **Static Polymorphism:** Deducing `this` + `concepts` instead of CRTP.
-- **Dependency Injection & Strategy:** `std::function_ref<Sig>` (non-owning sync) or concept-constrained templates instead of virtual interfaces.
-- **ABI Stability:** Pimpl with `std::indirect<Impl>` (automatic deep copy, `const`-propagating) or `std::unique_ptr<Impl>`.
-- **Construction:** Fallible static factory returning `std::expected<T, E>` (zero half-constructed objects or `init()` methods).
-- **Data-Oriented Design:** Struct-of-Arrays (SoA) + `std::hive` + `std::simd` for high-throughput systems.
-
-### 2.3 Error Handling & Design-by-Contract
-- **Recoverable Domain Errors:** `[[nodiscard]] std::expected<T, E>` chained with `.and_then()`, `.transform()`, `.or_else()`.
-- **Programmer Invariants:** C++26 Contracts (`pre`, `post`, `contract_assert`) with build-selectable semantics (`ignore`, `observe`, `enforce`, `quick-enforce`).
-- **Non-Ignorable Security Checks:** `pre<std::contracts::controls::enforced>(...)` (C++26 P4451R2) or explicit validation returning `std::unexpected(...)`.
-
-### 2.4 Concurrency, Locking & Custom Allocators
-- **Locking:** Bind every `std::mutex` privately to its protected state; lock multiple mutexes exclusively via `std::scoped_lock`; never hold a lock across callbacks or I/O.
-- **Structured Concurrency:** Prefer `std::jthread` + `std::stop_token` and `std::execution` Senders/Receivers (P2300) over raw `std::thread` and `std::async`.
-- **Lock-Free Reclamation:** Use `std::rcu_domain` for read-heavy workloads and `std::hazard_pointer` for general lock-free structures—never hand-roll lock-free `delete`.
-- **Allocators:** Stack / `std::inplace_vector<T, N>` → `std::pmr::monotonic_buffer_resource` (Arena) → Pool/Slab → `mimalloc`/`jemalloc`/`tcmalloc`. Isolate cross-thread atomics with `alignas(std::hardware_destructive_interference_size)`.
+1. **Gate 1 — Zero-Legacy Hard Rejection:** Ban raw `new`/`delete`, `malloc`/`free`, `NULL`, `std::auto_ptr`, C arrays, `(T*, size_t)` pairs, `printf`/`sprintf`/`strcpy`, `std::endl`, C-style casts, `reinterpret_cast` type punning, raw `union`, unscoped `enum`, `#define` constants, `std::enable_if`, `typedef`, `std::bind`, CRTP, legacy `std::function`, `std::vector<bool>`, `std::regex` on untrusted input, bare `std::thread`, unnamed lock guards, `std::async`, `volatile` thread sync, `using namespace` in headers, `return std::move(local)`, catch-by-value, and `[&]` in async/coroutines. Enforced by `templates/cpp26-anti-pattern-gate.py`.
+2. **Gate 2 — Forced Boy-Scout Modernization:** Never copy surrounding legacy style. Pin behavior with characterization tests, check all callers before changing signatures, and modernize every touched path to C++26/23.
+3. **Gate 3 — Compiler-Agnostic & C++29 Anti-Hallucination:** Target GCC, Clang, and MSVC via `templates/CMakeHardening.cmake` and `<version>` `__cpp_*` feature-test macros. Never emit removed/C++29 features as C++26 (especially **P2786 Trivial Relocatability** which was removed from C++26, **P3687 Splice Template Arguments**, **Safety Profiles P3984**, **Safe C++ P3390**, `inspect`, labeled `break`, `0o` octals, `any_view`, `views::slice`, `optional::get_ptr()` — [Herb Sutter Nov 2026](https://herbsutter.com/2026/11/21/c26-is-done-again-trip-report-november-2026-iso-c-standards-meeting-buzios-brazil/), [WG21 P4197R0](https://www.open-std.org/jtc1/sc22/wg21/docs/papers/2026/p4197r0.html)).
+4. **Gate 4 — Mechanical Verification:** `cpp26-anti-pattern-gate.py --json` → Hardened Build (`-Werror`/`/WX` + Hardened Stdlib) → `clang-tidy` → 4-Layer Tests (ASan/UBSan + TSan + Fuzzing).
 
 ---
 
-## 3. Anti-Slop Rules for AI Coding Agents
+## 2. Standards & Modules Governance
 
-Based on 2026 empirical studies of 3.52M+ changes showing AI-generated C++ often passes tests while introducing **~2x redundant loops and memory growth** ([r/cpp 2026 Study](https://www.reddit.com/r/cpp/comments/1vtecoh/aigenerated_c_passes_tests_it_also_uses_nearly_2x/)):
-1. **Single-Pass Pipelines:** Fuse filter/transform steps with `std::ranges` instead of allocating intermediate vectors.
-2. **Minimal Surface Area:** Never generate speculative factories, unused virtual bases, or 3K-LoC boilerplate commits.
-3. **Verified Headers Only:** Check compiler support before emitting C++26 headers; never invent standard APIs.
-4. **High-Signal Comments:** Document invariants, lifetimes, and memory-ordering proofs—never narrate obvious syntax.
-
----
-
-## 4. Legacy-to-Modern C++26 Modernization Roadmap
-
-Follow this 7-phase sequence when modernizing C++98/11/14/17 codebases ([Modernize Software Nov 2026](https://modernizesoftware.com/resources/blog/legacy-cpp-modernization)):
-1. **Baseline:** Inventory compilers, flags, third-party deps, and include depth.
-2. **Build Health:** Compile cleanly on a modern compiler at `-std=c++23`/`-std=c++26` with warnings on before refactoring.
-3. **Safety Net:** Add ASan/UBSan presets and Michael Feathers characterization tests on target modules.
-4. **Mechanical Idiom Passes (`clang-tidy -fix`):** One idiom per commit (`nullptr`, `override`, `using`, remove `std::auto_ptr`, range-for).
-5. **Ownership & Boundary Pass:** Classify owning vs observing pointers → `std::unique_ptr`, RAII handles, `std::span`/`std::string_view` at boundaries.
-6. **Structural Pass:** Untangle headers, split God classes, adopt `std::expected`, `std::flat_map`, `std::jthread`, and Contracts incrementally.
-7. **Lock It In:** Enforce `.clang-tidy`, hardened flags, CI sanitizers, and CycloneDX/SPDX SBOMs so code never regresses.
+- **Tier 1 (Mandatory C++20/23 Baseline):** `concepts`, `requires`, `std::ranges`, `std::span`, `std::string_view`, `std::mdspan`, `std::expected`, `std::generator`, `std::move_only_function`, `std::print`/`std::format`, `std::jthread`, `std::flat_map`, deducing `this`, `<=>`, `std::out_ptr`, `std::to_underlying`, `std::byteswap`, `std::start_lifetime_as`.
+- **Tier 2 (Active C++26 Upgrades):** Erroneous Behavior ([P2795](https://www.wholetomato.com/blog/c26-memory-safety-what-actually-ships-for-existing-code/)), Hardened Standard Library ([P3471](https://www.open-std.org/jtc1/sc22/wg21/docs/papers/2025/p3471r4.html)), `std::inplace_vector`, `std::hive`, `std::indirect`/`std::polymorphic`, `std::function_ref`, `std::copyable_function`, `= delete("reason")`, placeholder `_`, pack indexing `Ts...[N]`, `#embed`, `std::views::concat`, `std::string + std::string_view`, `<charconv>` bool checks, `<debugging>`, saturation arithmetic.
+- **Tier 3 (Feature-Gated C++26 Systems):** Static Reflection (`^^T`, `[:...:]`, `template for` — note MSVC lacks public P2996 support in 2026, [Whole Tomato May 2026](https://www.wholetomato.com/blog/cpp26-reflection-large-codebases/)), Contracts (`pre`/`post`/`contract_assert`/`pre<std::contracts::controls::enforced>` P4451R2), `std::execution` (P2300), `std::simd`, `std::linalg`, `std::hazard_pointer`, `std::rcu`. Always guard with `__cpp_*` macros.
+- **C++20/23/26 Modules (`import std;`) Policy:** Use Modules (`export module`) when building greenfield projects on Ninja + CMake 3.30+ / Xmake where all target compilers agree; otherwise default to strict self-contained headers (Core Guidelines SF.7/SF.8/SF.11) to avoid experimental CMake `import std;` UUID friction ([Mathieu Ropert Apr 2026](https://mropert.github.io/2026/04/13/modules_in_2026/)).
 
 ---
 
-## 5. Compiler Hardening, Tooling & CI Gate
+## 3. Closing the Rust Memory-Safety Gap
 
-- **CMake:** Target-based (`target_compile_features(app PRIVATE cxx_std_26)`), `CMAKE_EXPORT_COMPILE_COMMANDS ON`, `CMakePresets.json`, pinned `vcpkg`/`Conan` manifests.
-- **Hardening Flags:** `-Wall -Wextra -Wpedantic -Werror -Wconversion -Wsign-conversion -Wshadow -Wformat=2 -Werror=format-security -D_FORTIFY_SOURCE=3 -fstack-protector-strong -fstack-clash-protection -fcf-protection=full -ftrivial-auto-var-init=zero -fPIE -pie -Wl,-z,relro,-z,now` plus `-D_GLIBCXX_ASSERTIONS` (GCC) or `-D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_FAST` (Clang).
-- **CI Sanitizers:** ASan + UBSan on all PRs; TSan on concurrency suites; MSan (Clang) on FFI/low-level paths; libFuzzer on parsers.
-- **Agent Hook:** Run `templates/post-tool-use-cpp-check.sh` after every file edit so `clang-format` + `clang-tidy` diagnostics feed back to the AI agent automatically.
+Detailed in `skill/modern-cpp26-universal/references/rust-gap-and-memory-safety.md`:
+- **Spatial Safety:** `std::span`/`std::array`/`std::vector`/`std::inplace_vector`/`std::mdspan` + Hardened Stdlib (`-D_GLIBCXX_ASSERTIONS`, `-D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_FAST`, `/D_MSVC_STL_HARDENING=1` — Google fleet: ~30% fewer segfaults at ~0.3% CPU cost).
+- **Initialization & Temporal Safety:** Explicit init + C++26 Erroneous Behavior (P2795) + `[[clang::lifetimebound]]`/`[[msvc::lifetimebound]]` + owned coroutine params + `std::hive<T>` for pointer-stable containers + `std::jthread` declared **last** in classes.
+- **Data-Race & Arithmetic Safety:** `Synchronized<T>` mutex-data coupling + `std::scoped_lock` + TSan + `<numeric>` saturation ops (`std::add_sat`, `std::saturate_cast`) + `std::cmp_less` + [MISRA C++:2023 (TC1:2026)](https://www.parasoft.com/blog/misra-cpp-2023-tc1-2026-changes/) discipline.
+
+---
+
+## 4. Hardware, Virtual Memory, Kernel, Networking & Storage Systems
+
+- **CPU Cache & Virtual Memory (`references/hardware-and-kernel-optimization.md`):** SoA layout, largest-alignment-first struct packing, `alignas(std::hardware_destructive_interference_size)` against false sharing, `noexcept` moves, `std::bit_cast`/`std::start_lifetime_as`, zero TLB shootdowns (pre-map explicit 2MB/1GB Huge Pages, disable THP/KSM/auto-NUMA on low-latency nodes, tune `mimalloc`, ban writable file-backed `mmap` on hot paths — [Erik Rigtorp](https://rigtorp.se/virtual-memory/)), ban userspace spinlocks, SPSC ring buffers & memory-model-safe Seqlocks.
+- **Networking & `io_uring` (`references/networking-and-io-uring.md`):** Respect `IORING_OP_SEND_ZC` 2-CQE ownership (`IORING_CQE_F_NOTIF` before buffer reuse), multishot recv + provided buffer rings, `SQPOLL` lifetime discipline, Seastar thread-per-core shared-nothing shards ([ScyllaDB Jul 2026](https://www.scylladb.com/2026/07/22/asymmetric-io_uring-backend-seastar/)), and AF_XDP vs DPDK.
+- **Storage, Signals, Math & Security (`references/systems-storage-signals-and-security.md`):** 5-step crash-consistent file writes (`tmp` → CRC32C → `fsync(tmp)` → `rename` → **`fsync(parent_dir)`**), POSIX signals strictly via dedicated `sigwait`/`signalfd` `std::jthread`, bounded queues with backpressure, `steady_clock` for timeouts, zero global `-ffast-math`, per-thread FTZ/DAZ for DSP/audio subnormals, `explicit_bzero`/`SecureZeroMemory` + constant-time secret compare, coroutine symmetric transfer + HALO, and ThinLTO + PGO + BOLT + `-fvisibility=hidden` + `-fno-semantic-interposition`.
+
+---
+
+## 5. Modern Design Patterns, AX + DX & Modularity
+
+- **Modern Design Patterns (`references/design-patterns.md`):** `std::variant`+`std::visit`, `std::polymorphic`/`std::indirect` & External Type Erasure, Deducing `this` (no CRTP), Callable Triad (`function_ref`/`move_only_function`/`copyable_function`), static `std::expected` factories, Archetype SoA ECS + deferred command queues, and `extern "C"` `noexcept` FFI boundaries.
+- **AX + DX & Modular Code (`references/ax-dx-and-modular-architecture.md`):** 3-bucket AX errors (`Retryable`, `FixInput`, `EscalateHuman`) with stable codes & fix hints, non-interactive `--json`/`--dry-run`/`--schema` CLIs with semantic exit codes and zero stdout context pollution, fail-closed auth, DX-friendly strong types/designated initializers, and Vertical Slice / Modular Monolith CMake target isolation.
+
+---
+
+## 6. 4-Layer Testing, Profiling & 7-Phase Legacy Modernization
+
+- **4-Layer Testing & Profiling (`references/testing-fuzzing-and-profiling.md`):** (1) Unit/Characterization (Catch2/GoogleTest/Boost.UT), (2) Property-Based (Google FuzzTest/RapidCheck), (3) Coverage-Guided Fuzzing (libFuzzer + ASan/UBSan), (4) Concurrency Stress (TSan) — paired with Google Benchmark (`DoNotOptimize`/`ClobberMemory`), Linux `perf stat`/Flamegraphs, and `pahole`.
+- **7-Phase Modernization (`references/modernization-guide.md`):** Baseline → Build Health (`-std=c++26`/`/std:c++latest`) → Safety Net (ASan/UBSan + Characterization Tests) → `clang-tidy -fix` Idiom Passes → Ownership/Boundary Pass → Structural/C++26 Pass → Lock-In (`CMakeHardening.cmake`, `.clang-tidy`, `cpp26-anti-pattern-gate.py`, CycloneDX/SPDX SBOM).

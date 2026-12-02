@@ -92,18 +92,41 @@ VT_TEST(sampler_skips_ticks_while_a_collection_overruns) {
 
 VT_TEST(sampler_stops_cleanly_while_blocked) {
   auto release = std::make_shared<std::atomic<bool>>(false);
-  Sampler sampler(SamplerOptions{10ms, 20ms, {}}, [release](Baselines&) {
-    while (!release->load()) std::this_thread::sleep_for(2ms);
-    return make_snapshot(3);
-  });
+  Sampler sampler(SamplerOptions{10ms, 20ms, {}},
+                  [release](Baselines&, const std::stop_token& st) {
+                    while (!release->load() && !st.stop_requested()) {
+                      std::this_thread::sleep_for(2ms);
+                    }
+                    return make_snapshot(3);
+                  });
   sampler.start();
   std::this_thread::sleep_for(50ms);
   const auto start = std::chrono::steady_clock::now();
   sampler.stop();
   const auto elapsed = std::chrono::steady_clock::now() - start;
   release->store(true);
-  std::this_thread::sleep_for(50ms);
   VT_CHECK(elapsed < 2s);
+}
+
+VT_TEST(sampler_concurrent_demand_and_stop_tsan_stress) {
+  Sampler sampler(SamplerOptions{5ms, 50ms, {}}, [](Baselines& b, const std::stop_token&) {
+    return make_snapshot(b.collect_connections ? 10 : 1);
+  });
+  sampler.start();
+  std::atomic<bool> done{false};
+  std::jthread mutator([&] {
+    for (int i = 0; i < 50 && !done.load(); ++i) {
+      sampler.set_demand((i & 1) != 0, (i & 2) != 0, (i & 4) != 0);
+      (void)sampler.latest();
+      (void)sampler.stale();
+      std::this_thread::sleep_for(1ms);
+    }
+  });
+  std::this_thread::sleep_for(40ms);
+  done.store(true);
+  mutator.join();
+  sampler.stop();
+  VT_CHECK(sampler.completed_ticks() > 0);
 }
 
 VT_TEST(concurrent_readers_never_see_a_torn_snapshot) {

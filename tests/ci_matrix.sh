@@ -28,6 +28,14 @@ note() { printf '%s\n' "$*"; }
 
 # ---------------------------------------------------------------- stages ---
 
+stage_gate() {
+  note "== gate: C++26 anti-pattern gate + clang-tidy"
+  python3 scripts/cpp26_anti_pattern_gate.py --json >/dev/null || return 1
+  if command -v clang-tidy >/dev/null 2>&1 && [ -f build/dev/compile_commands.json ]; then
+    clang-tidy -p build/dev src/*/*.cpp src/*/*/*.cpp >/dev/null 2>&1 || return 1
+  fi
+}
+
 stage_strict() {
   note "== strict: warnings are errors + full suite"
   cmake --preset strict >/dev/null || return 1
@@ -122,6 +130,18 @@ stage_sanitizers() {
         record "sanitizer/$kind" FAIL
         return 1
       fi
+    elif command -v clang++ >/dev/null 2>&1; then
+      clang_preset="clang-$kind"
+      note "== sanitizer/$clang_preset: build + suite (Clang runtime)"
+      if cmake --preset "$clang_preset" >/dev/null &&
+         cmake --build --preset "$clang_preset" >/dev/null &&
+         "./build/$clang_preset/triage_tests"; then
+        attempted=$((attempted + 1))
+        record "sanitizer/$clang_preset" PASS
+      else
+        record "sanitizer/$clang_preset" FAIL
+        return 1
+      fi
     else
       record "sanitizer/$kind" SKIP "runtime probe failed (set TRIAGE_SANITIZER_LIB_DIR per docs/verification.md)"
     fi
@@ -142,6 +162,7 @@ stage_containers() {
 
 run_stage() {
   case "$1" in
+    gate)       stage_gate;       ;;
     strict)     stage_strict;     ;;
     fallbacks)  stage_fallbacks;  ;;
     smoke)      stage_smoke;      ;;
@@ -171,7 +192,7 @@ summary() {
 }
 
 if [ $# -eq 0 ] || [ "$1" = "all" ]; then
-  for stage in strict fallbacks smoke sanitizers containers; do
+  for stage in gate strict fallbacks smoke sanitizers containers; do
     run_stage "$stage"
     finish "$stage" $?
   done

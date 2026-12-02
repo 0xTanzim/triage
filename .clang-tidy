@@ -2,7 +2,10 @@
 Checks: >
   -*,
   bugprone-*,
+  cert-*,
   concurrency-*,
+  cppcoreguidelines-init-variables,
+  cppcoreguidelines-owning-memory,
   modernize-use-nullptr,
   modernize-use-override,
   modernize-use-using,
@@ -13,7 +16,9 @@ Checks: >
   performance-*,
   -bugprone-easily-swappable-parameters,
   -bugprone-unchecked-optional-access,
+  -cert-err58-cpp,
   -concurrency-mt-unsafe
+WarningsAsErrors: '*'
 HeaderFilterRegex: '^src/.*\.(hpp|h)$'
 CheckOptions:
   - key: performance-for-range-copy.WarnOnAllAutoCopies

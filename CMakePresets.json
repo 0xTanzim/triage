@@ -26,6 +26,15 @@
       }
     },
     {
+      "name": "clang-strict",
+      "inherits": "strict",
+      "displayName": "Clang Debug + full warning matrix + Werror",
+      "binaryDir": "${sourceDir}/build/clang-strict",
+      "cacheVariables": {
+        "CMAKE_CXX_COMPILER": "clang++"
+      }
+    },
+    {
       "name": "fallbacks",
       "inherits": "dev",
       "displayName": "Debug with every optional feature disabled",
@@ -73,6 +82,33 @@
       }
     },
     {
+      "name": "clang-asan",
+      "inherits": "clang-strict",
+      "displayName": "Clang AddressSanitizer",
+      "binaryDir": "${sourceDir}/build/clang-asan",
+      "cacheVariables": {
+        "TRIAGE_SANITIZE": "address"
+      }
+    },
+    {
+      "name": "clang-ubsan",
+      "inherits": "clang-strict",
+      "displayName": "Clang UndefinedBehaviorSanitizer",
+      "binaryDir": "${sourceDir}/build/clang-ubsan",
+      "cacheVariables": {
+        "TRIAGE_SANITIZE": "undefined"
+      }
+    },
+    {
+      "name": "clang-tsan",
+      "inherits": "clang-strict",
+      "displayName": "Clang ThreadSanitizer",
+      "binaryDir": "${sourceDir}/build/clang-tsan",
+      "cacheVariables": {
+        "TRIAGE_SANITIZE": "thread"
+      }
+    },
+    {
       "name": "musl-static",
       "displayName": "Static (musl; build inside Alpine)",
       "generator": "Ninja",
@@ -85,70 +121,56 @@
     }
   ],
   "buildPresets": [
-    {
-      "name": "dev",
-      "configurePreset": "dev"
-    },
-    {
-      "name": "strict",
-      "configurePreset": "strict"
-    },
-    {
-      "name": "fallbacks",
-      "configurePreset": "fallbacks"
-    },
-    {
-      "name": "release",
-      "configurePreset": "release"
-    },
-    {
-      "name": "asan",
-      "configurePreset": "asan"
-    },
-    {
-      "name": "ubsan",
-      "configurePreset": "ubsan"
-    },
-    {
-      "name": "tsan",
-      "configurePreset": "tsan"
-    },
-    {
-      "name": "musl-static",
-      "configurePreset": "musl-static"
-    }
+    { "name": "dev", "configurePreset": "dev" },
+    { "name": "strict", "configurePreset": "strict" },
+    { "name": "clang-strict", "configurePreset": "clang-strict" },
+    { "name": "fallbacks", "configurePreset": "fallbacks" },
+    { "name": "release", "configurePreset": "release" },
+    { "name": "asan", "configurePreset": "asan" },
+    { "name": "ubsan", "configurePreset": "ubsan" },
+    { "name": "tsan", "configurePreset": "tsan" },
+    { "name": "clang-asan", "configurePreset": "clang-asan" },
+    { "name": "clang-ubsan", "configurePreset": "clang-ubsan" },
+    { "name": "clang-tsan", "configurePreset": "clang-tsan" },
+    { "name": "musl-static", "configurePreset": "musl-static" }
   ],
   "testPresets": [
     {
       "name": "dev",
       "configurePreset": "dev",
-      "output": {
-        "outputOnFailure": true
-      }
+      "output": { "outputOnFailure": true }
     },
     {
       "name": "asan",
       "configurePreset": "asan",
-      "output": {
-        "outputOnFailure": true
-      },
-      "environment": {
-        "ASAN_OPTIONS": "detect_leaks=1:abort_on_error=0"
-      }
+      "output": { "outputOnFailure": true },
+      "environment": { "ASAN_OPTIONS": "detect_leaks=1:abort_on_error=0" }
     },
     {
       "name": "ubsan",
       "configurePreset": "ubsan",
-      "output": {
-        "outputOnFailure": true
-      }
+      "output": { "outputOnFailure": true }
     },
     {
       "name": "tsan",
       "configurePreset": "tsan",
-      "output": {
-        "outputOnFailure": true
-      }
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "clang-asan",
+      "configurePreset": "clang-asan",
+      "output": { "outputOnFailure": true },
+      "environment": { "ASAN_OPTIONS": "detect_leaks=1:abort_on_error=0" }
+    },
+    {
+      "name": "clang-ubsan",
+      "configurePreset": "clang-ubsan",
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "clang-tsan",
+      "configurePreset": "clang-tsan",
+      "output": { "outputOnFailure": true }
     }
   ]
 }
