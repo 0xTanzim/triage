@@ -84,7 +84,7 @@ bool probe_remote_statfs(const std::string& path, struct statfs& out_st,
   static std::atomic<bool> busy{false};
   if (busy.exchange(true, std::memory_order_acq_rel)) return false;
   auto state = std::make_shared<ProbeState>();
-  std::thread([state, path]() {
+  std::jthread([state, path]() {
     struct statfs st {};
     struct stat meta {};
     const bool ok = (::statfs(path.c_str(), &st) == 0) && (::stat(path.c_str(), &meta) == 0);
