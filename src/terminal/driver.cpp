@@ -9,6 +9,7 @@
 #include <charconv>
 #include <cstddef>
 #include <cstdlib>
+#include <span>
 #include <string>
 #include <string_view>
 
@@ -201,9 +202,9 @@ bool write_all(int fd, std::string_view data) {
 
 namespace {
 
-bool run_clipboard_helper(char* const argv[], std::string_view text) {
-  int pipefd[2]{-1, -1};
-  if (pipe2(pipefd, O_CLOEXEC) != 0) return false;
+bool run_clipboard_helper(std::span<char* const> argv, std::string_view text) {
+  std::array<int, 2> pipefd{-1, -1};
+  if (pipe2(pipefd.data(), O_CLOEXEC) != 0) return false;
   const pid_t pid = fork();
   if (pid < 0) {
     ::close(pipefd[0]);
@@ -220,7 +221,7 @@ bool run_clipboard_helper(char* const argv[], std::string_view text) {
       ::dup2(devnull, STDERR_FILENO);
       if (devnull > STDERR_FILENO) ::close(devnull);
     }
-    ::execvp(argv[0], argv);
+    ::execvp(argv[0], argv.data());
     ::_exit(127);
   }
   ::close(pipefd[0]);
@@ -235,21 +236,21 @@ bool run_clipboard_helper(char* const argv[], std::string_view text) {
 
 bool try_native_clipboard(std::string_view text) {
   if (const char* wayland = std::getenv("WAYLAND_DISPLAY"); wayland && *wayland != '\0') {
-    char cmd[] = "wl-copy";
-    char* const argv[] = {cmd, nullptr};
+    std::string cmd = "wl-copy";
+    std::array<char*, 2> argv{cmd.data(), nullptr};
     if (run_clipboard_helper(argv, text)) return true;
   }
   if (const char* x11 = std::getenv("DISPLAY"); x11 && *x11 != '\0') {
-    char xclip[] = "xclip";
-    char sel[] = "-selection";
-    char clip[] = "clipboard";
-    char* const xclip_argv[] = {xclip, sel, clip, nullptr};
+    std::string xclip = "xclip";
+    std::string sel = "-selection";
+    std::string clip = "clipboard";
+    std::array<char*, 4> xclip_argv{xclip.data(), sel.data(), clip.data(), nullptr};
     if (run_clipboard_helper(xclip_argv, text)) return true;
 
-    char xsel[] = "xsel";
-    char xsel_clip[] = "--clipboard";
-    char xsel_in[] = "--input";
-    char* const xsel_argv[] = {xsel, xsel_clip, xsel_in, nullptr};
+    std::string xsel = "xsel";
+    std::string xsel_clip = "--clipboard";
+    std::string xsel_in = "--input";
+    std::array<char*, 4> xsel_argv{xsel.data(), xsel_clip.data(), xsel_in.data(), nullptr};
     if (run_clipboard_helper(xsel_argv, text)) return true;
   }
   return false;
