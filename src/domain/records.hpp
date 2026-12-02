@@ -30,8 +30,13 @@ struct TempReading {
   // critical limit. Both stay empty when the chip does not expose them: a
   // guessed threshold would create false alarms.
   std::string category;
+  std::string key;
+  std::string raw_name;
   std::optional<double> max_celsius;
   std::optional<double> crit_celsius;
+  std::optional<double> session_min_celsius;
+  std::optional<double> session_peak_celsius;
+  std::optional<double> peak_age_seconds;
   bool hot{false};
   bool warn{false};
 };
@@ -44,16 +49,37 @@ struct FanReading {
 
 struct BatteryReading {
   std::string name;
+  std::string model;
   std::optional<int> percent;
   std::string state;
   std::optional<std::uint64_t> seconds_left;
   std::optional<double> power_watts;
+  std::optional<double> health_percent;
+  std::optional<int> cycle_count;
+  std::optional<double> voltage_volts;
+  std::optional<bool> ac_online;
+};
+
+struct PowerRailReading {
+  std::string name;
+  std::optional<double> watts;
+  Availability status{Availability::Available};
+};
+
+struct CpuPolicyInfo {
+  std::string governor;
+  std::string epp;
+  std::optional<double> min_mhz;
+  std::optional<double> max_mhz;
+  std::optional<double> cur_mhz;
 };
 
 struct SensorSet {
   std::vector<TempReading> temps;
   std::vector<FanReading> fans;
   std::optional<BatteryReading> battery;
+  std::vector<PowerRailReading> power_rails;
+  std::optional<CpuPolicyInfo> cpu_policy;
 };
 
 struct GpuInfo {
@@ -62,9 +88,14 @@ struct GpuInfo {
   std::string driver;
   std::string model;  // empty when only PCI ids are readable
   bool model_known{false};
+  std::string pci_slot;
+  std::string power_state;  // D0 / D3cold from /sys/class/drm/card*/device/power_state
   // Runtime telemetry. Every field is optional: NVML may not be installed and
   // the DRM sysfs attributes differ per vendor. Absent is never zero.
   std::optional<double> util_percent;
+  std::optional<double> mem_util_percent;
+  std::optional<double> enc_util_percent;
+  std::optional<double> dec_util_percent;
   std::optional<double> vram_used_mb;
   std::optional<double> vram_total_mb;
   // Integrated GPUs expose shared graphics memory (GTT) rather than dedicated
@@ -72,8 +103,27 @@ struct GpuInfo {
   std::string memory_label{"VRAM"};
   // i915/xe expose a current GT frequency even where busyness is unavailable.
   std::optional<double> freq_mhz;
+  std::optional<double> min_freq_mhz;
+  std::optional<double> max_freq_mhz;
+  std::optional<double> mem_freq_mhz;
+  std::optional<double> max_mem_freq_mhz;
   std::optional<double> temp_celsius;
   std::optional<double> power_watts;
+  std::optional<double> power_limit_watts;
+  std::optional<int> pstate;
+  std::optional<int> pcie_gen;
+  std::optional<int> pcie_width;
+  std::string throttle_reason;
+};
+
+struct GpuProcessSample {
+  Pid pid{};
+  std::string name;
+  std::string gpu_name;
+  std::string pci_slot;
+  std::string type;  // "Gfx", "Comp", "Gfx+Comp", "DRM"
+  std::optional<std::uint64_t> vram_bytes;
+  std::optional<double> engine_percent;
 };
 
 // One block device or partition as /sys/block describes it. Usage comes from

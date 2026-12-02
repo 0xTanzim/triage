@@ -1,13 +1,41 @@
 #pragma once
 // Tokenising and numeric helpers shared by the parsers. Pure, no I/O.
+#include <array>
 #include <charconv>
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
 
 namespace vt {
+
+template <class Fn>
+inline void for_each_line(std::string_view text, Fn&& fn) {
+  std::size_t start = 0;
+  while (start < text.size()) {
+    const std::size_t nl = text.find('\n', start);
+    if (nl == std::string_view::npos) {
+      fn(text.substr(start));
+      break;
+    }
+    fn(text.substr(start, nl - start));
+    start = nl + 1;
+  }
+}
+
+inline std::size_t split_ws_fixed(std::string_view line, std::span<std::string_view> out) {
+  std::size_t count = 0;
+  std::size_t i = 0;
+  while (i < line.size() && count < out.size()) {
+    while (i < line.size() && (line[i] == ' ' || line[i] == '\t' || line[i] == '\r')) ++i;
+    const std::size_t start = i;
+    while (i < line.size() && line[i] != ' ' && line[i] != '\t' && line[i] != '\r') ++i;
+    if (i > start) out[count++] = line.substr(start, i - start);
+  }
+  return count;
+}
 
 inline std::vector<std::string_view> split_lines(std::string_view text) {
   std::vector<std::string_view> out;

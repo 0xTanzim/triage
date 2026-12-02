@@ -1,5 +1,6 @@
 #pragma once
 // Plain data produced by parsers and consumed by sampling and rendering.
+#include <charconv>
 #include <chrono>
 #include <cstdint>
 #include <optional>
@@ -56,6 +57,8 @@ struct MemInfo {
   std::uint64_t sreclaimable{0};
   std::uint64_t swap_total{0};
   std::uint64_t swap_free{0};
+  std::uint64_t dirty{0};
+  std::uint64_t writeback{0};
   std::uint64_t page_faults{0};
   bool available_was_derived{false};
 };
@@ -129,6 +132,7 @@ struct PressureFile {
 struct VmStat {
   std::uint64_t pswpin{0};
   std::uint64_t pswpout{0};
+  std::uint64_t oom_kill{0};
 };
 
 // /proc/<pid>/io: cumulative bytes, used for a per-process rate.
@@ -146,11 +150,22 @@ struct ProcessLimits {
 struct ProcessFds {
   int count{0};
   std::vector<std::uint64_t> socket_inodes;
+  std::vector<int> drm_fds;
+};
+
+struct DrmFdInfo {
+  std::string driver;
+  std::string pdev;
+  std::uint64_t client_id{0};
+  std::uint64_t memory_bytes{0};
+  std::uint64_t engine_ns{0};
 };
 
 enum class SocketState : std::uint8_t {
   Listening,
   Established,
+  SynSent,
+  SynRecv,
   TimeWait,
   CloseWait,
   Other,
@@ -164,6 +179,8 @@ struct TcpSocket {
   // done without byte-order helpers, so this stays testable and portable.
   std::string local_ip;
   std::uint16_t local_port{0};
+  std::string remote_ip;
+  std::uint16_t remote_port{0};
   std::uint64_t inode{0};
   // Owning uid as recorded by the kernel. It lets the port table name the
   // owner when the process fd table is unreadable (typically root-owned
@@ -174,6 +191,16 @@ struct TcpSocket {
   bool bind_any{false};
   bool bind_loopback{false};
   bool udp{false};
+};
+
+struct TcpSnmpStats {
+  std::uint64_t retrans_segs{0};
+  std::uint64_t out_segs{0};
+};
+
+struct DefaultRoute {
+  std::string iface;
+  std::string gateway;
 };
 
 // /proc/<pid>/cgroup (cgroup v2 uses a single "0::<path>" line).
@@ -201,5 +228,40 @@ struct CpuInfo {
   std::optional<int> sockets;
   std::vector<CpuInfoCore> cores;  // ascending processor index
 };
+
+// Shared port-classification and watcher-process rules (single source of truth
+// across sampling, rendering, and input).
+[[nodiscard]] inline constexpr bool is_hidden_default_port(std::uint16_t port) {
+  return port >= 32768 || port == 53 || port == 68 || port == 123 || port == 323 ||
+         port == 631 || port == 1900 || port == 5353 || port == 5355 || port == 3702 ||
+         port == 27500;
+}
+
+[[nodiscard]] inline std::uint16_t parse_port_tag(std::string_view tag) {
+  if (tag.size() <= 1 || tag.front() != ':') return 0;
+  std::uint16_t port = 0;
+  const auto res = std::from_chars(tag.data() + 1, tag.data() + tag.size(), port);
+  return res.ec == std::errc{} ? port : std::uint16_t{0};
+}
+
+[[nodiscard]] inline constexpr bool is_watcher_process(std::string_view name) {
+  constexpr std::string_view kWatchers[] = {
+      "npm", "pnpm", "yarn", "bun", "nodemon", "tsx", "vite", "cargo-watch",
+      "watchexec", "air", "make", "ninja"};
+  for (const auto candidate : kWatchers) {
+    if (name == candidate) return true;
+  }
+  return false;
+}
+
+[[nodiscard]] inline constexpr bool is_watcher_stop_process(std::string_view name) {
+  constexpr std::string_view kStops[] = {
+      "bash", "zsh", "fish", "tmux", "screen", "sshd", "systemd",
+      "init", "login", "gnome-terminal", "ptyxis", "kgx"};
+  for (const auto candidate : kStops) {
+    if (name == candidate) return true;
+  }
+  return false;
+}
 
 }  // namespace vt

@@ -43,6 +43,7 @@ std::optional<std::int64_t> parse_interval_ms(std::string_view text) {
   std::int64_t value = 0;
   const auto result = std::from_chars(text.data(), text.data() + text.size(), value);
   if (result.ec != std::errc{} || result.ptr != text.data() + text.size()) return std::nullopt;
+  if (value < 0 || value > kMaxIntervalMs / multiplier) return std::nullopt;
   value *= multiplier;
   if (value < kMinIntervalMs || value > kMaxIntervalMs) return std::nullopt;
   return value;
@@ -64,6 +65,18 @@ Parsed parse_args(int argc, char** argv, bool stdout_is_tty) {
     if (arg == "--ascii") { options.ascii = true; continue; }
     if (arg == "--no-color") { options.no_color = true; continue; }
     if (arg == "--no-mouse") { options.mouse = false; continue; }
+    if (arg == "--no-gpu") { options.no_gpu = true; continue; }
+    if (arg == "--history") {
+      if (i + 1 >= argc) return Parsed{ParseError{"--history requires a number (1..600)"}};
+      std::size_t n = 0;
+      const std::string_view v = argv[++i];
+      const auto res = std::from_chars(v.data(), v.data() + v.size(), n);
+      if (res.ec != std::errc{} || res.ptr != v.data() + v.size() || n < 1 || n > 600) {
+        return Parsed{ParseError{"invalid --history; use 1..600"}};
+      }
+      options.history_cap = n;
+      continue;
+    }
     if (arg == "--rate") {
       if (i + 1 >= argc) {
         return Parsed{ParseError{std::format("{} requires a value (e.g. 500ms, 2s)", arg)}};

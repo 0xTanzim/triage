@@ -19,7 +19,8 @@ class Percent {
  public:
   static std::optional<Percent> of(std::uint64_t part, std::uint64_t total) {
     if (total == 0) return std::nullopt;
-    const double p = (static_cast<double>(part) * 100.0) / static_cast<double>(total);
+    double p = (static_cast<double>(part) * 100.0) / static_cast<double>(total);
+    if (p > 100.0) p = 100.0;
     return Percent(p);
   }
 
@@ -36,7 +37,7 @@ class Percent {
 
  private:
   explicit Percent(double v) : value_(v) {}
-  double value_;
+  double value_{0.0};
 };
 
 }  // namespace vt

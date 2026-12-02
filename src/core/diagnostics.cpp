@@ -46,7 +46,7 @@ Diagnosis nominal(const Snapshot& snapshot) {
                                   (1024.0 * 1024.0 * 1024.0));
     }
   }
-  d.action = "Press e to inspect the evidence, p to scrub the last minute.";
+  d.action = "Press p to scrub the last minute, or i to inspect a workload.";
   return d;
 }
 
@@ -178,6 +178,56 @@ Diagnosis diagnose(const Snapshot& snapshot) {
       d.action = "Press f to focus the top CPU task; 3 opens the full sensor matrix.";
       return d;
     }
+  }
+
+  if (snapshot.oom_kills_since_start > 0) {
+    Diagnosis d;
+    d.level = HealthLevel::Critical;
+    d.label = "\u25cf OOM KILL DETECTED";
+    d.summary = std::format("{} process(es) terminated by Linux OOM killer",
+                            snapshot.oom_kills_since_start);
+    d.reason = "The kernel OOM killer terminated a task due to memory exhaustion.";
+    d.action = "Press 2 to inspect memory-heavy workloads; e explains every source.";
+    return d;
+  }
+
+  if (snapshot.processes.available()) {
+    for (const auto& p : (*snapshot.processes)->all) {
+      if (p.kernel_thread || !p.fds.has_value() || !p.fd_limit.has_value() || *p.fd_limit <= 0) {
+        continue;
+      }
+      if (static_cast<std::int64_t>(*p.fds) * 100 >= static_cast<std::int64_t>(*p.fd_limit) * 85) {
+        Diagnosis d;
+        d.level = HealthLevel::Warning;
+        d.label = "\u25cf FD EXHAUSTION RISK";
+        d.summary = std::format("{} (PID {}) at {}/{} FDs", p.name, p.pid.v, *p.fds, *p.fd_limit);
+        d.culprit = p.pid;
+        d.reason = "A single process is approaching its per-PID RLIMIT_NOFILE cap (EMFILE risk).";
+        d.action = "Press f to focus the process, i to inspect.";
+        return d;
+      }
+    }
+  }
+
+  if (snapshot.tcp_health.has_value() && snapshot.tcp_health->close_wait >= 10) {
+    Diagnosis d;
+    d.level = HealthLevel::Warning;
+    d.label = "\u25cf CLOSE_WAIT LEAK";
+    d.summary = std::format("{} sockets stuck in CLOSE_WAIT", snapshot.tcp_health->close_wait);
+    d.reason = "A local process is not closing sockets after the remote peer disconnected.";
+    d.action = "Press 4 and switch to Conns to identify the leaking app.";
+    return d;
+  }
+
+  if (snapshot.tcp_health.has_value() && snapshot.tcp_health->retrans_per_sec.has_value() &&
+      *snapshot.tcp_health->retrans_per_sec >= 5.0) {
+    Diagnosis d;
+    d.level = HealthLevel::Warning;
+    d.label = "\u25cf NET RETRANS SPIKE";
+    d.summary = std::format("{:.1f} TCP retransmits/s", *snapshot.tcp_health->retrans_per_sec);
+    d.reason = "High TCP segment retransmission indicates packet loss or link congestion.";
+    d.action = "Press 4 -> Ifaces to inspect drops, gateway, and DNS.";
+    return d;
   }
 
   return nominal(snapshot);

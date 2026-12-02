@@ -27,4 +27,7 @@ std::string sanitize_for_display(std::string_view s);
 std::string truncate_to_width(std::string_view s, int width,
                               std::string_view ellipsis = "\u2026");
 
+// Locale-free ASCII case-insensitive substring match without heap allocation.
+bool contains_icase(std::string_view haystack, std::string_view needle);
+
 }  // namespace vt

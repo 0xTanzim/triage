@@ -27,6 +27,10 @@ Result<ProcessIo> parse_proc_pid_io(std::string_view text);
 Result<ProcessLimits> parse_proc_pid_limits(std::string_view text);
 Result<CgroupPath> parse_proc_pid_cgroup(std::string_view text);
 Result<std::vector<TcpSocket>> parse_proc_net_sockets(std::string_view text, bool udp);
+Result<TcpSnmpStats> parse_proc_net_snmp(std::string_view text);
+Result<DefaultRoute> parse_proc_net_route(std::string_view text);
+Result<std::vector<std::string>> parse_resolv_conf(std::string_view text);
+Result<DrmFdInfo> parse_drm_fdinfo(std::string_view text);
 
 // "0-3,8,10-12" -> ascending, de-duplicated indices. An empty document is a
 // valid empty list; callers decide whether empty means "unrestricted" or

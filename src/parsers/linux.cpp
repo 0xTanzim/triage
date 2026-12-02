@@ -19,7 +19,6 @@ constexpr SourceId kMountInfo{"/proc/self/mountinfo"};
 constexpr SourceId kDiskStats{"/proc/diskstats"};
 constexpr SourceId kNetDev{"/proc/net/dev"};
 constexpr SourceId kPidStat{"/proc/<pid>/stat"};
-constexpr SourceId kPidStatus{"/proc/<pid>/status"};
 constexpr SourceId kCpuInfo{"/proc/cpuinfo"};
 constexpr SourceId kCpuSet{"/sys/devices/system/cpu"};
 
@@ -60,7 +59,11 @@ std::string unescape_octal(std::string_view s) {
     if (s[i] == '\\' && i + 3 < s.size() && is_octal(s[i + 1]) && is_octal(s[i + 2]) &&
         is_octal(s[i + 3])) {
       const int v = (s[i + 1] - '0') * 64 + (s[i + 2] - '0') * 8 + (s[i + 3] - '0');
-      out.push_back(static_cast<char>(v));
+      if (v > 0 && v <= 255) {
+        out.push_back(static_cast<char>(v));
+      } else {
+        out.append(s.substr(i, 4));
+      }
       i += 4;
     } else {
       out.push_back(s[i]);
@@ -103,7 +106,7 @@ Result<CpuStat> parse_proc_stat(std::string_view text) {
       if (!parse_cpu_fields(t, 1, core.times)) {
         return fail(Availability::ParseFailure, kProcStat, "bad per-core cpu line");
       }
-      out.cores.push_back(std::move(core));
+      out.cores.push_back(core);
     } else if (key == "ctxt" && t.size() > 1) {
       out.ctxt = parse_u64(t[1]).value_or(0);
     } else if (key == "processes" && t.size() > 1) {
@@ -145,6 +148,8 @@ Result<MemInfo> parse_meminfo(std::string_view text) {
     else if (key == "SReclaimable") { out.sreclaimable = bytes; }
     else if (key == "SwapTotal") { out.swap_total = bytes; }
     else if (key == "SwapFree") { out.swap_free = bytes; }
+    else if (key == "Dirty") { out.dirty = bytes; }
+    else if (key == "Writeback") { out.writeback = bytes; }
   }
   if (!saw_total || out.total == 0) {
     return fail(Availability::ParseFailure, kMemInfo, "missing MemTotal");
@@ -327,7 +332,9 @@ Result<ProcStat> parse_proc_pid_stat(Pid pid, std::string_view text) {
   out.utime = parse_u64(utime_token).value_or(0);
   out.stime = parse_u64(stime_token).value_or(0);
   out.num_threads = parse_u64(threads_token).value_or(0);
-  out.starttime = parse_u64(start_token).value_or(0);
+  const auto st = parse_u64(start_token);
+  if (!st) return fail(Availability::ParseFailure, kPidStat, "bad starttime");
+  out.starttime = *st;
   out.rss_pages = parse_i64(rss_token).value_or(0);
   // Field 39 (0-based token 36 after the comm) is the last CPU the task ran
   // on. Older or stripped kernels may omit it; -1 means "not reported".
@@ -462,9 +469,9 @@ Result<PressureFile> parse_pressure(std::string_view text) {
       const auto value = parse_double_token(t[i].substr(kAvg10.size()));
       if (!value) return fail(Availability::ParseFailure, SourceId{"/proc/pressure"}, "bad avg10");
       if (t[0] == "some") {
-        out.some_avg10 = *value;
+        out.some_avg10 = value;
       } else {
-        out.full_avg10 = *value;
+        out.full_avg10 = value;
       }
       any = true;
       break;
@@ -490,6 +497,8 @@ Result<VmStat> parse_vmstat(std::string_view text) {
       const auto value = parse_u64(t[1]);
       if (!value) return fail(Availability::ParseFailure, SourceId{"/proc/vmstat"}, "bad pswpout");
       out.pswpout = *value;
+    } else if (t[0] == "oom_kill") {
+      if (const auto value = parse_u64(t[1])) out.oom_kill = *value;
     }
   }
   if (!saw_in) return fail(Availability::ParseFailure, SourceId{"/proc/vmstat"}, "pswpin missing");
@@ -523,7 +532,7 @@ Result<ProcessLimits> parse_proc_pid_limits(std::string_view text) {
     if (t[3] == "unlimited") return ProcessLimits{};
     const auto soft = parse_u64(t[3]);
     if (!soft) return fail(Availability::ParseFailure, SourceId{"/proc/<pid>/limits"}, "bad soft limit");
-    return ProcessLimits{*soft};
+    return ProcessLimits{soft};
   }
   return fail(Availability::ParseFailure, SourceId{"/proc/<pid>/limits"}, "Max open files missing");
 }
@@ -667,6 +676,8 @@ bool all_zero_hex(std::string_view text) {
 SocketState tcp_state(std::string_view state) {
   if (state == "0A") return SocketState::Listening;
   if (state == "01") return SocketState::Established;
+  if (state == "02") return SocketState::SynSent;
+  if (state == "03") return SocketState::SynRecv;
   if (state == "06") return SocketState::TimeWait;
   if (state == "08") return SocketState::CloseWait;
   return SocketState::Other;
@@ -676,24 +687,28 @@ SocketState tcp_state(std::string_view state) {
 
 Result<std::vector<TcpSocket>> parse_proc_net_sockets(std::string_view text, bool udp) {
   const SourceId id = udp ? SourceId{"/proc/net/udp"} : SourceId{"/proc/net/tcp"};
-  if (too_large(text)) return fail(Availability::ParseFailure, id, "input too large");
+  constexpr std::size_t kMaxSocketBytes = 32U << 20;  // 32 MiB streaming cap
+  if (text.size() > kMaxSocketBytes) {
+    return fail(Availability::ParseFailure, id, "input too large");
+  }
   std::vector<TcpSocket> out;
   bool saw_header = false;
-  for (const auto line : split_lines(text)) {
-    const auto t = split_ws(line);
+  for_each_line(text, [&](std::string_view line) {
+    std::array<std::string_view, 12> t{};
+    const std::size_t nt = split_ws_fixed(line, t);
     if (!saw_header) {
-      if (t.size() >= 2 && t[0] == "sl" && t[1] == "local_address") saw_header = true;
-      continue;
+      if (nt >= 2 && t[0] == "sl" && t[1] == "local_address") saw_header = true;
+      return;
     }
-    if (t.size() < 10) continue;
+    if (nt < 10) return;
     const auto colon = t[1].rfind(':');
-    if (colon == std::string_view::npos) continue;
+    if (colon == std::string_view::npos) return;
     const auto port = parse_hex_token(t[1].substr(colon + 1));
     const auto inode = parse_u64(t[9]);
     // Port 0 means there is no local endpoint to report. Inode 0 is a real
     // state: TIME_WAIT sockets are not backed by an open file.
-    if (!port || *port == 0 || *port > 65535) continue;
-    if (!inode) continue;
+    if (!port || *port == 0 || *port > 65535) return;
+    if (!inode) return;
     TcpSocket socket;
     socket.local_address = std::string(t[1].substr(0, colon));
     socket.local_port = static_cast<std::uint16_t>(*port);
@@ -721,10 +736,151 @@ Result<std::vector<TcpSocket>> parse_proc_net_sockets(std::string_view text, boo
       socket.listening = socket.state == SocketState::Listening;
     }
     present_local_address(socket);
+    const auto rcolon = t[2].rfind(':');
+    if (rcolon != std::string_view::npos) {
+      const auto raddr = t[2].substr(0, rcolon);
+      std::uint16_t rport = 0;
+      const auto rport_sv = t[2].substr(rcolon + 1);
+      if (const auto [ptr, ec] = std::from_chars(rport_sv.data(), rport_sv.data() + rport_sv.size(), rport, 16);
+          ec == std::errc{}) {
+        socket.remote_port = rport;
+      }
+      std::uint8_t rbytes[16]{};
+      if (raddr.size() == 8 && decode_hex_bytes(raddr, rbytes, 4)) {
+        socket.remote_ip = format_ipv4(rbytes);
+      } else if (raddr.size() == 32 && decode_hex_bytes(raddr, rbytes, 16)) {
+        std::uint16_t words[8]{};
+        ipv6_words(rbytes, words);
+        socket.remote_ip = format_ipv6(words);
+      }
+    }
     out.push_back(std::move(socket));
-  }
+  });
   if (!saw_header) return fail(Availability::ParseFailure, id, "header missing");
   return out;
+}
+
+Result<TcpSnmpStats> parse_proc_net_snmp(std::string_view text) {
+  constexpr SourceId id{"/proc/net/snmp"};
+  if (too_large(text)) return fail(Availability::ParseFailure, id, "input too large");
+  std::vector<std::string_view> headers;
+  for (const auto line : split_lines(text)) {
+    const auto t = split_ws(line);
+    if (t.size() < 2 || t[0] != "Tcp:") continue;
+    if (headers.empty()) {
+      headers = t;
+      continue;
+    }
+    TcpSnmpStats out;
+    bool found = false;
+    const std::size_t n = std::min(headers.size(), t.size());
+    for (std::size_t i = 1; i < n; ++i) {
+      if (headers[i] == "RetransSegs") {
+        if (const auto v = parse_u64(t[i])) {
+          out.retrans_segs = *v;
+          found = true;
+        }
+      } else if (headers[i] == "OutSegs") {
+        if (const auto v = parse_u64(t[i])) out.out_segs = *v;
+      }
+    }
+    if (!found) return fail(Availability::ParseFailure, id, "RetransSegs missing");
+    return out;
+  }
+  return fail(Availability::ParseFailure, id, "Tcp line missing");
+}
+
+Result<DefaultRoute> parse_proc_net_route(std::string_view text) {
+  constexpr SourceId id{"/proc/net/route"};
+  if (too_large(text)) return fail(Availability::ParseFailure, id, "input too large");
+  bool first = true;
+  for (const auto line : split_lines(text)) {
+    if (first) { first = false; continue; }
+    const auto t = split_ws(line);
+    if (t.size() < 3) continue;
+    if (t[1] != "00000000") continue;
+    std::uint8_t bytes[4]{};
+    if (t[2].size() == 8 && decode_hex_bytes(t[2], bytes, 4)) {
+      return DefaultRoute{std::string(t[0]), format_ipv4(bytes)};
+    }
+  }
+  return fail(Availability::ParseFailure, id, "no default route");
+}
+
+Result<std::vector<std::string>> parse_resolv_conf(std::string_view text) {
+  constexpr SourceId id{"/etc/resolv.conf"};
+  if (too_large(text)) return fail(Availability::ParseFailure, id, "input too large");
+  std::vector<std::string> servers;
+  for (const auto line : split_lines(text)) {
+    const auto t = split_ws(line);
+    if (t.size() >= 2 && t[0] == "nameserver" && !t[1].starts_with('#')) {
+      servers.emplace_back(t[1]);
+      if (servers.size() >= 3) break;
+    }
+  }
+  return servers;
+}
+
+Result<DrmFdInfo> parse_drm_fdinfo(std::string_view text) {
+  constexpr SourceId id{"/proc/<pid>/fdinfo"};
+  if (too_large(text)) return fail(Availability::ParseFailure, id, "input too large");
+  DrmFdInfo info;
+  bool saw_driver = false;
+  std::uint64_t resident_sum = 0;
+  bool saw_resident = false;
+  std::uint64_t total_sum = 0;
+  bool saw_total = false;
+  std::uint64_t vram_sum = 0;
+  bool saw_vram = false;
+  for (const auto raw_line : split_lines(text)) {
+    const auto colon = raw_line.find(':');
+    if (colon == std::string_view::npos) continue;
+    const auto key = trim(raw_line.substr(0, colon));
+    const auto val = trim(raw_line.substr(colon + 1));
+    if (key == "drm-driver") {
+      info.driver = std::string(val);
+      saw_driver = !info.driver.empty();
+    } else if (key == "drm-pdev") {
+      info.pdev = std::string(val);
+    } else if (key == "drm-client-id") {
+      if (const auto v = parse_u64(val)) info.client_id = *v;
+    } else if (key.starts_with("drm-engine-") && !key.starts_with("drm-engine-capacity-")) {
+      // Kernel reports cumulative nanoseconds (e.g. "123456 ns").
+      const auto tokens = split_ws(val);
+      if (!tokens.empty()) {
+        if (const auto ns = parse_u64(tokens[0])) {
+          if (info.engine_ns <= std::numeric_limits<std::uint64_t>::max() - *ns) {
+            info.engine_ns += *ns;
+          }
+        }
+      }
+    } else if (key.starts_with("drm-resident-") || key.starts_with("drm-memory-vram") ||
+               key.starts_with("drm-total-")) {
+      const auto tokens = split_ws(val);
+      if (tokens.empty()) continue;
+      const auto num = parse_u64(tokens[0]);
+      if (!num) continue;
+      std::uint64_t bytes = *num;
+      if (tokens.size() >= 2) {
+        if (tokens[1] == "KiB") bytes = saturating_mul(*num, 1024ULL);
+        else if (tokens[1] == "MiB") bytes = saturating_mul(*num, 1024ULL * 1024ULL);
+        else if (tokens[1] == "GiB") bytes = saturating_mul(*num, 1024ULL * 1024ULL * 1024ULL);
+      }
+      if (key.starts_with("drm-memory-vram")) {
+        vram_sum += bytes;
+        saw_vram = true;
+      } else if (key.starts_with("drm-resident-")) {
+        resident_sum += bytes;
+        saw_resident = true;
+      } else if (key.starts_with("drm-total-")) {
+        total_sum += bytes;
+        saw_total = true;
+      }
+    }
+  }
+  if (!saw_driver) return fail(Availability::ParseFailure, id, "not a drm fdinfo");
+  info.memory_bytes = saw_vram ? vram_sum : (saw_resident ? resident_sum : (saw_total ? total_sum : 0));
+  return info;
 }
 
 }  // namespace vt::parsers
