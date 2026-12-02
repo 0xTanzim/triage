@@ -151,10 +151,11 @@ src/terminal     the only module that emits escape sequences
   starttime)`, refuses PID 1/2 and itself, and uses `pidfd_open` +
   `pidfd_send_signal` so a recycled PID cannot be hit. It falls back to `kill`
   only when pidfd syscalls are unavailable (`ENOSYS`).
-- **Optional vendor telemetry.** `TRIAGE_ENABLE_NVML=1` loads NVML once per
-  process and queries it on the GPU tier. Unloading/reloading driver 580 leaked
-  an eventfd per poll, so the default is off; DRM/procfs still identify the
-  adapter. No vendor headers or build-time dependency.
+- **Optional vendor telemetry.** NVML is loaded once per process when the vendor
+  library is present (`TRIAGE_DISABLE_NVML=1` opts out) and queried on the GPU
+  tier. Unloading/reloading driver 580 leaked an eventfd per poll, so it is
+  never unloaded; DRM/procfs still identify the adapter. No vendor headers or
+  build-time dependency.
 
 ## Performance (measured, not claimed)
 

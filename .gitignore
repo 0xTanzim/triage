@@ -34,3 +34,6 @@ __pycache__/
 *.tmp
 *.bak
 *.orig
+.gortex/
+.gemini/
+.kiro/
