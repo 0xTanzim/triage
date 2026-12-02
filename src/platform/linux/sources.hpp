@@ -112,6 +112,6 @@ Metric<std::vector<GpuInfo>> gpus_at(std::string_view sys_root);
 Metric<EnvironmentInfo> environment_at(std::string_view proc_root,
                                        std::string_view sys_root);
 
-inline constexpr std::size_t kProcessCap = 8192;
+inline constexpr std::size_t kProcessCap = 32768;
 
 }  // namespace vt::linux_sources

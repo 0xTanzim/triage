@@ -310,3 +310,10 @@ VT_TEST(environment_composes_nested_container_and_vm_detail) {
   // Nested container + outer WSL/VM should compose rather than drop layers.
   VT_CHECK(m->detail.find(" in ") != std::string::npos);
 }
+
+VT_TEST(watcher_classification_includes_server_process_managers) {
+  VT_CHECK(is_watcher_process("pm2"));
+  VT_CHECK(is_watcher_process("supervisord"));
+  VT_CHECK(is_watcher_process("gunicorn"));
+  VT_CHECK(is_watcher_process("s6-supervise"));
+}

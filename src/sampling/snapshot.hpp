@@ -128,6 +128,7 @@ struct NetSample {
   std::string name;
   std::string state;
   std::string ipv4;
+  std::string ipv6;
   std::optional<double> rx_bps;
   std::optional<double> tx_bps;
   // Ifaces lens diagnostics. Absent speed means the driver does not expose it.

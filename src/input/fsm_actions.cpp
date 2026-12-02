@@ -60,7 +60,7 @@ std::vector<ProcTarget> build_tree_targets(const Snapshot& snapshot, Pid owner_p
 
   int root = owner_pid.v;
   int cursor = owner_pid.v;
-  for (int level = 0; level < 3; ++level) {
+  for (int level = 0; level < 6; ++level) {
     const auto current = by_pid.find(cursor);
     if (current == by_pid.end()) break;
     const int parent = current->second->ppid;

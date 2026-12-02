@@ -1202,3 +1202,15 @@ VT_TEST(cockpit_memory_shows_container_cgroup_quota_and_dropped_pids) {
   VT_CHECK(text.find("Ctr 1.0/2.0G") != std::string::npos);
   VT_CHECK(text.find("+42 dropped") != std::string::npos);
 }
+
+VT_TEST(cockpit_network_shows_ipv6_when_ipv4_is_absent) {
+  Snapshot s = fake_snapshot();
+  NetSample net = (*s.net)[0];
+  net.ipv4.clear();
+  net.ipv6 = "2001:db8::42";
+  s.net = Metric<std::vector<NetSample>>::ok({net}, kFakeSource);
+
+  const CockpitState state = fake_state();
+  const std::string text = build_cockpit(180, 54, s, state, GlyphMode::Ascii).to_text();
+  VT_CHECK(text.find("2001:db8::42") != std::string::npos);
+}

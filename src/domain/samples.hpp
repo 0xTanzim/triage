@@ -246,9 +246,10 @@ struct CpuInfo {
 }
 
 [[nodiscard]] inline constexpr bool is_watcher_process(std::string_view name) {
-  constexpr std::array<std::string_view, 12> kWatchers{
-      "npm", "pnpm", "yarn", "bun", "nodemon", "tsx", "vite", "cargo-watch",
-      "watchexec", "air", "make", "ninja"};
+  constexpr std::array<std::string_view, 18> kWatchers{
+      "npm",      "pnpm",       "yarn",         "bun",          "nodemon",    "tsx",
+      "vite",     "cargo-watch","watchexec",    "air",          "make",       "ninja",
+      "pm2",      "PM2",        "supervisord",  "gunicorn",     "s6-supervise","runsv"};
   for (const auto candidate : kWatchers) {
     if (name == candidate) return true;
   }

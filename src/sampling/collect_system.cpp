@@ -50,10 +50,11 @@ using namespace collect_internal;
 namespace {
 
 bool virtual_iface(std::string_view name) {
-  static constexpr std::array<std::string_view, 16> kPrefixes{
+  static constexpr std::array<std::string_view, 22> kPrefixes{
       "veth",   "docker", "br-",       "virbr",   "tun",    "tap",
       "wg",     "dummy",  "vmnet",     "cni",     "cali",   "flannel",
-      "cilium", "podman", "tailscale", "lxc"};
+      "cilium", "podman", "tailscale", "lxc",     "kube-",  "tunl",
+      "vxlan",  "genev",  "erspan",    "nodelocal"};
   for (const auto prefix : kPrefixes) {
     if (name.starts_with(prefix)) return true;
   }
@@ -723,6 +724,7 @@ void collect_network(Snapshot& s, Baselines& baselines, const CollectOptions& op
     if (const auto it = baselines.net_identity.find(iface.name);
         it != baselines.net_identity.end()) {
       sample.ipv4 = it->second.ipv4;
+      sample.ipv6 = it->second.ipv6;
     }
     if (const auto it = baselines.net_states.find(iface.name); it != baselines.net_states.end()) {
       sample.state = it->second;

@@ -283,11 +283,11 @@ void collect_ports(Snapshot& s, Baselines& baselines, const CollectOptions& opti
       row.system_service = !detail.service.empty();
       row.mapped = true;
       row.child_count = descendant_count(row.pid.v);
-      // Walk at most three ancestors; stop before an interactive shell,
+      // Walk at most six ancestors; stop before an interactive shell,
       // terminal multiplexer or the system manager. A runner/watcher is the
       // actionable owner, because killing only its child respawns the server.
       int cursor = row.pid.v;
-      for (int level = 0; level < 3; ++level) {
+      for (int level = 0; level < 6; ++level) {
         const auto* proc = find_proc(cursor);
         if (proc == nullptr) break;
         const int parent = proc->ppid;

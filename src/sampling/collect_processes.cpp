@@ -80,7 +80,7 @@ std::string container_name(std::string_view cgroup) {
   const auto dot = leaf.rfind(".scope");
   if (dot != std::string::npos) leaf.resize(dot);
   for (const std::string_view prefix : {"docker-", "libpod-", "cri-containerd-", "containerd-",
-                                        "lxc.payload."}) {
+                                        "crio-", "lxc.payload."}) {
     if (leaf.starts_with(prefix)) {
       leaf.erase(0, prefix.size());
       break;

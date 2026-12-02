@@ -423,7 +423,8 @@ void render_network(Frame& frame, const Box& box, const Snapshot& snapshot,
             make_style(up ? ColorRole::Good : ColorRole::Dim));
     row.add(clip_text(iface->name, 14, ascii), make_style(ColorRole::Default));
     row.add(up ? " up " : " down ", make_style(up ? ColorRole::Good : ColorRole::Warn));
-    row.add(iface->ipv4.empty() ? std::string(dash(ascii)) : iface->ipv4,
+    const std::string& ip = !iface->ipv4.empty() ? iface->ipv4 : iface->ipv6;
+    row.add(ip.empty() ? std::string(dash(ascii)) : clip_text(ip, 24, ascii),
             make_style(ColorRole::Dim));
     row.right(std::format("{} {} {} {}", arrow_down(ascii), fmt_rate(iface->rx_bps, ascii),
                           arrow_up(ascii), fmt_rate(iface->tx_bps, ascii)),
