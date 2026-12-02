@@ -181,3 +181,21 @@ VT_TEST(diagnose_with_no_evidence_is_unknown_not_nominal) {
   VT_CHECK(d.reason.find("no health claim") != std::string::npos);
   VT_CHECK(!d.culprit.has_value());
 }
+
+VT_TEST(diagnose_flags_hypervisor_steal_when_high) {
+  Snapshot s;
+  CpuSample cpu;
+  cpu.logical_cores = 4;
+  cpu.total_percent = 50.0;
+  cpu.steal_percent = 25.0;
+  s.cpu = Metric<CpuSample>::ok(std::move(cpu), SourceId{"/proc/stat"});
+  const Diagnosis warn = diagnose(s);
+  VT_CHECK(warn.level == HealthLevel::Warning);
+  VT_CHECK(warn.label.find("HYPERVISOR STEAL") != std::string::npos);
+
+  CpuSample crit_cpu = *s.cpu;
+  crit_cpu.steal_percent = 35.0;
+  s.cpu = Metric<CpuSample>::ok(std::move(crit_cpu), SourceId{"/proc/stat"});
+  const Diagnosis crit = diagnose(s);
+  VT_CHECK(crit.level == HealthLevel::Critical);
+}

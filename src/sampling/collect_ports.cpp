@@ -180,7 +180,13 @@ void collect_ports(Snapshot& s, Baselines& baselines, const CollectOptions& opti
   for (const auto& [key, detail] : baselines.process_details) {
     (void)key;
     for (const auto inode : detail.socket_inodes) {
-      if (listening.contains(inode)) owner_by_inode.emplace(inode, &detail);
+      if (!listening.contains(inode)) continue;
+      // When master + forked workers share a listening socket inode, prefer the
+      // lowest PID (master/listener creator) deterministically over hash order.
+      const auto it = owner_by_inode.find(inode);
+      if (it == owner_by_inode.end() || detail.pid.v < it->second->pid.v) {
+        owner_by_inode[inode] = &detail;
+      }
     }
   }
 

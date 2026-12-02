@@ -277,6 +277,17 @@ void render_cpu(Frame& frame, const Box& box, const Snapshot& snapshot, const Co
   row.add(fmt_percent(cpu.sys_percent, ascii), make_style(ColorRole::Default));
   row.add(" iow ", make_style(ColorRole::Dim));
   row.add(fmt_percent(cpu.iow_percent, ascii), make_style(ColorRole::Default));
+  const bool show_steal =
+      cpu.steal_percent.has_value() &&
+      (*cpu.steal_percent >= 0.5 ||
+       (snapshot.environment.available() && snapshot.environment->virtual_machine));
+  if (show_steal) {
+    row.add(" stl ", make_style(ColorRole::Dim));
+    row.add(fmt_percent(cpu.steal_percent, ascii),
+            make_style(*cpu.steal_percent >= 15.0 ? ColorRole::Critical
+                       : *cpu.steal_percent >= 5.0 ? ColorRole::Warn
+                                                   : ColorRole::Default));
+  }
   if (baseline != nullptr && baseline->cpu.available() &&
       cpu.total_percent.has_value() && baseline->cpu->total_percent.has_value()) {
     const double delta = *cpu.total_percent - *baseline->cpu->total_percent;

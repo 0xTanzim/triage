@@ -1170,3 +1170,18 @@ VT_TEST(cockpit_fan_zero_rpm_warns_only_when_previously_active) {
   const std::string stall_text = build_cockpit(180, 54, s, state, GlyphMode::Ascii).to_text();
   VT_CHECK(stall_text.find("0 rpm (!)") != std::string::npos);
 }
+
+VT_TEST(cockpit_cpu_panel_shows_hypervisor_steal_when_active) {
+  Snapshot s = fake_snapshot();
+  CpuSample cpu = *s.cpu;
+  cpu.total_percent = 55.0;
+  cpu.usr_percent = 10.0;
+  cpu.sys_percent = 5.0;
+  cpu.iow_percent = 0.0;
+  cpu.steal_percent = 40.0;
+  s.cpu = Metric<CpuSample>::ok(std::move(cpu), kFakeSource);
+  const CockpitState state = fake_state();
+  const std::string text = build_cockpit(180, 54, s, state, GlyphMode::Ascii).to_text();
+  VT_CHECK(text.find("stl 40.0%") != std::string::npos);
+  VT_CHECK(text.find("HYPERVISOR STEAL") != std::string::npos);
+}

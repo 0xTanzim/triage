@@ -31,6 +31,7 @@ struct CoreSample {
   std::optional<double> usr_percent;
   std::optional<double> sys_percent;
   std::optional<double> iow_percent;
+  std::optional<double> steal_percent;
   std::optional<double> mhz;
   std::optional<double> temp_celsius;
   // Last task observed on this core (from /proc/<pid>/stat field 39); the UI
@@ -68,6 +69,7 @@ struct CpuSample {
   std::optional<double> usr_percent;
   std::optional<double> sys_percent;
   std::optional<double> iow_percent;
+  std::optional<double> steal_percent;
   std::vector<CoreSample> cores;  // ascending kernel index
   std::optional<int> numa_nodes;
   bool cpuset_known{false};

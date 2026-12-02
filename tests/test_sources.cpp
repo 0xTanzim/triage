@@ -300,3 +300,13 @@ VT_TEST(gpu_d3cold_skips_nvml_when_not_detailed) {
   dgpu.power_state = "D0";
   VT_CHECK(!should_skip_nvml_for_d3cold({igpu, dgpu}, false));
 }
+
+VT_TEST(environment_composes_nested_container_and_vm_detail) {
+  const auto m = environment_at(fixture_root("proc"), fixture_root("sys"));
+  VT_CHECK(m.available());
+  VT_CHECK(m->container);
+  VT_CHECK(m->wsl);
+  VT_CHECK(m->virtual_machine);
+  // Nested container + outer WSL/VM should compose rather than drop layers.
+  VT_CHECK(m->detail.find(" in ") != std::string::npos);
+}

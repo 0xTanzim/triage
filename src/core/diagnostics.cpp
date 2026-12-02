@@ -180,6 +180,18 @@ Diagnosis diagnose(const Snapshot& snapshot) {
     }
   }
 
+  if (snapshot.cpu.available() && snapshot.cpu->steal_percent.has_value() &&
+      *snapshot.cpu->steal_percent >= 15.0) {
+    Diagnosis d;
+    d.level = *snapshot.cpu->steal_percent >= 30.0 ? HealthLevel::Critical : HealthLevel::Warning;
+    d.label = "\u25cf HYPERVISOR STEAL";
+    d.summary = std::format("{:.1f}% CPU steal from host hypervisor", *snapshot.cpu->steal_percent);
+    d.reason =
+        "The VM hypervisor is withholding physical CPU time (noisy neighbor or vCPU throttling).";
+    d.action = "Check host hypervisor load or vCPU quota; OS processes are not the cause.";
+    return d;
+  }
+
   if (snapshot.oom_kills_since_start > 0) {
     Diagnosis d;
     d.level = HealthLevel::Critical;

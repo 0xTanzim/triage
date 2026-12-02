@@ -14,6 +14,7 @@ struct CpuSplit {
   std::optional<double> usr;
   std::optional<double> sys;
   std::optional<double> iow;
+  std::optional<double> steal;
 };
 std::optional<double> cpu_percent_between(const CpuTimes& prev, const CpuTimes& cur);
 CpuSplit cpu_split_between(const CpuTimes& prev, const CpuTimes& cur);

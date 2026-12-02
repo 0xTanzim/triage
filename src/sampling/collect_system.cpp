@@ -235,6 +235,7 @@ CpuSplit cpu_split_between(const CpuTimes& prev, const CpuTimes& cur) {
                                 delta(prev.softirq, cur.softirq)) /
             total;
   out.iow = 100.0 * static_cast<double>(delta(prev.iowait, cur.iowait)) / total;
+  out.steal = 100.0 * static_cast<double>(delta(prev.steal, cur.steal)) / total;
   return out;
 }
 
@@ -304,6 +305,7 @@ void collect_cpu(Snapshot& s, Baselines& baselines) {
     sample.usr_percent = split.usr;
     sample.sys_percent = split.sys;
     sample.iow_percent = split.iow;
+    sample.steal_percent = split.steal;
   }
   sample.cores = build_core_samples(*stat, baselines.valid && baselines.cpu ? &*baselines.cpu : nullptr,
                                     baselines.cpu_info ? &*baselines.cpu_info : nullptr,

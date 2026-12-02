@@ -347,7 +347,7 @@ Snapshot collect(const CollectOptions& options, Baselines& baselines) {
     }
   } else {
     snapshot.environment = Metric<EnvironmentInfo>::ok(*baselines.environment,
-                                                                      SourceId{"/proc/self/cgroup"});
+                                                       SourceId{"/proc/1/cgroup + /sys"});
   }
 
   baselines.note(kSectionCpu, snapshot.cpu.available(), now, snapshot.cpu.why());

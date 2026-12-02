@@ -343,64 +343,153 @@ Metric<EnvironmentInfo> environment_at(std::string_view proc_root,
                                        std::string_view sys_root) {
   EnvironmentInfo info;
   bool saw_evidence = false;
-  const auto cgroup = read_text(join_path(proc_root, "/1/cgroup"));
-  if (cgroup) {
-    saw_evidence = true;
-    for (const std::string_view marker : {"docker", "kubepods", "containerd", "lxc", "podman"}) {
-      if (cgroup->find(marker) != std::string::npos) {
+  std::string container_tag;
+  std::string wsl_tag;
+  std::string vm_tag;
+
+  const auto scan_cgroup_markers = [&](std::string_view text) {
+    for (const std::string_view marker :
+         {"docker", "kubepods", "containerd", "lxc", "podman", "crio"}) {
+      if (text.find(marker) != std::string::npos) {
         info.container = true;
-        info.detail = std::string(marker);
+        if (container_tag.empty()) container_tag = std::string(marker);
         break;
       }
     }
+  };
+  const auto cgroup1 = read_text(join_path(proc_root, "/1/cgroup"));
+  if (cgroup1) {
+    saw_evidence = true;
+    scan_cgroup_markers(*cgroup1);
   }
-  if (info.detail.empty() && exists("/run/.containerenv")) {
-    info.container = true;
-    info.detail = "containerenv";
+  const auto self_cgroup = read_text(join_path(proc_root, "/self/cgroup"));
+  if (self_cgroup) {
+    saw_evidence = true;
+    if (!info.container) scan_cgroup_markers(*self_cgroup);
+  }
+  if (!info.container) {
+    // cgroupns=private hides runtime paths in /proc/1/cgroup (reads "0::/");
+    // check mountinfo and standard container marker files too.
+    if (const auto mountinfo = read_text(join_path(proc_root, "/1/mountinfo"))) {
+      saw_evidence = true;
+      for (const std::string_view marker : {"/docker/", "/containerd/", "/podman/", "/kubepods/"}) {
+        if (mountinfo->find(marker) != std::string::npos) {
+          info.container = true;
+          container_tag = std::string(marker.substr(1, marker.size() - 2));
+          break;
+        }
+      }
+    }
+  }
+  if (!info.container && proc_root == "/proc") {
+    if (exists("/.dockerenv")) {
+      info.container = true;
+      container_tag = "docker";
+    } else if (exists("/run/.containerenv")) {
+      info.container = true;
+      container_tag = "podman";
+    } else if (const auto systemd_ctr = read_text("/run/systemd/container");
+               systemd_ctr && !trim(*systemd_ctr).empty()) {
+      info.container = true;
+      container_tag = std::string(trim(*systemd_ctr));
+    }
   }
 
   const auto version = read_text(join_path(proc_root, "/version"));
   if (version) saw_evidence = true;
-  if (version && version->find("microsoft") != std::string::npos) {
+  if (version &&
+      (version->find("microsoft") != std::string::npos ||
+       version->find("WSL") != std::string::npos)) {
     info.wsl = true;
-    if (info.detail.empty()) info.detail = "wsl";
+    wsl_tag = "wsl";
   }
 
-  const std::string product = read_trimmed(join_path(sys_root, "/class/dmi/id/product_name"));
-  if (!product.empty()) saw_evidence = true;
-  for (const std::string_view marker : {"KVM", "VirtualBox", "VMware", "QEMU", "Virtual Machine"}) {
-    if (product.find(marker) != std::string::npos) {
-      info.virtual_machine = true;
-      if (info.detail.empty()) info.detail = std::string(marker);
-      break;
-    }
-  }
-
-  if (const auto limit = read_u64(join_path(sys_root, "/fs/cgroup/memory.max"))) {
-    info.cgroup_memory_limit = limit;
-  } else if (const auto v1 = read_u64(
-                 join_path(sys_root, "/fs/cgroup/memory/memory.limit_in_bytes"))) {
-    // cgroup v1 reports "unlimited" as a page-rounded huge number.
-    if (*v1 < (1ULL << 60)) info.cgroup_memory_limit = v1;
-  }
-
-  const auto cpu_max = read_text(join_path(sys_root, "/fs/cgroup/cpu.max"));
-  if (cpu_max) {
-    const auto fields = split_ws(trim(*cpu_max));
-    if (fields.size() == 2 && fields[0] != "max") {
-      const auto quota = parse_u64(fields[0]);
-      const auto period = parse_u64(fields[1]);
-      if (quota && period && *period > 0) {
-        info.cgroup_cpu_limit = static_cast<double>(*quota) / static_cast<double>(*period);
+  for (const char* dmi_field : {"/class/dmi/id/product_name", "/class/dmi/id/sys_vendor",
+                                "/class/dmi/id/bios_vendor", "/class/dmi/id/board_vendor"}) {
+    const std::string dmi = read_trimmed(join_path(sys_root, dmi_field));
+    if (dmi.empty()) continue;
+    saw_evidence = true;
+    if (info.virtual_machine) continue;
+    for (const std::string_view marker :
+         {"KVM", "VirtualBox", "VMware", "QEMU", "Virtual Machine", "Amazon EC2", "Google",
+          "Hetzner", "DigitalOcean", "Xen", "HVM domU", "Bochs", "Proxmox", "Parallels",
+          "Apple Virtualization", "OpenStack"}) {
+      if (dmi.find(marker) != std::string::npos) {
+        info.virtual_machine = true;
+        vm_tag = std::string(marker);
+        break;
       }
     }
-  } else {
-    const auto quota = read_u64(join_path(sys_root, "/fs/cgroup/cpu/cpu.cfs_quota_us"));
-    const auto period = read_u64(join_path(sys_root, "/fs/cgroup/cpu/cpu.cfs_period_us"));
-    if (quota && period && *period > 0 &&
-        *quota != std::numeric_limits<std::uint64_t>::max()) {
-      info.cgroup_cpu_limit = static_cast<double>(*quota) / static_cast<double>(*period);
+  }
+  if (!info.virtual_machine) {
+    if (const auto cpuinfo = read_text(join_path(proc_root, "/cpuinfo"))) {
+      saw_evidence = true;
+      for (const auto line : split_lines(*cpuinfo)) {
+        if ((line.starts_with("flags") || line.starts_with("Features")) &&
+            line.find("hypervisor") != std::string::npos) {
+          info.virtual_machine = true;
+          vm_tag = "hypervisor";
+          break;
+        }
+      }
     }
+  }
+
+  // Resolve self cgroup subpath first so cgroupns=host, Kubernetes pods, and
+  // systemd-run slices pick up their own quota before falling back to root.
+  std::string self_v2_subpath;
+  if (self_cgroup) {
+    for (const auto line : split_lines(*self_cgroup)) {
+      if (line.starts_with("0::")) {
+        const auto sub = trim(line.substr(3));
+        if (!sub.empty() && sub != "/") self_v2_subpath = std::string(sub);
+        break;
+      }
+    }
+  }
+  const std::string cg_base = join_path(sys_root, "/fs/cgroup");
+  const std::string self_cg_base =
+      self_v2_subpath.empty() ? std::string{} : join_path(cg_base, self_v2_subpath);
+
+  const auto read_cg_mem_limit = [&](const std::string& base) -> std::optional<std::uint64_t> {
+    if (base.empty()) return std::nullopt;
+    if (const auto limit = read_u64(join_path(base, "/memory.max"))) return limit;
+    if (const auto v1 = read_u64(join_path(base, "/memory/memory.limit_in_bytes"))) {
+      if (*v1 < (1ULL << 60)) return v1;
+    }
+    return std::nullopt;
+  };
+  if (auto limit = read_cg_mem_limit(self_cg_base)) {
+    info.cgroup_memory_limit = limit;
+  } else if (auto root_limit = read_cg_mem_limit(cg_base)) {
+    info.cgroup_memory_limit = root_limit;
+  }
+
+  const auto read_cg_cpu_limit = [&](const std::string& base) -> std::optional<double> {
+    if (base.empty()) return std::nullopt;
+    if (const auto cpu_max = read_text(join_path(base, "/cpu.max"))) {
+      const auto fields = split_ws(trim(*cpu_max));
+      if (fields.size() == 2 && fields[0] != "max") {
+        const auto quota = parse_u64(fields[0]);
+        const auto period = parse_u64(fields[1]);
+        if (quota && period && *period > 0) {
+          return static_cast<double>(*quota) / static_cast<double>(*period);
+        }
+      }
+    } else {
+      const auto quota = read_u64(join_path(base, "/cpu/cpu.cfs_quota_us"));
+      const auto period = read_u64(join_path(base, "/cpu/cpu.cfs_period_us"));
+      if (quota && period && *period > 0 &&
+          *quota != std::numeric_limits<std::uint64_t>::max()) {
+        return static_cast<double>(*quota) / static_cast<double>(*period);
+      }
+    }
+    return std::nullopt;
+  };
+  if (auto cpu_lim = read_cg_cpu_limit(self_cg_base)) {
+    info.cgroup_cpu_limit = cpu_lim;
+  } else if (auto root_cpu_lim = read_cg_cpu_limit(cg_base)) {
+    info.cgroup_cpu_limit = root_cpu_lim;
   }
 
   // "bare metal" is a conclusion, not a default. If the sources that would
@@ -408,7 +497,16 @@ Metric<EnvironmentInfo> environment_at(std::string_view proc_root,
   if (!saw_evidence) {
     return Metric<EnvironmentInfo>::absent(Availability::TransientFailure, kEnvironment);
   }
-  if (info.detail.empty()) info.detail = "bare metal";
+  const std::string outer = !wsl_tag.empty() ? wsl_tag : vm_tag;
+  if (!container_tag.empty() && !outer.empty()) {
+    info.detail = container_tag + " in " + outer;
+  } else if (!container_tag.empty()) {
+    info.detail = container_tag;
+  } else if (!outer.empty()) {
+    info.detail = outer;
+  } else {
+    info.detail = "bare metal";
+  }
   return Metric<EnvironmentInfo>::ok(std::move(info), kEnvironment);
 }
 
