@@ -50,16 +50,15 @@ Capabilities detect_capabilities(const EnvView& env, bool is_tty, int width, int
                       env_value(env, "CLICOLOR_FORCE").value_or("0") != "0";
   const bool no_color = env_present(env, "NO_COLOR") && !forced;
 
-  if (no_color || term == "dumb" || (!is_tty && !forced)) {
-    caps.color = ColorDepth::None;
-  } else if (contains_ci(colorterm, "truecolor") || contains_ci(colorterm, "24bit")) {
-    caps.color = ColorDepth::TrueColor;
-  } else if (contains_ci(term, "256color")) {
-    caps.color = ColorDepth::Ansi256;
-  } else if (!term.empty()) {
-    caps.color = ColorDepth::Ansi16;
-  } else {
-    caps.color = ColorDepth::None;
+  caps.color = ColorDepth::None;
+  if (!no_color && term != "dumb" && (is_tty || forced)) {
+    if (contains_ci(colorterm, "truecolor") || contains_ci(colorterm, "24bit")) {
+      caps.color = ColorDepth::TrueColor;
+    } else if (contains_ci(term, "256color")) {
+      caps.color = ColorDepth::Ansi256;
+    } else if (!term.empty()) {
+      caps.color = ColorDepth::Ansi16;
+    }
   }
 
   const auto locale = env_value(env, "LC_ALL")

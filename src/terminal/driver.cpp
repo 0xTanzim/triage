@@ -5,6 +5,7 @@
 #include <cerrno>
 #include <cstddef>
 #include <format>
+#include <iterator>
 #include <string>
 #include <string_view>
 
@@ -48,7 +49,7 @@ std::string base64_encode(std::string_view text) {
 }
 
 void append_cup(std::string& out, int x, int y) {
-  out.append(std::format("\x1b[{};{}H", y + 1, x + 1));
+  std::format_to(std::back_inserter(out), "\x1b[{};{}H", y + 1, x + 1);
 }
 
 void append_color(std::string& out, const Theme& theme, const Capabilities& caps,
@@ -63,17 +64,28 @@ void append_color(std::string& out, const Theme& theme, const Capabilities& caps
     case ColorDepth::None:
       return;
     case ColorDepth::Ansi16:
-      out.append(std::format("\x1b[{};{}m", foreground ? 38 : 48, theme.ansi16(role)));
+      std::format_to(std::back_inserter(out), "\x1b[{};{}m", foreground ? 38 : 48,
+                     theme.ansi16(role));
       break;
     case ColorDepth::Ansi256:
-      out.append(std::format("\x1b[{};5;{}m", foreground ? 38 : 48, theme.ansi256(role)));
+      std::format_to(std::back_inserter(out), "\x1b[{};5;{}m", foreground ? 38 : 48,
+                     theme.ansi256(role));
       break;
     case ColorDepth::TrueColor: {
       const Rgb c = theme.rgb(role);
-      out.append(std::format("\x1b[{};2;{};{};{}m", foreground ? 38 : 48, c.r, c.g, c.b));
+      std::format_to(std::back_inserter(out), "\x1b[{};2;{};{};{}m", foreground ? 38 : 48, c.r,
+                     c.g, c.b);
       break;
     }
   }
+}
+
+void append_style(std::string& out, const Theme& theme, const Capabilities& caps, Style style) {
+  if (caps.color == ColorDepth::None) return;
+  out.append("\x1b[0m");
+  if (style.bold) out.append("\x1b[1m");
+  append_color(out, theme, caps, style.fg, true);
+  append_color(out, theme, caps, style.bg, false);
 }
 
 bool is_bottom_right(const Frame& frame, int x, int y) {
@@ -84,11 +96,7 @@ bool is_bottom_right(const Frame& frame, int x, int y) {
 
 std::string encode_style(const Theme& theme, const Capabilities& caps, Style style) {
   std::string out;
-  if (caps.color == ColorDepth::None) return out;
-  out.append("\x1b[0m");
-  if (style.bold) out.append("\x1b[1m");
-  append_color(out, theme, caps, style.fg, true);
-  append_color(out, theme, caps, style.bg, false);
+  append_style(out, theme, caps, style);
   return out;
 }
 
@@ -143,11 +151,11 @@ std::string render_frame(const Frame& frame, const Frame* previous, const Capabi
         const Cell& cell = frame.at(i, y);
         if (cell.continuation) continue;
         if (!style_set || !(cell.style == current)) {
-          out.append(encode_style(theme, caps, cell.style));
+          append_style(out, theme, caps, cell.style);
           current = cell.style;
           style_set = true;
         }
-        out.append(cell.text);
+        out.append(cell.text_view());
       }
     }
   }
@@ -169,6 +177,11 @@ bool write_all(int fd, std::string_view data) {
 
 bool copy_to_clipboard(int fd, std::string_view text) {
   if (text.empty()) return true;
+  if (text.size() > 4096) return false;
+  for (const char ch : text) {
+    const auto c = static_cast<unsigned char>(ch);
+    if (c < 0x20 || c == 0x7f) return false;
+  }
   std::string sequence;
   sequence.reserve(text.size() * 4 / 3 + 8);
   sequence.append("\x1b]52;c;");

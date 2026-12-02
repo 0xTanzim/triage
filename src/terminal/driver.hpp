@@ -11,7 +11,6 @@
 namespace vt {
 
 std::string encode_style(const Theme& theme, const Capabilities& caps, Style style);
-std::string color_sequence(const Theme& theme, const Capabilities& caps, ColorRole role);
 std::string render_frame(const Frame& frame, const Frame* previous, const Capabilities& caps,
                          const Theme& theme);
 

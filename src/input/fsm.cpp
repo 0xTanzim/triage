@@ -1,4 +1,5 @@
 #include "input/fsm.hpp"
+#include "input/fsm_internal.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -14,10 +15,8 @@
 #include "terminal/escapes.hpp"
 
 namespace vt {
+using namespace fsm_internal;
 namespace {
-
-constexpr int kPageRows = 10;
-
 std::optional<int> read_int(std::string_view text, std::size_t& pos) {
   const char* first = text.data() + pos;
   const char* last = text.data() + text.size();
@@ -30,620 +29,6 @@ std::optional<int> read_int(std::string_view text, std::size_t& pos) {
 
 bool starts_with(std::string_view buffer, std::size_t at, std::string_view prefix) {
   return buffer.substr(at, prefix.size()) == prefix;
-}
-
-void freeze_order(CockpitState& state, const Snapshot* shown) {
-  if (state.order_locked || shown == nullptr) return;
-  state.order_locked = true;
-  for (const auto& row : build_process_rows(*shown, state)) {
-    state.locked_order.push_back(row.pid);
-  }
-}
-
-void unlock_order(CockpitState& state) {
-  state.order_locked = false;
-  state.locked_order.clear();
-}
-
-void set_toast(CockpitState& state, std::string text) { state.toast = std::move(text); }
-
-void move_workspace(CockpitState& state, int workspace) {
-  state.workspace = std::clamp(workspace, 1, 4);
-  state.zoom = PanelId::Canvas;
-  state.drawer = Drawer::None;
-  switch (state.workspace) {
-    case 2: state.focus = PanelId::Processes; break;
-    case 3: state.focus = PanelId::Cpu; break;
-    case 4: state.focus = PanelId::Disk; break;
-    default: state.focus = PanelId::Processes; break;
-  }
-}
-
-void move_focus(CockpitState& state, const CockpitPlan& plan, int direction) {
-  const auto order = focus_order(plan);
-  if (order.empty()) return;
-  int index = -1;
-  for (int i = 0; i < static_cast<int>(order.size()); ++i) {
-    if (order[static_cast<std::size_t>(i)] == state.focus) {
-      index = i;
-      break;
-    }
-  }
-  const int n = static_cast<int>(order.size());
-  const int next = index < 0 ? 0 : ((index + direction) % n + n) % n;
-  state.focus = order[static_cast<std::size_t>(next)];
-  if (state.zoom != PanelId::Canvas) state.zoom = state.focus;
-}
-
-void cycle_lens(CockpitState& state, int direction) {
-  const int count = 4;
-  int value = static_cast<int>(state.lens);
-  value = ((value + direction) % count + count) % count;
-  state.lens = static_cast<Lens>(value);
-}
-
-// The first port a user can actually act on. Root/permission sockets are kept
-// in the table for honesty but cannot be freed by this process, so parking the
-// cursor on one would hide the `[x] free` affordance behind a refusal.
-const ProcRow* default_port_row(const std::vector<ProcRow>& rows) {
-  for (const auto& row : rows) {
-    if (row.pid.v > 0) return &row;
-  }
-  return rows.empty() ? nullptr : &rows.front();
-}
-
-// Switching lens changes what a "row" is, so the old PID/port is usually not
-// valid. Pick the first actionable row of the new lens immediately; waiting for
-// the next sampler tick would leave the footer and modal pointing at nothing.
-void switch_lens(CockpitState& state, const Snapshot* shown, int direction) {
-  cycle_lens(state, direction);
-  unlock_order(state);
-  state.selected_port = 0;
-  state.selected_udp = false;
-  if (shown == nullptr) return;
-  if (state.lens == Lens::Ports) {
-    const auto rows = build_port_rows(*shown, state);
-    if (const ProcRow* row = default_port_row(rows); row != nullptr) {
-      state.selected_pid = row->pid;
-      state.selected_port = row->port_number;
-      state.selected_udp = row->udp;
-    }
-  } else {
-    const auto rows = build_process_rows(*shown, state);
-    if (!rows.empty()) state.selected_pid = rows.front().pid;
-  }
-}
-
-void cycle_port_lens(CockpitState& state, const Snapshot* shown, int direction) {
-  const int count = 4;
-  int value = static_cast<int>(state.port_lens);
-  value = ((value + direction) % count + count) % count;
-  state.port_lens = static_cast<PortLens>(value);
-  state.selected_iface = 0;
-  // The drawer documents a socket or process; after a lens change it would
-  // describe a row that is no longer on screen.
-  if (state.drawer == Drawer::Inspect) state.drawer = Drawer::None;
-  if (shown == nullptr) return;
-  if (state.port_lens == PortLens::Ifaces) return;
-  const auto rows = build_port_rows(*shown, state);
-  if (const ProcRow* row = default_port_row(rows); row != nullptr) {
-    state.selected_pid = row->pid;
-    state.selected_port = row->port_number;
-    state.selected_udp = row->udp;
-  }
-}
-
-void cycle_cpu_view(CockpitState& state, int direction) {
-  const int count = 3;
-  int value = static_cast<int>(state.cpu_view);
-  value = ((value + direction) % count + count) % count;
-  state.cpu_view = static_cast<CpuView>(value);
-}
-
-void cycle_theme(CockpitState& state) {
-  state.theme_index = (state.theme_index + 1) % kThemeCount;
-  set_toast(state, std::format("Theme: {}", theme_at_index(state.theme_index).name));
-}
-
-void toggle_replay(CockpitState& state) {
-  state.replay = !state.replay;
-  state.replay_ago = 0;
-  set_toast(state, state.replay ? "Time-travel replay: [ / ] scrub, p live"
-                                : "Live sampling resumed");
-}
-
-bool row_selected(const ProcRow& row, const CockpitState& state, bool port_rows) {
-  if (row.pid.v != state.selected_pid.v) return false;
-  if (!port_rows) return true;
-  return row.port_number == state.selected_port && row.udp == state.selected_udp;
-}
-
-void select_row(CockpitState& state, const ProcRow& row, bool port_rows) {
-  state.selected_pid = row.pid;
-  state.selected_port = port_rows ? row.port_number : 0;
-  state.selected_udp = port_rows ? row.udp : false;
-}
-
-void move_process_selection(CockpitState& state, const Snapshot* shown, int delta) {
-  if (shown == nullptr) return;
-  const bool port_rows = state.lens == Lens::Ports;
-  const auto rows = port_rows ? build_port_rows(*shown, state) : build_process_rows(*shown, state);
-  if (rows.empty()) return;
-  if (!port_rows) freeze_order(state, shown);
-  int index = -1;
-  for (int i = 0; i < static_cast<int>(rows.size()); ++i) {
-    if (row_selected(rows[static_cast<std::size_t>(i)], state, port_rows)) {
-      index = i;
-      break;
-    }
-  }
-  if (index < 0) {
-    select_row(state, rows.front(), port_rows);
-    return;
-  }
-  index = std::clamp(index + delta, 0, static_cast<int>(rows.size()) - 1);
-  select_row(state, rows[static_cast<std::size_t>(index)], port_rows);
-}
-
-void move_port_selection(CockpitState& state, const Snapshot* shown, int delta) {
-  if (shown == nullptr) return;
-  const auto rows = build_port_rows(*shown, state);
-  if (rows.empty()) return;
-  int index = -1;
-  for (int i = 0; i < static_cast<int>(rows.size()); ++i) {
-    if (row_selected(rows[static_cast<std::size_t>(i)], state, true)) {
-      index = i;
-      break;
-    }
-  }
-  if (index < 0) {
-    select_row(state, rows.front(), true);
-    return;
-  }
-  index = std::clamp(index + delta, 0, static_cast<int>(rows.size()) - 1);
-  select_row(state, rows[static_cast<std::size_t>(index)], true);
-}
-
-// Apps lens: the parent row expands into the group's child PIDs. `mode` is
-// +1 expand, -1 collapse, 0 toggle. Selecting a child and collapsing returns
-// the cursor to the group row rather than leaving it on a vanished row.
-void toggle_app_expansion(CockpitState& state, const Snapshot* shown, int mode) {
-  if (shown == nullptr || state.lens != Lens::Apps) return;
-  const auto rows = build_process_rows(*shown, state);
-  const ProcRow* selected = nullptr;
-  for (const auto& row : rows) {
-    if (row.pid.v != state.selected_pid.v) continue;
-    if (!row.child) {
-      selected = &row;
-      break;
-    }
-    if (selected == nullptr) selected = &row;
-  }
-  if (selected == nullptr) return;
-  const std::string group_name = selected->name;
-  auto found = std::find(state.expanded_apps.begin(), state.expanded_apps.end(), group_name);
-  const bool expanded = found != state.expanded_apps.end();
-  const bool collapse = mode < 0 || (mode == 0 && (expanded || selected->child));
-  if (collapse) {
-    if (expanded) state.expanded_apps.erase(found);
-    for (const auto& row : rows) {
-      if (!row.child && row.name == group_name) {
-        state.selected_pid = row.pid;
-        break;
-      }
-    }
-    return;
-  }
-  if (!selected->has_children || expanded) return;
-  state.expanded_apps.push_back(group_name);
-}
-
-int core_position(const CpuSample& cpu, int index) {
-  for (int i = 0; i < static_cast<int>(cpu.cores.size()); ++i) {
-    if (cpu.cores[static_cast<std::size_t>(i)].index == index) return i;
-  }
-  return -1;
-}
-
-void move_core_selection(CockpitState& state, const Snapshot* shown, int delta) {
-  if (shown == nullptr || !shown->cpu.available()) return;
-  const int n = static_cast<int>(shown->cpu->cores.size());
-  if (n <= 0) return;
-  int position = core_position(*shown->cpu, state.selected_core);
-  if (position < 0) position = 0;
-  position = ((position + delta) % n + n) % n;
-  state.selected_core = shown->cpu->cores[static_cast<std::size_t>(position)].index;
-}
-
-
-void move_disk_io_selection(CockpitState& state, const Snapshot* shown, int delta) {
-  if (shown == nullptr) return;
-  const auto culprits = build_io_culprits(*shown, state);
-  if (culprits.empty()) return;
-  int index = -1;
-  for (int i = 0; i < static_cast<int>(culprits.size()); ++i) {
-    if (culprits[static_cast<std::size_t>(i)]->pid.v == state.selected_io_pid.v) {
-      index = i;
-      break;
-    }
-  }
-  if (index < 0) {
-    state.selected_io_pid = culprits.front()->pid;
-    return;
-  }
-  index = std::clamp(index + delta, 0, static_cast<int>(culprits.size()) - 1);
-  state.selected_io_pid = culprits[static_cast<std::size_t>(index)]->pid;
-}
-
-void move_iface_selection(CockpitState& state, const Snapshot* shown, int delta) {
-  if (shown == nullptr) return;
-  const auto visible = visible_interfaces(*shown, state);
-  if (visible.empty()) return;
-  const int last = static_cast<int>(visible.size()) - 1;
-  state.selected_iface = std::clamp(state.selected_iface + delta, 0, last);
-}
-
-void move_vertical(CockpitState& state, const Snapshot* shown, int delta, int page) {
-  switch (state.focus) {
-    case PanelId::Cpu:
-      move_core_selection(state, shown, delta * page);
-      break;
-    case PanelId::Processes:
-      move_process_selection(state, shown, delta * page);
-      break;
-    case PanelId::Ports:
-      if (state.port_lens == PortLens::Ifaces) {
-        move_iface_selection(state, shown, delta * page);
-      } else {
-        move_port_selection(state, shown, delta * page);
-      }
-      break;
-    case PanelId::Disk:
-      move_disk_io_selection(state, shown, delta * page);
-      break;
-    default:
-      break;
-  }
-}
-
-void choose_sort(CockpitState& state, SortColumn column) {
-  if (state.sort == column) {
-    state.sort_descending = !state.sort_descending;
-  } else {
-    state.sort = column;
-    state.sort_descending = !(column == SortColumn::Pid || column == SortColumn::Name ||
-                              column == SortColumn::State);
-  }
-  // A deliberate sort replaces the frozen order: the user asked the rows to
-  // move. Navigation then locks a new order.
-  unlock_order(state);
-}
-
-bool critical_process_name(std::string_view name) {
-  std::string lowered(name);
-  std::transform(lowered.begin(), lowered.end(), lowered.begin(),
-                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-  static constexpr std::string_view kCritical[] = {
-      "systemd", "init", "gnome-shell", "xorg", "xwayland",  "plasmashell",
-      "weston",  "sway", "hyprland",   "kwin", "kwin_wayland", "kwin_x11",
-      "xfce4-session", "mate-session", "lxsession", "dbus-daemon"};
-  for (const auto candidate : kCritical) {
-    if (lowered == candidate) return true;
-  }
-  return false;
-}
-
-const PortSample* selected_port_sample(const Snapshot& snapshot, const CockpitState& state) {
-  if (!snapshot.ports.available()) return nullptr;
-  for (const auto& port : *snapshot.ports) {
-    if (port.pid.v == state.selected_pid.v && port.port == state.selected_port &&
-        port.udp == state.selected_udp) {
-      return &port;
-    }
-  }
-  return nullptr;
-}
-
-// Smart Free target set: the owner plus every descendant, and the nearest
-// runner/watcher ancestor so the operation removes the thing that respawns it.
-std::vector<ProcTarget> build_tree_targets(const Snapshot& snapshot, Pid owner_pid,
-                                           std::uint64_t owner_starttime, int& child_count) {
-  child_count = 0;
-  if (!snapshot.processes.available()) return {};
-  const ProcessSummary& processes = **snapshot.processes;
-  std::unordered_map<int, const ProcessSample*> by_pid;
-  std::unordered_map<int, std::vector<const ProcessSample*>> children;
-  for (const auto& process : processes.all) {
-    by_pid.emplace(process.pid.v, &process);
-    if (process.ppid > 0) children[process.ppid].push_back(&process);
-  }
-  const auto owner_it = by_pid.find(owner_pid.v);
-  if (owner_it == by_pid.end() || owner_it->second->starttime != owner_starttime) return {};
-  static constexpr std::string_view kWatchers[] = {
-      "npm", "pnpm", "yarn", "bun", "nodemon", "tsx", "vite", "cargo-watch",
-      "watchexec", "air", "make", "ninja"};
-  static constexpr std::string_view kStops[] = {
-      "bash", "zsh", "fish", "sh", "tmux", "screen", "sshd", "systemd",
-      "init", "login", "gnome-terminal", "ptyxis", "kgx"};
-  const auto one_of = [](std::string_view name, const auto& list) {
-    for (const auto candidate : list) {
-      if (name == candidate) return true;
-    }
-    return false;
-  };
-  int root = owner_pid.v;
-  int cursor = owner_pid.v;
-  for (int level = 0; level < 3; ++level) {
-    const auto current = by_pid.find(cursor);
-    if (current == by_pid.end()) break;
-    const int parent = current->second->ppid;
-    if (parent <= 2) break;
-    const auto parent_it = by_pid.find(parent);
-    if (parent_it == by_pid.end()) break;
-    const auto& ancestor = *parent_it->second;
-    if (one_of(ancestor.name, kStops)) break;
-    if (one_of(ancestor.name, kWatchers)) {
-      root = parent;
-      break;
-    }
-    cursor = parent;
-  }
-  std::vector<ProcTarget> targets;
-  std::unordered_set<int> seen;
-  std::vector<int> stack{root};
-  while (!stack.empty()) {
-    const int pid = stack.back();
-    stack.pop_back();
-    if (!seen.insert(pid).second) continue;
-    const auto found = by_pid.find(pid);
-    if (found == by_pid.end()) continue;
-    const auto& process = *found->second;
-    if (process.kernel_thread || process.pid.v <= 2) continue;
-    targets.push_back(ProcTarget{process.pid, process.starttime, process.name});
-    const auto children_it = children.find(pid);
-    if (children_it == children.end()) continue;
-    for (const auto* child : children_it->second) stack.push_back(child->pid.v);
-  }
-  // The dialog says "owner (+N children)", so N counts every descendant of the
-  // owner. A watcher ancestor and its other children are in the signal set but
-  // are not the owner's children and must not inflate the number shown.
-  child_count = 0;
-  std::unordered_set<int> counted;
-  std::vector<int> count_stack{owner_pid.v};
-  while (!count_stack.empty()) {
-    const int pid = count_stack.back();
-    count_stack.pop_back();
-    const auto found_children = children.find(pid);
-    if (found_children == children.end()) continue;
-    for (const auto* child : found_children->second) {
-      if (!counted.insert(child->pid.v).second) continue;
-      ++child_count;
-      count_stack.push_back(child->pid.v);
-    }
-  }
-  return targets;
-}
-
-void clear_signal_dialog(CockpitState& state) {
-  state.confirm = false;
-  state.signal_target.clear();
-  state.signal_pid = Pid{};
-  state.signal_starttime = 0;
-  state.signal_critical = false;
-  state.signal_free_port = false;
-  state.signal_managed = false;
-  state.signal_override_only = false;
-  state.signal_tree.clear();
-  state.signal_owner_pid = Pid{};
-  state.signal_owner_starttime = 0;
-  state.signal_owner.clear();
-  state.signal_parent.clear();
-  state.signal_project.clear();
-  state.signal_stop_command.clear();
-  state.signal_children = 0;
-  state.signal_port = 0;
-  state.signal_udp = false;
-}
-
-void open_signal_confirm(CockpitState& state, const Snapshot* shown) {
-  if (shown == nullptr || !shown->processes.available()) return;
-  if (state.focus == PanelId::Ports && state.port_lens == PortLens::Ifaces) {
-    set_toast(state, "Interfaces are not signal targets; choose a port lens");
-    return;
-  }
-  // The signal must target a row the user can actually see in the active
-  // panel. A filtered-out or scrolled-away selection is not a valid target.
-  const bool port_context =
-      state.focus == PanelId::Ports || (state.focus == PanelId::Processes &&
-                                        state.lens == Lens::Ports);
-  const auto visible = port_context ? build_port_rows(*shown, state)
-                                    : build_process_rows(*shown, state);
-  const auto selected_row = std::find_if(
-      visible.begin(), visible.end(), [&state, port_context](const ProcRow& row) {
-        if (row.pid.v != state.selected_pid.v) return false;
-        if (!port_context) return true;
-        return row.port_number == state.selected_port && row.udp == state.selected_udp;
-      });
-  if (selected_row == visible.end()) {
-    set_toast(state, "Select a visible process row first");
-    return;
-  }
-  if (selected_row->container_row) {
-    set_toast(state, "Container rows are not signal targets; inspect a process");
-    return;
-  }
-  if (state.selected_pid.v <= 0) {
-    set_toast(state, "This socket's owner is not readable (root/perm)");
-    return;
-  }
-  const ProcessSample* target = nullptr;
-  for (const auto& process : (*shown->processes)->all) {
-    if (process.pid.v != state.selected_pid.v) continue;
-    target = &process;
-    break;
-  }
-  if (target == nullptr) {
-    set_toast(state, "Selected process is no longer in the snapshot");
-    return;
-  }
-  if (target->pid.v <= 2) {
-    set_toast(state, "Refusing to signal PID 1 or 2");
-    return;
-  }
-  if (target->kernel_thread) {
-    set_toast(state, "Kernel threads are not signal targets");
-    return;
-  }
-  clear_signal_dialog(state);
-  state.confirm = true;
-  state.signal_pid = target->pid;
-  state.signal_starttime = target->starttime;
-  state.signal_owner_pid = target->pid;
-  state.signal_owner_starttime = target->starttime;
-  state.signal_owner = std::format("{} (PID {})", target->name, target->pid.v);
-  state.signal_critical = critical_process_name(target->name);
-  if (port_context) {
-    const PortSample* port = selected_port_sample(*shown, state);
-    if (port == nullptr) {
-      clear_signal_dialog(state);
-      set_toast(state, "Port row changed; reselect it");
-      return;
-    }
-    state.signal_free_port = true;
-    state.signal_port = port->port;
-    state.signal_udp = port->udp;
-    state.signal_project = port->cwd;
-    state.signal_parent = port->parent;
-    state.signal_stop_command = port->stop_command;
-    state.signal_managed = port->system_service || port->container_managed;
-    state.signal_override_only = state.signal_managed;
-    state.signal_critical = state.signal_critical || state.signal_managed;
-    state.signal_target = std::format(
-        "Free :{} \u00b7 {}", port->port,
-        port->cwd.empty() ? (port->app.empty() ? target->name : port->app) : port->cwd);
-    state.signal_tree =
-        build_tree_targets(*shown, target->pid, target->starttime, state.signal_children);
-    if (state.signal_tree.empty()) {
-      state.signal_tree.push_back(
-          ProcTarget{target->pid, target->starttime, target->name});
-    }
-  } else {
-    state.signal_target = std::format("{} (PID {})", target->name, target->pid.v);
-    state.signal_tree = {ProcTarget{target->pid, target->starttime, target->name}};
-  }
-}
-
-// The dialog stays open only while every exact process it names is still in
-// the current snapshot. A recycled PID with a different start time is not the
-// same target and must not receive the signal.
-bool signal_target_present(const CockpitState& state, const Snapshot* shown) {
-  if (shown == nullptr || !shown->processes.available() || state.signal_tree.empty()) {
-    return false;
-  }
-  for (const auto& target : state.signal_tree) {
-    bool found = false;
-    for (const auto& process : (*shown->processes)->all) {
-      if (process.pid.v == target.pid.v && process.starttime == target.starttime) {
-        found = true;
-        break;
-      }
-    }
-    if (!found) return false;
-  }
-  return true;
-}
-
-void focus_culprit(CockpitState& state, const Snapshot* shown) {
-  if (shown == nullptr) return;
-  const Diagnosis diagnosis = diagnose(*shown);
-  if (!diagnosis.culprit.has_value()) {
-    set_toast(state, "No culprit in the current diagnosis");
-    return;
-  }
-  move_workspace(state, 1);
-  state.focus = PanelId::Processes;
-  state.lens = Lens::Apps;
-  state.selected_port = 0;
-  state.selected_udp = false;
-  state.filter.clear();
-  state.selected_pid = *diagnosis.culprit;
-  freeze_order(state, shown);
-  state.selected_pid = *diagnosis.culprit;
-  set_toast(state, std::format("Focused culprit PID {}", diagnosis.culprit->v));
-}
-
-void run_palette_action(CockpitState& state, const Snapshot* shown, PaletteAction action,
-                        InputOutcome& result) {
-  switch (action) {
-    case PaletteAction::Theme: cycle_theme(state); break;
-    case PaletteAction::Baseline:
-      state.baseline = !state.baseline;
-      set_toast(state, state.baseline ? "Baseline locked" : "Baseline cleared");
-      break;
-    case PaletteAction::Replay: toggle_replay(state); break;
-    case PaletteAction::Explain:
-      state.drawer = state.drawer == Drawer::Explain ? Drawer::None : Drawer::Explain;
-      break;
-    case PaletteAction::Inspect:
-      if (state.focus == PanelId::Ports && state.port_lens == PortLens::Ifaces) {
-        set_toast(state, "Interface inspect is not available; choose a port lens");
-        break;
-      }
-      state.drawer = state.drawer == Drawer::Inspect ? Drawer::None : Drawer::Inspect;
-      break;
-    case PaletteAction::Signal: open_signal_confirm(state, shown); break;
-    case PaletteAction::Kernel:
-      state.show_kernel = !state.show_kernel;
-      set_toast(state, state.show_kernel ? "Kernel threads shown" : "Kernel threads hidden");
-      break;
-    case PaletteAction::Hidden:
-      state.show_hidden = !state.show_hidden;
-      set_toast(state, state.show_hidden ? "Hidden mounts and interfaces shown"
-                                         : "Hidden mounts and interfaces hidden");
-      break;
-    case PaletteAction::Quit: result.quit = true; break;
-  }
-}
-
-std::vector<const PaletteCommand*> filtered_palette(const std::string& query) {
-  std::string lowered = query;
-  std::transform(lowered.begin(), lowered.end(), lowered.begin(),
-                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-  std::vector<const PaletteCommand*> out;
-  for (const auto& command : palette_commands()) {
-    std::string label(command.label);
-    std::transform(label.begin(), label.end(), label.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    if (lowered.empty() || label.find(lowered) != std::string::npos) out.push_back(&command);
-  }
-  return out;
-}
-
-void handle_escape(CockpitState& state, InputOutcome& result) {
-  if (state.filter_prompt) {
-    state.filter_prompt = false;
-    state.filter.clear();
-    set_toast(state, "Filter cleared");
-  } else if (state.go_pending) {
-    state.go_pending = false;
-  } else if (state.help) {
-    state.help = false;
-  } else if (state.confirm) {
-    clear_signal_dialog(state);
-  } else if (state.palette) {
-    state.palette = false;
-  } else if (state.drawer != Drawer::None) {
-    state.drawer = Drawer::None;
-  } else if (!state.filter.empty()) {
-    state.filter.clear();
-    set_toast(state, "Filter cleared");
-  } else if (state.order_locked) {
-    unlock_order(state);
-    set_toast(state, "Live sort resumed");
-  } else if (state.zoom != PanelId::Canvas) {
-    state.zoom = PanelId::Canvas;
-  }
-  result.redraw = true;
 }
 
 void handle_char(CockpitState& state, char key, const Snapshot* shown, const CockpitPlan& plan,
@@ -754,6 +139,8 @@ void handle_char(CockpitState& state, char key, const Snapshot* shown, const Coc
                               state.signal_free_port ? state.signal_port
                                                      : std::uint16_t{0},
                               true, state.signal_free_port && state.signal_udp};
+    } else if (key == 'k') {
+      set_toast(state, "Press Shift+K for destructive SIGKILL tree");
     } else if (key == 'o' && state.signal_free_port && state.signal_managed) {
       request = SignalRequest{owner_targets(), SignalKind::Terminate, state.signal_port,
                               false, state.signal_udp};
@@ -769,6 +156,8 @@ void handle_char(CockpitState& state, char key, const Snapshot* shown, const Coc
       }
       const SignalKind kind = stopped ? SignalKind::Continue : SignalKind::Stop;
       request = SignalRequest{state.signal_tree, kind, 0, false, false};
+    } else {
+      set_toast(state, "Keys: t (tree), p (PID only), Shift+K (SIGKILL), y/o, Esc");
     }
     if (request.has_value()) {
       result.signal = std::move(*request);
@@ -994,34 +383,18 @@ void handle_char(CockpitState& state, char key, const Snapshot* shown, const Coc
       result.redraw = true;
       return;
     case 'd':
-      if (state.drawer == Drawer::Explain) {
+      if (state.drawer != Drawer::None) {
         state.overlay_scroll += kPageRows;
-      } else if (state.focus == PanelId::Processes) {
-        move_process_selection(state, shown, kPageRows);
-      } else if (state.focus == PanelId::Disk) {
-        move_disk_io_selection(state, shown, kPageRows);
-      } else if (state.focus == PanelId::Ports) {
-        if (state.port_lens == PortLens::Ifaces) {
-          move_iface_selection(state, shown, kPageRows);
-        } else {
-          move_port_selection(state, shown, kPageRows);
-        }
+      } else {
+        move_vertical(state, shown, 1, kPageRows);
       }
       result.redraw = true;
       return;
     case 'u':
-      if (state.drawer == Drawer::Explain) {
+      if (state.drawer != Drawer::None) {
         state.overlay_scroll = std::max(0, state.overlay_scroll - kPageRows);
-      } else if (state.focus == PanelId::Processes) {
-        move_process_selection(state, shown, -kPageRows);
-      } else if (state.focus == PanelId::Disk) {
-        move_disk_io_selection(state, shown, -kPageRows);
-      } else if (state.focus == PanelId::Ports) {
-        if (state.port_lens == PortLens::Ifaces) {
-          move_iface_selection(state, shown, -kPageRows);
-        } else {
-          move_port_selection(state, shown, -kPageRows);
-        }
+      } else {
+        move_vertical(state, shown, -1, kPageRows);
       }
       result.redraw = true;
       return;
@@ -1115,12 +488,11 @@ void handle_mouse(CockpitState& state, std::string_view sequence, const Snapshot
 
   if (b == 64 || b == 65) {
     if (const auto* region = region_at(plan, row, column); region != nullptr) {
-      if (region->panel == PanelId::Processes && state.lens == Lens::Ports) {
+      if ((region->panel == PanelId::Processes && state.lens == Lens::Ports) ||
+          region->panel == PanelId::Ports) {
         move_port_selection(state, shown, b == 64 ? -3 : 3);
       } else if (region->panel == PanelId::Processes) {
         move_process_selection(state, shown, b == 64 ? -3 : 3);
-      } else if (region->panel == PanelId::Ports) {
-        move_port_selection(state, shown, b == 64 ? -3 : 3);
       } else if (region->panel == PanelId::Cpu) {
         move_core_selection(state, shown, b == 64 ? -8 : 8);
       }
@@ -1171,7 +543,6 @@ void handle_mouse(CockpitState& state, std::string_view sequence, const Snapshot
   }
   result.redraw = true;
 }
-
 }  // namespace
 
 InputOutcome process_cockpit_input(CockpitState& state, std::string& buffer,
@@ -1218,12 +589,43 @@ InputOutcome process_cockpit_input(CockpitState& state, std::string& buffer,
         if (end >= buffer.size()) break;  // incomplete sequence; timeout resyncs
         const char code = buffer[end];
         if (code == '~') {
-          if (end >= i + 3 && buffer[end - 1] == '5') {
-            move_vertical(state, shown, -1, kPageRows);
-          } else if (end >= i + 3 && buffer[end - 1] == '6') {
-            move_vertical(state, shown, 1, kPageRows);
+          int param = 0;
+          std::size_t p = i + 2;
+          while (p < end && buffer[p] >= '0' && buffer[p] <= '9') {
+            param = param * 10 + (buffer[p] - '0');
+            ++p;
           }
-          result.redraw = true;
+          if (p == end && param == 5) {
+            move_vertical(state, shown, -1, kPageRows);
+            result.redraw = true;
+          } else if (p == end && param == 6) {
+            move_vertical(state, shown, 1, kPageRows);
+            result.redraw = true;
+          }
+        } else if (code == 'u') {
+          // CSI-u (Kitty / VTE enhanced keyboard): <codepoint>[;<mod>]u
+          int cp = 0;
+          int mod = 1;
+          std::size_t p = i + 2;
+          while (p < end && buffer[p] >= '0' && buffer[p] <= '9') {
+            cp = cp * 10 + (buffer[p] - '0');
+            ++p;
+          }
+          if (p < end && buffer[p] == ';') {
+            ++p;
+            mod = 0;
+            while (p < end && buffer[p] >= '0' && buffer[p] <= '9') {
+              mod = mod * 10 + (buffer[p] - '0');
+              ++p;
+            }
+          }
+          if (cp >= 0x20 && cp <= 0x7e) {
+            char ch = static_cast<char>(cp);
+            if (((mod - 1) & 1) != 0 && ch >= 'a' && ch <= 'z') {
+              ch = static_cast<char>(ch - 'a' + 'A');
+            }
+            handle_char(state, ch, shown, plan, result);
+          }
         } else if (code == 'A' || code == 'B' || code == 'C' || code == 'D' ||
                    code == 'H' || code == 'F') {
           handle_arrow(state, shown, code, result);
@@ -1232,8 +634,18 @@ InputOutcome process_cockpit_input(CockpitState& state, std::string& buffer,
         continue;
       }
       if (i + 1 >= buffer.size()) break;  // incomplete lone escape
-      handle_escape(state, result);
-      i += 1;
+      if (buffer[i + 1] == 'O') {
+        if (i + 2 >= buffer.size()) break;
+        const char code = buffer[i + 2];
+        if (code == 'A' || code == 'B' || code == 'C' || code == 'D' ||
+            code == 'H' || code == 'F') {
+          handle_arrow(state, shown, code, result);
+        }
+        i += 3;
+        continue;
+      }
+      // Alt+<key> or non-CSI two-byte sequence: consume without leaking into handle_char
+      i += 2;
       continue;
     }
     handle_char(state, buffer[i], shown, plan, result);
@@ -1263,6 +675,40 @@ InputOutcome process_cockpit_escape(CockpitState& state, std::string& buffer,
 }
 
 void ensure_selection(CockpitState& state, const Snapshot& snapshot) {
+  if (snapshot.processes.available()) {
+    const auto& all = (*snapshot.processes)->all;
+    if (!state.expanded_apps.empty()) {
+      std::erase_if(state.expanded_apps, [&](const std::string& app) {
+        for (const auto& p : all) {
+          if (p.name == app || p.service == app || p.container == app) return false;
+        }
+        return true;
+      });
+    }
+    if (!state.locked_order.empty()) {
+      std::erase_if(state.locked_order, [&](Pid pid) {
+        for (const auto& p : all) {
+          if (p.pid.v == pid.v) return false;
+        }
+        return true;
+      });
+    }
+  }
+  if (state.focus == PanelId::Gpu) {
+    if (!snapshot.gpu_processes.available() || snapshot.gpu_processes->empty()) {
+      state.selected_gpu_pid = Pid{};
+      return;
+    }
+    for (const auto& gp : *snapshot.gpu_processes) {
+      if (gp.pid.v == state.selected_gpu_pid.v) return;
+    }
+    state.selected_gpu_pid = snapshot.gpu_processes->front().pid;
+    return;
+  }
+  if (state.focus == PanelId::Thermals) {
+    if (state.selected_sensor < 0) state.selected_sensor = 0;
+    return;
+  }
   if (state.focus == PanelId::Disk) {
     const auto culprits = build_io_culprits(snapshot, state);
     if (culprits.empty()) {
