@@ -1,5 +1,9 @@
 # Performance Engineering: Cutting `triage` v2 CPU and Cache Footprint
 
+> **Toolkit:** agents should bootstrap and measure with
+> [perf-toolkit.md](perf-toolkit.md) (`scripts/perf/install_toolkit.sh`,
+> `doctor.sh`, `measure.sh`). This document is the case study and methodology.
+
 On an idle Linux desktop (~430 live processes, Fedora 44, Core i5-8300H 4C/8T, GTX 1060 + Intel iGPU), early `triage v2` burned `1.53%` CPU (`0.460 s` over 30 s) and `138.9M` retired instructions in 10 seconds at `1000 ms` cadence. Reference `btop` (polling at `2000 ms`) used `1.07%` CPU (`0.320 s`) and `39.0M` instructions in the same 10 seconds, with zero minor page faults.
 
 Why was a zero-dependency C++26 monitor executing three and a half times as many instructions per second as `btop`? Guessing from source code would have pointed at the terminal or procfs loops. Running hardware counters, `strace`, and a `SIGPROF` sampler pointed somewhere else entirely.
