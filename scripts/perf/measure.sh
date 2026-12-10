@@ -278,20 +278,33 @@ EOF
     if command -v eu-addr2line >/dev/null 2>&1; then
       local top="$out.top"
       # Sort by hits (col 1); take hottest 20. Prefer PIE file_offset (+0x…) for
-      # addr2line. Avoid `head` under pipefail (SIGPIPE would abort the script).
+      # addr2line against the dump's object (libc/libstdc++/triage), not always
+      # $bin — same low offsets collide across PIEs. Avoid `head` under pipefail.
       awk '
         /^[[:space:]]*[0-9]+[[:space:]]+0x/ {
           hits=$1; pc=$2; off=$3;
           gsub(/^\+/,"",off);
-          print hits, pc, off
+          obj="??"
+          # last "(path)" is the mapped object (mawk-safe; no gawk match array)
+          n = split($0, parts, "(")
+          if (n > 1) {
+            tail = parts[n]
+            sub(/\).*/, "", tail)
+            if (tail != "") obj = tail
+          }
+          print hits, pc, off, obj
         }
       ' "$out" | sort -nr -k1,1 | awk 'NR<=20 {print}' >"$top" || true
       echo
-      echo "# hottest PCs (hits runtime_pc file_off) via eu-addr2line -e $bin"
-      while read -r hits pc off; do
+      echo "# hottest PCs (hits runtime_pc file_off object) via eu-addr2line"
+      while read -r hits pc off obj; do
         [ -n "${off:-}" ] || continue
-        printf '%s  %s  %s  ' "$hits" "$pc" "$off"
-        eu-addr2line -f -C -e "$bin" "$off" 2>/dev/null | tr '\n' ' ' || true
+        local elf="$bin"
+        if [ -n "${obj:-}" ] && [ "$obj" != "??" ] && [ -r "$obj" ]; then
+          elf="$obj"
+        fi
+        printf '%s  %s  %s  %s  ' "$hits" "$pc" "$off" "$elf"
+        eu-addr2line -f -C -e "$elf" "$off" 2>/dev/null | tr '\n' ' ' || true
         printf '\n'
       done <"$top"
     fi
