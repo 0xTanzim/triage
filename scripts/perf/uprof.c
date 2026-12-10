@@ -96,13 +96,13 @@ static FILE* dump_stream(void) {
   return stderr;
 }
 
-static void dump_samples(void) {
-  int expected = 0;
-  if (!atomic_compare_exchange_strong(&g_dumping, &expected, 1)) {
-    return; /* another dump in progress */
-  }
+static void dump_samples_locked(void) {
   FILE* out = dump_stream();
-  fprintf(out, "uprof: flat PC samples (pc hits) — symbolize with eu-addr2line -f -C -e <bin>\n");
+  /* hits  runtime_pc  +file_offset  dynsym  (object)
+   * file_offset = runtime_pc - dli_fbase — correct input for eu-addr2line on PIE. */
+  fprintf(out,
+          "uprof: flat PC samples (hits runtime_pc +file_off sym obj)\n"
+          "uprof: symbolize: eu-addr2line -f -C -e <bin> <file_off>\n");
   for (unsigned i = 0; i < UPROF_BUCKETS; ++i) {
     uint64_t hits = atomic_load_explicit(&g_buckets[i].hits, memory_order_relaxed);
     uintptr_t pc = atomic_load_explicit(&g_buckets[i].pc, memory_order_relaxed);
@@ -112,6 +112,8 @@ static void dump_samples(void) {
     Dl_info info;
     const char* sym = "??";
     const char* obj = "??";
+    uintptr_t base = 0;
+    uintptr_t off = pc;
     if (dladdr((void*)pc, &info)) {
       if (info.dli_sname) {
         sym = info.dli_sname;
@@ -119,14 +121,40 @@ static void dump_samples(void) {
       if (info.dli_fname) {
         obj = info.dli_fname;
       }
+      if (info.dli_fbase) {
+        base = (uintptr_t)info.dli_fbase;
+        off = pc - base;
+      }
     }
-    fprintf(out, "%10llu  0x%llx  %s (%s)\n",
-            (unsigned long long)hits, (unsigned long long)pc, sym, obj);
+    fprintf(out, "%10llu  0x%llx  +0x%llx  %s (%s)\n",
+            (unsigned long long)hits, (unsigned long long)pc,
+            (unsigned long long)off, sym, obj);
   }
   fflush(out);
   if (out != stderr) {
     fclose(out);
   }
+}
+
+static void dump_samples(void) {
+  int expected = 0;
+  if (!atomic_compare_exchange_strong(&g_dumping, &expected, 1)) {
+    return; /* another dump in progress */
+  }
+  dump_samples_locked();
+  atomic_store(&g_dumping, 0);
+}
+
+/* Wait out any in-flight dump, then write the final profile. */
+static void dump_samples_force(void) {
+  for (;;) {
+    int expected = 0;
+    if (atomic_compare_exchange_strong(&g_dumping, &expected, 1)) {
+      break;
+    }
+    usleep(1000);
+  }
+  dump_samples_locked();
   atomic_store(&g_dumping, 0);
 }
 
@@ -155,7 +183,8 @@ static void on_exit_dump(void) {
   struct itimerval it = {0};
   setitimer(ITIMER_PROF, &it, NULL);
   atomic_store_explicit(&g_armed, 0, memory_order_relaxed);
-  dump_samples();
+  /* Force so we never skip the final write if a USR1 dump just started. */
+  dump_samples_force();
 }
 
 static int parse_nonneg(const char* s, int* out) {

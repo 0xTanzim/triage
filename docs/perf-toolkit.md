@@ -62,12 +62,15 @@ Product toolchain floor after install: **GCC 16.2**, **Clang 20**, **CMake 3.31*
    ./scripts/perf/measure.sh strace --bin build/release/triage --seconds 10 --skip 4
    ```
 6. **CPU call stacks** — use `perf record -g` when recording is allowed. When it
-   is blocked, fall back to flat PC sampling (not stacks):
+   is blocked, fall back to flat PC sampling (not stacks — `backtrace()` is not
+   async-signal-safe). `uprof` dumps `hits runtime_pc +file_off` so PIE load
+   bias is handled; `measure.sh` sorts by hits and runs `eu-addr2line` on the
+   hottest file offsets:
    ```sh
    # preferred (call stacks):
    perf record -g -p <pid> -- sleep 20 && perf script | stackcollapse-perf.pl | flamegraph.pl > /tmp/fg.svg
-   # fallback (flat PC samples + eu-addr2line):
-   ./scripts/perf/measure.sh uprof --bin build/release/triage --seconds 20
+   # fallback (flat PC samples + eu-addr2line on hottest offsets):
+   ./scripts/perf/measure.sh uprof --bin build/rel-sym/triage --seconds 20
    ```
 7. **Heap** (`heaptrack` wraps `triage` inside the PTY, not the Python holder):
    ```sh

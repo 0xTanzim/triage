@@ -276,14 +276,24 @@ EOF
   if [ -f "$out" ]; then
     cat "$out"
     if command -v eu-addr2line >/dev/null 2>&1; then
+      local top="$out.top"
+      # Sort by hits (col 1); take hottest 20. Prefer PIE file_offset (+0x…) for
+      # addr2line. Avoid `head` under pipefail (SIGPIPE would abort the script).
+      awk '
+        /^[[:space:]]*[0-9]+[[:space:]]+0x/ {
+          hits=$1; pc=$2; off=$3;
+          gsub(/^\+/,"",off);
+          print hits, pc, off
+        }
+      ' "$out" | sort -nr -k1,1 | awk 'NR<=20 {print}' >"$top" || true
       echo
-      echo "# eu-addr2line top PCs against $bin"
-      awk '/^[[:space:]]*[0-9]+[[:space:]]+0x/ {print $2}' "$out" | head -20 | \
-        while read -r pc; do
-          printf '%s  ' "$pc"
-          eu-addr2line -f -C -e "$bin" "$pc" 2>/dev/null | tr '\n' ' ' || true
-          printf '\n'
-        done
+      echo "# hottest PCs (hits runtime_pc file_off) via eu-addr2line -e $bin"
+      while read -r hits pc off; do
+        [ -n "${off:-}" ] || continue
+        printf '%s  %s  %s  ' "$hits" "$pc" "$off"
+        eu-addr2line -f -C -e "$bin" "$off" 2>/dev/null | tr '\n' ' ' || true
+        printf '\n'
+      done <"$top"
     fi
   else
     echo "uprof produced no output at $out" >&2
