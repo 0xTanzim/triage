@@ -26,26 +26,79 @@ need() {
   }
 }
 
-hold() {
-  local bin=$1
-  local seconds=$2
-  shift 2
-  need python3
-  python3 "$PTY_HOLD" --seconds "$seconds" "$bin" "$@"
+abspath() {
+  local p=$1
+  if [ -z "$p" ]; then
+    printf ''
+    return
+  fi
+  case "$p" in
+    /*) printf '%s' "$p" ;;
+    *) printf '%s' "$(cd "$(dirname "$p")" && pwd)/$(basename "$p")" ;;
+  esac
 }
 
-resolve_child() {
-  local bin_base=$1
-  local parent=$2
-  local pid=""
-  pid="$(pgrep -n -P "$parent" 2>/dev/null || true)"
-  if [ -z "$pid" ]; then
-    pid="$(pgrep -n -f "$bin_base" 2>/dev/null || true)"
-  fi
-  printf '%s' "$pid"
+# Find a descendant of $root whose /proc/pid/exe basename matches $want_base.
+find_descendent_by_exe() {
+  local root=$1 want_base=$2
+  local queue=("$root") i=0
+  while [ "$i" -lt "${#queue[@]}" ]; do
+    local cur=${queue[$i]}
+    i=$((i + 1))
+    local exe=""
+    exe="$(readlink -f "/proc/$cur/exe" 2>/dev/null || true)"
+    if [ -n "$exe" ] && [ "$(basename "$exe")" = "$want_base" ]; then
+      printf '%s' "$cur"
+      return 0
+    fi
+    local kids=""
+    kids="$(pgrep -P "$cur" 2>/dev/null || true)"
+    if [ -n "$kids" ]; then
+      # shellcheck disable=SC2086
+      queue+=($kids)
+    fi
+  done
+  return 1
+}
+
+# Launch target under PTY; write the direct child PID to pid_file.
+# IMPORTANT: do not call this inside $() — background jobs must stay in this shell.
+# Sets HOLD_PID to the python holder PID.
+start_hold() {
+  local bin=$1 seconds=$2 pid_file=$3
+  shift 3
+  need python3
+  python3 "$PTY_HOLD" --seconds "$seconds" --pid-file "$pid_file" "$@" "$bin" &
+  HOLD_PID=$!
+}
+
+wait_target_pid() {
+  local pid_file=$1 bin_base=$2 holder=$3
+  local direct="" target=""
+  local tries=0
+  while [ "$tries" -lt 50 ]; do
+    if [ -s "$pid_file" ]; then
+      direct="$(tr -d '[:space:]' <"$pid_file")"
+      if [ -n "$direct" ] && [ -d "/proc/$direct" ]; then
+        target="$(find_descendent_by_exe "$direct" "$bin_base" || true)"
+        if [ -z "$target" ] && [ "$(basename "$(readlink -f "/proc/$direct/exe" 2>/dev/null || echo)")" = "$bin_base" ]; then
+          target=$direct
+        fi
+        if [ -n "$target" ]; then
+          printf '%s' "$target"
+          return 0
+        fi
+      fi
+    fi
+    sleep 0.1
+    tries=$((tries + 1))
+  done
+  echo "could not resolve target pid for $bin_base (holder=$holder pid_file=$pid_file)" >&2
+  return 1
 }
 
 mkdir -p "$OUT_DIR"
+OUT_DIR="$(cd "$OUT_DIR" && pwd)"
 
 cmd_stat() {
   local bin="" seconds=10
@@ -57,24 +110,21 @@ cmd_stat() {
     esac
   done
   [ -n "$bin" ] || usage
+  bin="$(abspath "$bin")"
   need perf
-  local stamp out child target
+  local stamp out holder pid_file target
   stamp="$(date -u +%Y%m%dT%H%M%SZ)"
   out="$OUT_DIR/perf-stat-$stamp.txt"
+  pid_file="$OUT_DIR/perf-stat-$stamp.pid"
   echo "writing $out"
-  hold "$bin" "$((seconds + 3))" &
-  child=$!
-  sleep 1
-  target="$(resolve_child "$(basename "$bin")" "$child")"
-  if [ -z "${target:-}" ]; then
-    echo "could not find child pid" >&2
-    kill "$child" 2>/dev/null || true
+  start_hold "$bin" "$((seconds + 3))" "$pid_file"
+  holder=$HOLD_PID
+  target="$(wait_target_pid "$pid_file" "$(basename "$bin")" "$holder")" || {
+    kill "$holder" 2>/dev/null || true
     exit 1
-  fi
-  # Hardware PMU counters are often unavailable in cloud VMs; always collect
-  # task-clock + softstats, and best-effort the rest.
+  }
   {
-    echo "# pid=$target seconds=$seconds"
+    echo "# pid=$target seconds=$seconds exe=$(readlink -f "/proc/$target/exe" 2>/dev/null || true)"
     grep -E '^(Name|Pid|voluntary_ctxt_switches|nonvoluntary_ctxt_switches|VmRSS)' "/proc/$target/status" || true
     echo "# /proc/$target/schedstat (run_time wait_time timeslices)"
     cat "/proc/$target/schedstat" 2>/dev/null || true
@@ -83,8 +133,9 @@ cmd_stat() {
       -e task-clock:u,cycles:u,instructions:u,branches:u,branch-misses:u,cache-references:u,cache-misses:u,L1-dcache-load-misses:u,minor-faults:u,context-switches:u \
       -- sleep "$seconds" 2>&1 || true
   } | tee "$out"
-  kill "$child" 2>/dev/null || true
-  wait "$child" 2>/dev/null || true
+  kill "$holder" 2>/dev/null || true
+  wait "$holder" 2>/dev/null || true
+  rm -f "$pid_file"
 }
 
 cmd_ab() {
@@ -98,23 +149,27 @@ cmd_ab() {
     esac
   done
   [ -n "$a" ] && [ -n "$b" ] || usage
+  a="$(abspath "$a")"
+  b="$(abspath "$b")"
   need perf
-  local stamp out_a out_b pa pb pida pidb sa sb
+  local stamp out_a out_b pa pb pida pidb sa sb fa fb
   stamp="$(date -u +%Y%m%dT%H%M%SZ)"
   out_a="$OUT_DIR/ab-a-$stamp.txt"
   out_b="$OUT_DIR/ab-b-$stamp.txt"
-  hold "$a" "$((seconds + 5))" &
-  pa=$!
-  hold "$b" "$((seconds + 5))" &
-  pb=$!
-  sleep 2
-  pida="$(resolve_child "$(basename "$a")" "$pa")"
-  pidb="$(resolve_child "$(basename "$b")" "$pb")"
-  if [ -z "${pida:-}" ] || [ -z "${pidb:-}" ]; then
-    echo "failed to resolve A/B pids (a=$pida b=$pidb)" >&2
+  fa="$OUT_DIR/ab-a-$stamp.pid"
+  fb="$OUT_DIR/ab-b-$stamp.pid"
+  start_hold "$a" "$((seconds + 5))" "$fa"
+  pa=$HOLD_PID
+  start_hold "$b" "$((seconds + 5))" "$fb"
+  pb=$HOLD_PID
+  pida="$(wait_target_pid "$fa" "$(basename "$a")" "$pa")" || {
     kill "$pa" "$pb" 2>/dev/null || true
     exit 1
-  fi
+  }
+  pidb="$(wait_target_pid "$fb" "$(basename "$b")" "$pb")" || {
+    kill "$pa" "$pb" 2>/dev/null || true
+    exit 1
+  }
   echo "simultaneous A/B: A=$pida ($(basename "$a")) B=$pidb ($(basename "$b")) for ${seconds}s"
   perf stat -p "$pida" -e task-clock:u,cycles:u,instructions:u,branches:u,branch-misses:u,cache-references:u,cache-misses:u,L1-dcache-load-misses:u,minor-faults:u -- sleep "$seconds" 2>"$out_a" &
   sa=$!
@@ -123,6 +178,7 @@ cmd_ab() {
   wait "$sa" "$sb" || true
   kill "$pa" "$pb" 2>/dev/null || true
   wait "$pa" "$pb" 2>/dev/null || true
+  rm -f "$fa" "$fb"
   echo "===== A $(basename "$a") ====="; cat "$out_a"
   echo "===== B $(basename "$b") ====="; cat "$out_b"
 }
@@ -138,18 +194,23 @@ cmd_strace() {
     esac
   done
   [ -n "$bin" ] || usage
+  bin="$(abspath "$bin")"
   need strace
-  local stamp out child target
+  local stamp out holder pid_file target
   stamp="$(date -u +%Y%m%dT%H%M%SZ)"
   out="$OUT_DIR/strace-$stamp.txt"
-  hold "$bin" "$((seconds + skip + 2))" &
-  child=$!
+  pid_file="$OUT_DIR/strace-$stamp.pid"
+  start_hold "$bin" "$((seconds + skip + 2))" "$pid_file"
+  holder=$HOLD_PID
   sleep "$skip"
-  target="$(resolve_child "$(basename "$bin")" "$child")"
-  [ -n "${target:-}" ] || { echo "no pid" >&2; kill "$child" 2>/dev/null || true; exit 1; }
+  target="$(wait_target_pid "$pid_file" "$(basename "$bin")" "$holder")" || {
+    kill "$holder" 2>/dev/null || true
+    exit 1
+  }
   timeout "$seconds" strace -f -c -p "$target" 2>"$out" || true
-  kill "$child" 2>/dev/null || true
-  wait "$child" 2>/dev/null || true
+  kill "$holder" 2>/dev/null || true
+  wait "$holder" 2>/dev/null || true
+  rm -f "$pid_file"
   cat "$out"
 }
 
@@ -163,23 +224,25 @@ cmd_heap() {
     esac
   done
   [ -n "$bin" ] || usage
+  bin="$(abspath "$bin")"
   need heaptrack
   local stamp out wrap
   stamp="$(date -u +%Y%m%dT%H%M%SZ)"
   out="$OUT_DIR/heaptrack-$stamp"
   mkdir -p "$out"
+  out="$(cd "$out" && pwd)"
   wrap="$out/wrap.sh"
-  # Record the triage child, not the python PTY holder.
+  # heaptrack must be the parent of triage (it strips LD_PRELOAD across exec).
+  # Put heaptrack inside the PTY child so the profiled process is triage.
   cat >"$wrap" <<EOF
 #!/bin/sh
-exec $(printf '%q' "$bin") "\$@"
+cd $(printf '%q' "$out")
+exec heaptrack --record-only -- $(printf '%q' "$bin") "\$@"
 EOF
   chmod +x "$wrap"
-  (
-    cd "$out"
-    heaptrack --record-only -- python3 "$PTY_HOLD" --seconds "$seconds" "$wrap"
-  )
+  python3 "$PTY_HOLD" --seconds "$seconds" "$wrap"
   echo "heaptrack data under $out"
+  ls -1 "$out"/heaptrack.*.gz 2>/dev/null || true
 }
 
 cmd_uprof() {
@@ -192,6 +255,7 @@ cmd_uprof() {
     esac
   done
   [ -n "$bin" ] || usage
+  bin="$(abspath "$bin")"
   local so="$ROOT/build/perf/uprof.so" stamp out wrap
   mkdir -p "$(dirname "$so")"
   need cc
@@ -199,8 +263,6 @@ cmd_uprof() {
   stamp="$(date -u +%Y%m%dT%H%M%SZ)"
   out="$OUT_DIR/uprof-$stamp.txt"
   wrap="$OUT_DIR/uprof-wrap-$stamp.sh"
-  # Wrapper keeps LD_PRELOAD off the python PTY holder and writes samples to a file
-  # (PTY drain would otherwise swallow stderr).
   cat >"$wrap" <<EOF
 #!/bin/sh
 export LD_PRELOAD=$(printf '%q' "$so")
@@ -210,9 +272,19 @@ export UPROF_HZ=10000
 exec $(printf '%q' "$bin") "\$@"
 EOF
   chmod +x "$wrap"
-  python3 "$PTY_HOLD" --seconds "$seconds" "$wrap" || true
+  python3 "$PTY_HOLD" --seconds "$seconds" --notify-usr1 "$wrap" || true
   if [ -f "$out" ]; then
     cat "$out"
+    if command -v eu-addr2line >/dev/null 2>&1; then
+      echo
+      echo "# eu-addr2line top PCs against $bin"
+      awk '/^[[:space:]]*[0-9]+[[:space:]]+0x/ {print $2}' "$out" | head -20 | \
+        while read -r pc; do
+          printf '%s  ' "$pc"
+          eu-addr2line -f -C -e "$bin" "$pc" 2>/dev/null | tr '\n' ' ' || true
+          printf '\n'
+        done
+    fi
   else
     echo "uprof produced no output at $out" >&2
     exit 1
@@ -235,10 +307,17 @@ cmd_smaps() {
     echo "# /proc/$pid/status"
     grep -E '^(Name|Pid|PPid|Threads|VmRSS|VmHWM|RssAnon|RssFile|voluntary|nonvoluntary)' "/proc/$pid/status" || true
     echo
-    echo "# top smaps rollup (kB)"
-    if command -v smem >/dev/null 2>&1; then
-      smem -p -c "pid rss uss pss command" -P "^$pid$" || true
+    if [ -r "/proc/$pid/smaps_rollup" ]; then
+      echo "# /proc/$pid/smaps_rollup"
+      cat "/proc/$pid/smaps_rollup" || true
+      echo
     fi
+    echo "# smem row for pid=$pid"
+    if command -v smem >/dev/null 2>&1; then
+      smem -c "pid rss uss pss command" | awk -v p="$pid" 'NR==1 || $1==p {print}' || true
+    fi
+    echo
+    echo "# top smaps RSS regions (kB)"
     awk '
       /^[0-9a-f].*-/ { map=$0 }
       /^Rss:/ { rss[map]+=$2 }

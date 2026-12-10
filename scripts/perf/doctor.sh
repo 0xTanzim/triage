@@ -16,16 +16,38 @@ have() { command -v "$1" >/dev/null 2>&1; }
 
 section() { printf '\n== %s ==\n' "$1"; }
 
+gcc_major() {
+  local v
+  v="$(g++ -dumpfullversion 2>/dev/null || g++ -dumpversion 2>/dev/null || true)"
+  printf '%s' "${v%%.*}"
+}
+
+clang_major() {
+  local v
+  v="$(clang++ -dumpversion 2>/dev/null || true)"
+  printf '%s' "${v%%.*}"
+}
+
 section "Compilers (C++26 floor)"
-if have g++ && g++ --version 2>/dev/null | head -1 | grep -Eq '1[6-9]\.|2[0-9]\.'; then
-  ok "g++ $(g++ -dumpfullversion 2>/dev/null || g++ -dumpversion) (GCC 16+)"
+if have g++; then
+  major="$(gcc_major)"
+  if [ -n "$major" ] && [ "$major" -ge 16 ] 2>/dev/null; then
+    ok "g++ $(g++ -dumpfullversion 2>/dev/null || g++ -dumpversion) (GCC 16+)"
+  else
+    bad "g++ 16+ missing (have major=${major:-unknown}; need GCC 16 for product / sanitizer parity)"
+  fi
 else
-  bad "g++ 16+ missing (need GCC 16 for product / sanitizer parity)"
+  bad "g++ missing"
 fi
-if have clang++ && clang++ --version 2>/dev/null | head -1 | grep -Eq 'clang version (2[0-9]|[3-9][0-9])\.'; then
-  ok "clang++ $(clang++ --version | head -1)"
+if have clang++; then
+  cmajor="$(clang_major)"
+  if [ -n "$cmajor" ] && [ "$cmajor" -ge 20 ] 2>/dev/null; then
+    ok "clang++ $(clang++ --version | head -1)"
+  else
+    warn "clang++ 20+ missing (have major=${cmajor:-unknown}; sanitizer presets prefer Clang 20+)"
+  fi
 else
-  warn "clang++ 20+ missing (sanitizer presets prefer Clang)"
+  warn "clang++ missing (sanitizer presets prefer Clang)"
 fi
 if have cmake; then
   ver="$(cmake --version | head -1 | awk '{print $3}')"
@@ -45,7 +67,7 @@ if have perf; then
   if perf version >/dev/null 2>&1; then
     ok "perf $(perf version 2>/dev/null | head -1)"
   else
-    warn "perf wrapper present but kernel-matched binary missing — use /usr/local/bin/perf or linux-tools"
+    bad "perf wrapper present but backend missing — install linux-tools / link /usr/local/bin/perf"
   fi
 else
   bad "perf missing"
@@ -53,7 +75,7 @@ fi
 paranoid="$(cat /proc/sys/kernel/perf_event_paranoid 2>/dev/null || echo '?')"
 case "$paranoid" in
   -1|0|1) ok "kernel.perf_event_paranoid=$paranoid (userspace PMU usable)" ;;
-  2) warn "kernel.perf_event_paranoid=2 — prefer perf stat :u + scripts/perf/uprof.so for stacks" ;;
+  2) warn "kernel.perf_event_paranoid=2 — prefer perf stat :u + scripts/perf/uprof.so for flat PC samples" ;;
   *) warn "kernel.perf_event_paranoid=$paranoid" ;;
 esac
 have flamegraph.pl && ok "flamegraph.pl" || warn "flamegraph.pl missing"
@@ -65,6 +87,7 @@ have strace && ok "strace" || bad "strace missing"
 have ltrace && ok "ltrace" || warn "ltrace missing"
 have pahole && ok "pahole (cache-line / struct layout)" || warn "pahole missing"
 have eu-readelf && ok "eu-readelf" || warn "elfutils missing"
+have eu-addr2line && ok "eu-addr2line (uprof PC symbolization)" || warn "eu-addr2line missing"
 have nm && ok "nm" || bad "nm missing"
 have objdump && ok "objdump" || bad "objdump missing"
 
@@ -104,7 +127,7 @@ have cppcheck && ok "cppcheck" || warn "cppcheck missing"
 
 section "Repo helpers"
 if [ -f "$ROOT/scripts/perf/uprof.c" ]; then
-  ok "uprof.c (SIGPROF fallback sampler)"
+  ok "uprof.c (SIGPROF flat-PC sampler)"
 else
   bad "uprof.c missing"
 fi
@@ -112,6 +135,11 @@ if [ -x "$ROOT/scripts/perf/measure.sh" ]; then
   ok "measure.sh (dual A/B harness)"
 else
   warn "measure.sh not executable yet"
+fi
+if [ -x "$ROOT/scripts/perf/pty_hold.py" ]; then
+  ok "pty_hold.py"
+else
+  warn "pty_hold.py not executable yet"
 fi
 
 section "Summary"

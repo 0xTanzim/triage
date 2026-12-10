@@ -8,8 +8,8 @@ numbers live in [performance-engineering.md](performance-engineering.md).
 
 | Layer | Tools | What they answer |
 |---|---|---|
-| CPU / PMU | `perf stat`, `perf record` (when paranoid allows), FlameGraph, speedscope | Where user-time and cache misses go |
-| SIGPROF fallback | `scripts/perf/uprof.c` → `uprof.so` | Stack samples when `perf record` is blocked |
+| CPU / PMU | `perf stat`, `perf record -g` (when recording works), FlameGraph, speedscope | Where user-time and call stacks go |
+| SIGPROF fallback | `scripts/perf/uprof.c` → `uprof.so` | Flat PC samples when `perf record` is blocked |
 | Syscalls | `strace -c`, BCC/`bpftrace` | Hot syscalls, FD/path churn |
 | Heap | `heaptrack`, Valgrind Massif | Allocation volume, peak, leaks vs arenas |
 | Layout | `pahole`, `nm -nC`, `eu-readelf` | Cache-line packing, symbol maps |
@@ -31,13 +31,13 @@ glibc arenas, `mprotect`/`brk`/`mmap`, snapshot lifetime, and `smaps` rollups.
 ```
 
 Product toolchain floor after install: **GCC 16.2**, **Clang 20**, **CMake 3.31**,
-**Ninja**, plus the table above.
+**Ninja**, plus the table above. The installer detects `x86_64` and `aarch64`.
 
 ## Agent workflow (repeatable)
 
 1. **Build release** (always measure `-O3 -flto` product bits). For symbolized
-   `uprof` / `perf` stacks, add `-g` (or a RelWithDebInfo tree) so `dladdr` /
-   `addr2line` can name functions:
+   `uprof` / `perf` output, keep DWARF (`-g`) so `eu-addr2line` can name
+   functions (`dladdr` alone only sees the dynamic symbol table):
    ```sh
    cmake --preset release && cmake --build --preset release
    # optional symbols:
@@ -61,11 +61,15 @@ Product toolchain floor after install: **GCC 16.2**, **Clang 20**, **CMake 3.31*
    ```sh
    ./scripts/perf/measure.sh strace --bin build/release/triage --seconds 10 --skip 4
    ```
-6. **CPU stacks** — prefer `perf record -g` when `perf_event_paranoid≤1`; else:
+6. **CPU call stacks** — use `perf record -g` when recording is allowed. When it
+   is blocked, fall back to flat PC sampling (not stacks):
    ```sh
+   # preferred (call stacks):
+   perf record -g -p <pid> -- sleep 20 && perf script | stackcollapse-perf.pl | flamegraph.pl > /tmp/fg.svg
+   # fallback (flat PC samples + eu-addr2line):
    ./scripts/perf/measure.sh uprof --bin build/release/triage --seconds 20
    ```
-7. **Heap**:
+7. **Heap** (`heaptrack` wraps `triage` inside the PTY, not the Python holder):
    ```sh
    ./scripts/perf/measure.sh heap --bin build/release/triage --seconds 15
    ```
@@ -83,14 +87,15 @@ Artifacts land under `build/perf/` (gitignored via `/build/`).
 ## Host constraints (Cloud / locked kernels)
 
 - `kernel.perf_event_paranoid=2` blocks many kernel samples; use `:u` events and
-  `uprof.so`. The installer lowers paranoid to `1` when permitted.
+  `uprof.so` flat PC samples. The installer lowers paranoid to `1` when permitted.
 - Many cloud VMs expose **no hardware PMU** (`cycles:u` / `instructions:u` show
   `<not supported>`). Still use `task-clock:u`, `/proc/<pid>/status`,
-  `schedstat`, `strace -c`, and `uprof` stacks — that is enough for agentic
+  `schedstat`, `strace -c`, and `uprof` PC hits — that is enough for agentic
   hotspot finding. On bare metal / nested virt with PMU, the full counter set
   lights up automatically.
 - Ubuntu `linux-tools` often lags custom host kernels; `/usr/local/bin/perf` is
-  wired to the newest installed userspace `perf`.
+  wired to the newest installed userspace `perf`. Doctor fails closed if that
+  backend is missing.
 - GCC 16 needs **binutils ≥ 2.44** (`as` understands `.base64`). The installer
   puts only `/opt/binutils/bin/as` on PATH so Ubuntu `ar`/`ld` keep GCC LTO
   plugins working.
