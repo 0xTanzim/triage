@@ -32,6 +32,19 @@ python3 tests/monitor_smoke.py build/dev/triage              # pty: real escape 
 ./tests/ci_matrix.sh all                                     # every stage + summary
 ```
 
+## Performance engineering toolkit
+
+For agentic CPU / heap / BPF / stress / sanitizer work (not product deps):
+
+```sh
+./scripts/perf/install_toolkit.sh   # system layer: perf, bpftrace, heaptrack, GCC 16, …
+./scripts/perf/doctor.sh            # fail closed if a tool is missing
+./scripts/perf/measure.sh stat --bin build/release/triage --seconds 10
+```
+
+See [docs/perf-toolkit.md](docs/perf-toolkit.md) and the case study in
+[docs/performance-engineering.md](docs/performance-engineering.md).
+
 `tests/monitor_smoke.py` replays the pty byte stream into a screen model and
 asserts what a user would see. It is the authoritative check for layout, keys,
 mouse, resize, themes and terminal restore. Run it after any change to

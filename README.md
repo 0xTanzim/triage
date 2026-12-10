@@ -141,6 +141,17 @@ Kernel threads (`kworker`, etc.) are never blamed, focused, or targeted by signa
 
 ---
 
+## Performance toolkit (agents / local)
+
+```sh
+./scripts/perf/install_toolkit.sh
+./scripts/perf/doctor.sh
+cmake --preset release && cmake --build --preset release
+./scripts/perf/measure.sh stat --bin build/release/triage --seconds 10
+```
+
+Full tool map (perf, BPF, heaptrack, dual A/B, sanitizers): [docs/perf-toolkit.md](docs/perf-toolkit.md).
+
 ## Performance & Architecture
 
 Measured on a live Fedora 44 workstation (~430 processes, Core i5-8300H 4C/8T, `180x54` PTY, default `1000 ms` cadence, release `-O3 -flto=auto`):
