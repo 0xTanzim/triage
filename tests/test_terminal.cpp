@@ -10,8 +10,12 @@
 #include "terminal/probe.hpp"
 
 #include <fcntl.h>
+#include <poll.h>
+#include <pty.h>
 #include <signal.h>
 #include <unistd.h>
+
+#include <chrono>
 
 using namespace vt;
 
@@ -150,6 +154,38 @@ VT_TEST(guard_sequences_are_pre_rendered) {
   VT_CHECK(restore.find("\x1b[?1000l") != std::string::npos);
   VT_CHECK(restore.find("\x1b[?25h") != std::string::npos);
   VT_CHECK(restore.find("\x1b[?1049l") != std::string::npos);
+}
+
+VT_TEST(terminal_guard_restores_terminal_on_destruction) {
+  int master = -1;
+  int slave = -1;
+  VT_CHECK(::openpty(&master, &slave, nullptr, nullptr, nullptr) == 0);
+  Capabilities caps;
+  caps.is_tty = true;
+  caps.alternate_screen = true;
+  caps.bracketed_paste = true;
+  {
+    TerminalGuard guard(slave, slave, caps, false);
+    VT_CHECK(guard.active());
+  }
+  std::string all;
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{2};
+  while (std::chrono::steady_clock::now() < deadline &&
+         all.find("\x1b[?1049l") == std::string::npos) {
+    struct pollfd pfd {};
+    pfd.fd = master;
+    pfd.events = POLLIN;
+    if (::poll(&pfd, 1, 100) <= 0) continue;
+    char buf[256];
+    const ssize_t n = ::read(master, buf, sizeof buf);
+    if (n > 0) all.append(buf, static_cast<std::size_t>(n));
+  }
+  VT_CHECK(all.find("\x1b[?1049h") != std::string::npos);
+  VT_CHECK(all.find("\x1b[?1006l") != std::string::npos);
+  VT_CHECK(all.find("\x1b[?25h") != std::string::npos);
+  VT_CHECK(all.find("\x1b[?1049l") != std::string::npos);
+  ::close(slave);
+  ::close(master);
 }
 
 VT_TEST(non_tty_guard_is_inert) {

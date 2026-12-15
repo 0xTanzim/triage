@@ -385,6 +385,22 @@ VT_TEST(cockpit_selected_row_and_ensure_selection_stay_valid) {
   VT_CHECK(state.selected_pid.v == 101);  // a valid selection is not stolen
 }
 
+VT_TEST(cockpit_order_lock_puts_locked_group_first_and_prunes_dead_pids) {
+  Snapshot s = fake_snapshot();
+  CockpitState state = fake_state();
+  state.workspace = 2;
+  auto rows = build_process_rows(s, state);
+  VT_CHECK_EQ(rows.front().pid.v, 101);
+  state.order_locked = true;
+  state.locked_order = {Pid{102}, Pid{9999}};
+  rows = build_process_rows(s, state);
+  VT_CHECK_EQ(rows.front().pid.v, 102);
+  ensure_selection(state, s);
+  VT_CHECK_EQ(state.locked_order.size(), std::size_t{1});
+  VT_CHECK_EQ(state.locked_order.front().v, 102);
+  VT_CHECK(state.order_locked);
+}
+
 VT_TEST(cockpit_port_rows_share_the_filter_and_hide_kernel_threads) {
   Snapshot s = fake_snapshot();
   std::vector<ProcessSample> all = (*s.processes)->all;
