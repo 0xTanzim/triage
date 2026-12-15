@@ -325,16 +325,35 @@ ColorRole cpu_color(double percent) {
   return ColorRole::Default;
 }
 
+namespace {
+
+std::string format_fixed_suffix(double value, int precision, std::string_view suffix,
+                                const char* format) {
+  char buf[64];
+  const auto res = std::to_chars(buf, buf + sizeof(buf), value, std::chars_format::fixed,
+                                 precision);
+  if (res.ec != std::errc{}) {
+    std::string out = std::vformat(format, std::make_format_args(value));
+    out.append(suffix);
+    return out;
+  }
+  std::string out(buf, res.ptr);
+  out.append(suffix);
+  return out;
+}
+
+}  // namespace
+
 std::string fmt_compact_bytes(std::uint64_t bytes) {
   constexpr double kib = 1024.0;
   constexpr double mib = 1024.0 * kib;
   constexpr double gib = 1024.0 * mib;
   const double v = static_cast<double>(bytes);
   if (v <= 0.0) return std::string(dot(false));
-  if (v >= gib) return std::format("{:.1f}G", v / gib);
-  if (v >= mib) return std::format("{:.0f}M", v / mib);
-  if (v >= kib) return std::format("{:.0f}K", v / kib);
-  return std::format("{:.0f}B", v);
+  if (v >= gib) return format_fixed_suffix(v / gib, 1, "G", "{:.1f}");
+  if (v >= mib) return format_fixed_suffix(v / mib, 0, "M", "{:.0f}");
+  if (v >= kib) return format_fixed_suffix(v / kib, 0, "K", "{:.0f}");
+  return format_fixed_suffix(v, 0, "B", "{:.0f}");
 }
 
 std::string fmt_rate(std::optional<double> bytes_per_sec, bool ascii) {
@@ -343,14 +362,14 @@ std::string fmt_rate(std::optional<double> bytes_per_sec, bool ascii) {
   if (v < 1.0) return std::string(dot(ascii));
   constexpr double mib = 1024.0 * 1024.0;
   constexpr double kib = 1024.0;
-  if (v >= mib) return std::format("{:.1f}M/s", v / mib);
-  if (v >= kib) return std::format("{:.0f}K/s", v / kib);
-  return std::format("{:.0f}B/s", v);
+  if (v >= mib) return format_fixed_suffix(v / mib, 1, "M/s", "{:.1f}");
+  if (v >= kib) return format_fixed_suffix(v / kib, 0, "K/s", "{:.0f}");
+  return format_fixed_suffix(v, 0, "B/s", "{:.0f}");
 }
 
 std::string fmt_percent(std::optional<double> percent, bool ascii) {
   if (!percent.has_value()) return std::string(dash(ascii));
-  return std::format("{:.1f}%", *percent);
+  return format_fixed_suffix(*percent, 1, "%", "{:.1f}");
 }
 
 std::string fmt_replay_age(double seconds) {
