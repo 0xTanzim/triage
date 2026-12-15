@@ -232,3 +232,33 @@ VT_TEST(signal_multi_rejects_an_empty_target_list) {
   VT_CHECK(!result.has_value());
   VT_CHECK(result.error().find("no signal targets") != std::string::npos);
 }
+
+VT_TEST(signal_refuses_zero_starttime_and_nonpositive_pid) {
+  Child child = spawn_paused();
+  VT_CHECK(child.pid > 0);
+  const auto zero_start = send_process_signal(Pid{child.pid}, 0, SignalKind::Terminate);
+  VT_CHECK(!zero_start.has_value());
+  VT_CHECK(zero_start.error().find("starttime 0") != std::string::npos);
+  VT_CHECK(alive(child.pid));
+  const auto zero_pid = send_process_signal(Pid{0}, 1, SignalKind::Terminate);
+  VT_CHECK(!zero_pid.has_value());
+  const auto negative_pid = send_process_signal(Pid{-1}, 1, SignalKind::Terminate);
+  VT_CHECK(!negative_pid.has_value());
+}
+
+VT_TEST(signal_multi_same_pid_different_starttime_both_verified) {
+  Child child = spawn_paused();
+  VT_CHECK(child.pid > 0);
+  const std::uint64_t start = starttime_of(child.pid);
+  VT_CHECK(start != 0);
+  const std::string label = "ghost (PID " + std::to_string(child.pid) + ")";
+  const std::vector<ProcTarget> targets = {
+      ProcTarget{Pid{child.pid}, start + 1, "ghost"},
+      ProcTarget{Pid{child.pid}, start, "ghost"},
+  };
+  const auto result = send_process_signals(targets, SignalKind::Terminate);
+  VT_CHECK(!result.has_value());
+  VT_CHECK_EQ(count_occurrences(result.error(), label), std::size_t{1});
+  expect_sigterm_exit(child.pid);
+  child.pid = -1;
+}
