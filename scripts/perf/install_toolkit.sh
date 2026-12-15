@@ -7,12 +7,16 @@ HOST_ARCH="$(uname -m)"
 case "$HOST_ARCH" in
   x86_64|amd64)
     CMAKE_ARCH=x86_64
+    CMAKE_SHA256=5a1133ff103c71eb5120e2cc3de922733e7d8a26a98ae716397e8676adb367bf
     CRANE_ARCH=x86_64
+    CRANE_SHA256=36c67a932f489b3f2724b64af90b599a8ef2aa7b004872597373c0ad694dc059
     GCC_PLATFORM=linux/amd64
     ;;
   aarch64|arm64)
     CMAKE_ARCH=aarch64
+    CMAKE_SHA256=b4cc788d63112b2749b40627e719eb5d3b8ed8f00c36d77189f4019cfe64bc9e
     CRANE_ARCH=arm64
+    CRANE_SHA256=d2235f7779cd39c6e40f43701d2512c997409f629fb53e621ede0d57d3f995e2
     GCC_PLATFORM=linux/arm64
     ;;
   *)
@@ -48,6 +52,7 @@ CMAKE_VER=3.31.6
 if ! /usr/local/bin/cmake --version 2>/dev/null | grep -q "cmake version ${CMAKE_VER}"; then
   curl -fsSL -o "$WORK/cmake.tgz" \
     "https://github.com/Kitware/CMake/releases/download/v${CMAKE_VER}/cmake-${CMAKE_VER}-linux-${CMAKE_ARCH}.tar.gz"
+  printf '%s  %s\n' "$CMAKE_SHA256" "$WORK/cmake.tgz" | sha256sum -c - >/dev/null
   sudo mkdir -p /opt/cmake
   sudo tar -xzf "$WORK/cmake.tgz" -C /opt/cmake --strip-components=1
   sudo ln -sfn /opt/cmake/bin/cmake /usr/local/bin/cmake
@@ -59,6 +64,7 @@ BINUTILS_VER=2.44
 if [ ! -x /opt/binutils/bin/as ] || ! /opt/binutils/bin/as --version | head -1 | grep -q " ${BINUTILS_VER}"; then
   curl -fsSL -o "$WORK/binutils.tar.xz" \
     "https://ftpmirror.gnu.org/binutils/binutils-${BINUTILS_VER}.tar.xz"
+  printf '%s  %s\n' "ce2017e059d63e67ddb9240e9d4ec49c2893605035cd60e92ad53177f4377237" "$WORK/binutils.tar.xz" | sha256sum -c - >/dev/null
   tar -xf "$WORK/binutils.tar.xz" -C "$WORK"
   mkdir -p "$WORK/binutils-build"
   (
@@ -95,6 +101,7 @@ if [ ! -x /opt/gcc-16/bin/g++ ] || ! /opt/gcc-16/bin/g++ --version | head -1 | g
   if [ ! -x /usr/local/bin/crane ]; then
     curl -fsSL -o "$WORK/gcr.tgz" \
       "https://github.com/google/go-containerregistry/releases/download/v0.20.3/go-containerregistry_Linux_${CRANE_ARCH}.tar.gz"
+    printf '%s  %s\n' "$CRANE_SHA256" "$WORK/gcr.tgz" | sha256sum -c - >/dev/null
     tar -xzf "$WORK/gcr.tgz" -C "$WORK" crane
     sudo mv "$WORK/crane" /usr/local/bin/crane
   fi
