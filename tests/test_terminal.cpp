@@ -172,6 +172,31 @@ VT_TEST(mouse_probe_detects_a_reply) {
   ::close(fds[0]);
 }
 
+VT_TEST(mouse_probe_split_begin_and_await) {
+  int query_fds[2];
+  VT_CHECK(::pipe(query_fds) == 0);
+  begin_mouse_probe(query_fds[1]);
+  char query[32];
+  const ssize_t n = ::read(query_fds[0], query, sizeof query);
+  VT_CHECK_EQ(std::string(query, static_cast<std::size_t>(n)), std::string("\x1b[?1006$p"));
+  ::close(query_fds[0]);
+  ::close(query_fds[1]);
+
+  int fds[2];
+  VT_CHECK(::pipe(fds) == 0);
+  const char reply[] = "\x1b[?1006;1$y";
+  VT_CHECK(::write(fds[1], reply, sizeof reply - 1) == static_cast<ssize_t>(sizeof reply - 1));
+  ::close(fds[1]);
+  VT_CHECK(await_mouse_probe(fds[0], 50));
+  ::close(fds[0]);
+
+  int silent[2];
+  VT_CHECK(::pipe(silent) == 0);
+  VT_CHECK(!await_mouse_probe(silent[0], 20));
+  ::close(silent[0]);
+  ::close(silent[1]);
+}
+
 VT_TEST(mouse_probe_gives_up_without_a_reply) {
   int fds[2];
   VT_CHECK(::pipe(fds) == 0);

@@ -12,8 +12,14 @@
 
 namespace vt {
 
+void begin_mouse_probe(int out_fd) { (void)write_all(out_fd, "\x1b[?1006$p"); }
+
 bool probe_mouse(int in_fd, int out_fd, int timeout_ms) {
   if (!write_all(out_fd, "\x1b[?1006$p")) return false;
+  return await_mouse_probe(in_fd, timeout_ms);
+}
+
+bool await_mouse_probe(int in_fd, int timeout_ms) {
 
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds{timeout_ms};
   while (true) {

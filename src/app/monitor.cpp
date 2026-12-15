@@ -140,12 +140,12 @@ int run_monitor(const MonitorOptions& options) {
   SignalFdGuard signal_guard;
   // Raw mode first, then the mouse probe: a canonical pty holds back the
   // unterminated DECRQM reply, so probing before the guard made mouse support
-  // silently unavailable.
+  // silently unavailable. Completion is deferred until after the first
+  // frame so a terminal that never answers cannot delay startup by 50 ms.
   TerminalGuard guard(STDIN_FILENO, STDOUT_FILENO, caps, false);
-  const bool mouse =
-      options.mouse && guard.active() && probe_mouse(STDIN_FILENO, STDOUT_FILENO);
-  if (mouse) guard.enable_mouse();
-  caps.mouse = mouse;
+  bool mouse_probe_pending = options.mouse && guard.active();
+  if (mouse_probe_pending) begin_mouse_probe(STDOUT_FILENO);
+  caps.mouse = false;
 
 #ifdef TRIAGE_DEBUG_FAULTS
   // Debug-only fault injection: proves the guard restores the terminal when
@@ -238,7 +238,10 @@ int run_monitor(const MonitorOptions& options) {
       (void)ignored;
     }
     if (ready > 0 && (fds[0].revents & (POLLERR | POLLNVAL)) != 0) break;
-    if (ready > 0 && (fds[0].revents & (POLLIN | POLLHUP)) != 0) {
+    // While the mouse probe is pending (until after the first frame), stdin
+    // bytes stay in the kernel: the DECRPM reply must reach await_mouse_probe,
+    // not the key parser.
+    if (ready > 0 && (fds[0].revents & (POLLIN | POLLHUP)) != 0 && !mouse_probe_pending) {
       std::array<char, 256> buffer{};
       const ssize_t n = ::read(STDIN_FILENO, buffer.data(), buffer.size());
       if (n > 0) {
@@ -248,7 +251,7 @@ int run_monitor(const MonitorOptions& options) {
         const Snapshot& current = shown ? *shown : empty_snapshot;
         plan = plan_cockpit(caps.width, caps.height, current, state);
         const InputOutcome outcome =
-            process_cockpit_input(state, pending, shown.get(), plan, mouse);
+            process_cockpit_input(state, pending, shown.get(), plan, caps.mouse);
         if (outcome.quit) break;
         if (outcome.signal.has_value()) {
           execute_signal(state, *outcome.signal);
@@ -501,6 +504,13 @@ int run_monitor(const MonitorOptions& options) {
       has_previous = true;
       redraw = false;
       full_redraw = false;
+      if (mouse_probe_pending) {
+        mouse_probe_pending = false;
+        if (await_mouse_probe(STDIN_FILENO, 50)) {
+          guard.enable_mouse();
+          caps.mouse = true;
+        }
+      }
     }
   }
 
