@@ -428,9 +428,6 @@ void collect_memory(Snapshot& s, Baselines& baselines, const CollectOptions& opt
   }
   // /proc/vmstat is a large file; the swap-in rate is computed over its own
   // window and reused on the ticks between reads.
-  const auto tier_period = [](std::chrono::milliseconds p) {
-    return p >= std::chrono::seconds{2} ? (p - std::chrono::milliseconds{250}) : p;
-  };
   const auto now = std::chrono::steady_clock::now();
   const bool due = !baselines.vmstat || options.vmstat_period <= std::chrono::milliseconds{0} ||
                    now - baselines.vmstat_at >= tier_period(options.vmstat_period);
@@ -497,9 +494,6 @@ void collect_disks(Snapshot& s, Baselines& baselines, const CollectOptions& opti
 
   // Usage is a two-second tier; the counters that produce read/write rates are
   // read every tick.
-  const auto tier_period = [](std::chrono::milliseconds p) {
-    return p >= std::chrono::seconds{2} ? (p - std::chrono::milliseconds{250}) : p;
-  };
   const bool usage_due =
       !baselines.disk_usage || baselines.disk_usage_hidden != baselines.show_hidden_mounts ||
       options.disk_usage_period <= std::chrono::milliseconds{0} ||

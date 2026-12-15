@@ -513,6 +513,68 @@ VT_TEST(cockpit_apps_expansion_inserts_child_rows) {
   VT_CHECK(text.find("\u2514\u2500") != std::string::npos);
 }
 
+VT_TEST(cockpit_apps_group_leader_and_merge_invariants) {
+  Snapshot s = fake_snapshot();
+  CockpitState state = fake_state();
+  state.workspace = 2;
+
+  const auto rebuild = [&s](std::vector<ProcessSample> all) {
+    auto summary = std::make_shared<ProcessSummary>();
+    summary->total = all.size();
+    summary->all = std::move(all);
+    s.processes = Metric<std::shared_ptr<const ProcessSummary>>::ok(summary, kFakeSource);
+  };
+  const auto chrome_group = [&]() {
+    const auto rows = build_process_rows(s, state);
+    for (const auto& row : rows) {
+      if (!row.child && row.name == "chrome") return row;
+    }
+    return ProcRow{};
+  };
+
+  // Defaults: leader is the higher-CPU member; aggregates sum across members.
+  auto group = chrome_group();
+  VT_CHECK_EQ(group.pid.v, 102);
+  VT_CHECK_EQ(group.count, 2);
+  VT_CHECK_EQ(group.cpu.value_or(-1.0), 6.0);
+  VT_CHECK_EQ(group.mem.v, 800ull * 1024 * 1024);
+
+  // Equal CPU: the larger RSS member leads (Signal/Inspect target the group).
+  auto all = (*s.processes)->all;
+  all[2].cpu_percent = 4.0;
+  all[2].rss = Bytes{900ull * 1024 * 1024};
+  rebuild(all);
+  VT_CHECK_EQ(chrome_group().pid.v, 103);
+
+  // Equal CPU and RSS: the earlier member in snapshot order stays leader.
+  all = (*s.processes)->all;
+  all[2].rss = Bytes{500ull * 1024 * 1024};
+  rebuild(all);
+  VT_CHECK_EQ(chrome_group().pid.v, 102);
+
+  // A sibling without a rate window yet must not erase the group's CPU.
+  all = (*s.processes)->all;
+  all[2].cpu_percent.reset();
+  rebuild(all);
+  group = chrome_group();
+  VT_CHECK_EQ(group.pid.v, 102);
+  VT_CHECK_EQ(group.cpu.value_or(-1.0), 4.0);
+
+  // FD limit follows the tightest member (limits are per-process, never summed);
+  // group state is the worst member state.
+  all = (*s.processes)->all;
+  all[1].cpu_percent = 4.0;
+  all[2].cpu_percent = 2.0;
+  all[2].fds = 90;
+  all[2].fd_limit = 100;
+  all[2].state_char = 'D';
+  rebuild(all);
+  group = chrome_group();
+  VT_CHECK_EQ(group.fd_limit.value_or(0), 100);
+  VT_CHECK_EQ(group.worst_fd_ratio, 0.9);
+  VT_CHECK_EQ(group.state, 'D');
+}
+
 VT_TEST(cockpit_tree_renders_branch_connectors) {
   Snapshot s = fake_snapshot();
   auto all = (*s.processes)->all;

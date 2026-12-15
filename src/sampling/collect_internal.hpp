@@ -30,6 +30,9 @@ std::string device_basename(std::string_view device);
 const std::string& username_of(std::int32_t uid,
                                std::unordered_map<std::int32_t, std::string>& cache);
 std::uint64_t process_key(const ProcStat& stat);
+[[nodiscard]] inline std::chrono::milliseconds tier_period(std::chrono::milliseconds period) {
+  return period >= std::chrono::seconds{2} ? period - std::chrono::milliseconds{250} : period;
+}
 long effective_page_size(const CollectOptions& options);
 long effective_clock_ticks(const CollectOptions& options);
 

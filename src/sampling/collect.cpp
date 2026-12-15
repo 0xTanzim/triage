@@ -298,9 +298,6 @@ Snapshot collect(const CollectOptions& options, Baselines& baselines) {
     seconds = 0.0;
   }
 
-  const auto tier_period = [](std::chrono::milliseconds p) {
-    return p >= std::chrono::seconds{2} ? (p - std::chrono::milliseconds{250}) : p;
-  };
   const bool process_due =
       !baselines.processes || !baselines.processes_primed ||
       options.process_period <= std::chrono::milliseconds{0} ||

@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "harness.hpp"
+#include "sampling/collect_internal.hpp"
 #include "sampling/rates.hpp"
 #include "sampling/sampler.hpp"
 
@@ -300,4 +301,14 @@ VT_TEST(process_tier_fires_without_quantized_drift_on_jitter) {
   const Snapshot s2 = collect(options, baselines);
   VT_CHECK(s2.processes.available());
   VT_CHECK(baselines.processes_at > prev_at);
+}
+
+VT_TEST(tier_period_slack_contract) {
+  using vt::collect_internal::tier_period;
+  VT_CHECK_EQ(tier_period(0ms), 0ms);
+  VT_CHECK_EQ(tier_period(1000ms), 1000ms);
+  VT_CHECK_EQ(tier_period(1999ms), 1999ms);
+  VT_CHECK_EQ(tier_period(2000ms), 1750ms);
+  VT_CHECK_EQ(tier_period(5000ms), 4750ms);
+  VT_CHECK_EQ(tier_period(30000ms), 29750ms);
 }
