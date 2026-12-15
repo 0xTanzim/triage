@@ -262,3 +262,17 @@ VT_TEST(signal_multi_same_pid_different_starttime_both_verified) {
   expect_sigterm_exit(child.pid);
   child.pid = -1;
 }
+
+VT_TEST(free_watch_never_claims_freed_without_fresh_table) {
+  using namespace std::chrono_literals;
+  VT_CHECK(free_watch_verdict(0ms, false, true) == FreeWatchVerdict::Wait);
+  VT_CHECK(free_watch_verdict(499ms, false, true) == FreeWatchVerdict::Wait);
+  VT_CHECK(free_watch_verdict(500ms, false, true) == FreeWatchVerdict::Freed);
+  VT_CHECK(free_watch_verdict(1499ms, false, false) == FreeWatchVerdict::Wait);
+  VT_CHECK(free_watch_verdict(1500ms, false, false) == FreeWatchVerdict::Unavailable);
+  VT_CHECK(free_watch_verdict(60000ms, false, false) == FreeWatchVerdict::Unavailable);
+  VT_CHECK(free_watch_verdict(1499ms, true, true) == FreeWatchVerdict::Wait);
+  VT_CHECK(free_watch_verdict(1500ms, true, true) == FreeWatchVerdict::StillHeld);
+  VT_CHECK(free_watch_verdict(1500ms, true, false) == FreeWatchVerdict::StillHeld);
+  VT_CHECK(free_watch_verdict(60000ms, true, true) == FreeWatchVerdict::StillHeld);
+}

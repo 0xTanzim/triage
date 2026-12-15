@@ -157,4 +157,17 @@ std::expected<void, std::string> send_process_signals(const std::vector<ProcTarg
   return {};
 }
 
+FreeWatchVerdict free_watch_verdict(std::chrono::milliseconds elapsed, bool holder_present,
+                                    bool ports_available) {
+  if (elapsed < std::chrono::milliseconds{500}) return FreeWatchVerdict::Wait;
+  if (holder_present) {
+    return elapsed >= std::chrono::milliseconds{1500} ? FreeWatchVerdict::StillHeld
+                                                     : FreeWatchVerdict::Wait;
+  }
+  if (!ports_available && elapsed < std::chrono::milliseconds{1500}) {
+    return FreeWatchVerdict::Wait;
+  }
+  return ports_available ? FreeWatchVerdict::Freed : FreeWatchVerdict::Unavailable;
+}
+
 }  // namespace vt

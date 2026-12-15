@@ -343,25 +343,27 @@ int run_monitor(const MonitorOptions& options) {
               }
             }
           }
-          if (holder != nullptr) {
-            if (elapsed >= std::chrono::milliseconds{1500}) {
-              state.toast = std::format(
-                  "Port :{} still held by {}", state.pending_free_port,
-                  holder->app.empty() ? holder->process : holder->app);
-              free_watch.reset();
-              state.pending_free_port = 0;
-              update_demand();
-              redraw = true;
-              full_redraw = true;
-            }
-          } else if (!live->ports.available() &&
-                     elapsed < std::chrono::milliseconds{1500}) {
-            // The port tier has not produced a fresh table yet; keep waiting
-            // instead of calling a stale absence "freed".
-          } else {
-            state.toast = std::format(
-                "Port :{} {}", state.pending_free_port,
-                live->ports.available() ? "freed" : "check unavailable (port table down)");
+          const FreeWatchVerdict verdict = free_watch_verdict(
+              std::chrono::duration_cast<std::chrono::milliseconds>(elapsed), holder != nullptr,
+              live->ports.available());
+          if (verdict == FreeWatchVerdict::StillHeld) {
+            state.toast = std::format("Port :{} still held by {}", state.pending_free_port,
+                                      holder->app.empty() ? holder->process : holder->app);
+            free_watch.reset();
+            state.pending_free_port = 0;
+            update_demand();
+            redraw = true;
+            full_redraw = true;
+          } else if (verdict == FreeWatchVerdict::Freed) {
+            state.toast = std::format("Port :{} freed", state.pending_free_port);
+            free_watch.reset();
+            state.pending_free_port = 0;
+            update_demand();
+            redraw = true;
+            full_redraw = true;
+          } else if (verdict == FreeWatchVerdict::Unavailable) {
+            state.toast = std::format("Port :{} check unavailable (port table down)",
+                                      state.pending_free_port);
             free_watch.reset();
             state.pending_free_port = 0;
             update_demand();
