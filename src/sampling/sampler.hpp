@@ -37,7 +37,6 @@ class Sampler {
 
   void start();
   void stop();
-  void set_collect_connections(bool enabled);
   void set_demand(bool collect_connections, bool collect_gpu_processes, bool disable_gpu = false,
                   bool need_live_ports = true, bool show_hidden_mounts = false);
 

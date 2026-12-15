@@ -22,9 +22,6 @@ class TerminalGuard {
   TerminalGuard& operator=(const TerminalGuard&) = delete;
 
   [[nodiscard]] bool active() const { return active_; }
-  [[nodiscard]] const std::string& restore_sequence() const TRIAGE_LIFETIMEBOUND {
-    return restore_;
-  }
   [[nodiscard]] int out_fd() const { return out_fd_; }
 
   // Mouse reporting can only be probed once the terminal is in raw mode (a

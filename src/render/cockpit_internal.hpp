@@ -55,9 +55,6 @@ struct PanelContent {
 
 PanelContent draw_panel(Frame& frame, const Box& box, std::string_view title,
                         std::string_view meta, bool focused, bool ascii);
-void draw_bar(Frame& frame, int x, int y, int length, double fraction, ColorRole fill, bool ascii);
-void draw_split_bar(Frame& frame, int x, int y, int length, double used_fraction,
-                    double cache_fraction, bool ascii);
 void draw_meter(Frame& frame, int x, int y, int length, double fraction, ColorRole fill, bool ascii,
                 ColorRole bg = ColorRole::Panel);
 void draw_split_meter(Frame& frame, int x, int y, int length, double used_fraction,

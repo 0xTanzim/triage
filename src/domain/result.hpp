@@ -17,8 +17,6 @@
 
 namespace vt {
 
-enum class RecoveryAction : std::uint8_t { Retryable, FixInput, EscalateHuman };
-
 enum class ErrorCode : std::uint16_t {
   None = 0,
   TransientIo = 1001,
@@ -28,26 +26,12 @@ enum class ErrorCode : std::uint16_t {
   Unsupported = 3002,
 };
 
-[[nodiscard]] constexpr RecoveryAction default_recovery(Availability why) noexcept {
-  switch (why) {
-    case Availability::TransientFailure: return RecoveryAction::Retryable;
-    case Availability::ParseFailure: return RecoveryAction::FixInput;
-    case Availability::Available:
-    case Availability::NotExposed:
-    case Availability::NeedsRoot:
-    case Availability::PermissionDenied:
-    case Availability::UnsupportedPlatform: return RecoveryAction::EscalateHuman;
-  }
-  return RecoveryAction::EscalateHuman;
-}
-
 struct Failure {
   Availability why{Availability::TransientFailure};
   SourceId source{};
   std::string detail{};
   int sys_error{0};  // errno, when the failure came from a syscall
   ErrorCode code{ErrorCode::None};
-  RecoveryAction action{RecoveryAction::Retryable};
   std::string fix_hint{};
 };
 

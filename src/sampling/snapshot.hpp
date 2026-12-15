@@ -523,12 +523,6 @@ struct Baselines {
     ++it->second.failures;
   }
 
-  [[nodiscard]] bool down(std::string_view name) const {
-    const auto it = health.find(name);
-    return it != health.end() && it->second.failures >= kFailureThreshold;
-  }
-
-
 };
 
 struct CollectOptions {

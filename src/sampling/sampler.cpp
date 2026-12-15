@@ -81,10 +81,6 @@ Sampler::Sampler(SamplerOptions options, CollectStopFn fn)
   shared_->collect = std::move(fn);
 }
 
-void Sampler::set_collect_connections(bool enabled) {
-  shared_->collect_connections.store(enabled, std::memory_order_relaxed);
-}
-
 void Sampler::set_demand(bool collect_connections, bool collect_gpu_processes, bool disable_gpu,
                          bool need_live_ports, bool show_hidden_mounts) {
   const bool prev_conns =

@@ -220,34 +220,6 @@ PanelContent draw_panel(Frame& frame, const Box& box, std::string_view title,
   return PanelContent{box.x + 2, box.y + 1, std::max(0, box.w - 4), std::max(0, box.h - 2)};
 }
 
-void draw_bar(Frame& frame, int x, int y, int length, double fraction, ColorRole fill,
-              bool ascii) {
-  if (length <= 0) return;
-  frame.bar(x, y, length, fraction, make_style(fill, ColorRole::Panel),
-            make_style(ColorRole::BarEmpty, ColorRole::BarEmpty), ascii);
-}
-
-void draw_split_bar(Frame& frame, int x, int y, int length, double used_fraction,
-                    double cache_fraction, bool ascii) {
-  if (length <= 0) return;
-  frame.bar(x, y, length, used_fraction,
-            make_style(ColorRole::Bar, ColorRole::Panel),
-            make_style(ColorRole::BarEmpty, ColorRole::BarEmpty), ascii);
-  const int used_cells = used_fraction <= 0.0
-                             ? 0
-                             : std::clamp(static_cast<int>(std::lround(used_fraction *
-                                                                       static_cast<double>(length))),
-                                          1, length);
-  const int cache_cells = cache_fraction <= 0.0
-                              ? 0
-                              : static_cast<int>(std::lround(cache_fraction *
-                                                             static_cast<double>(length)));
-  const int begin = std::max(0, used_cells - cache_cells);
-  for (int i = begin; i < used_cells; ++i) {
-    frame.at(x + i, y).style = make_style(ColorRole::Ghost, ColorRole::Panel);
-  }
-}
-
 void draw_meter(Frame& frame, int x, int y, int length, double fraction, ColorRole fill,
                 bool ascii, ColorRole bg) {
   if (length <= 0 || y < 0 || y >= frame.height()) return;
