@@ -224,9 +224,14 @@ Result<MountTable> parse_mountinfo(std::string_view text) {
 Result<DiskStats> parse_diskstats(std::string_view text) {
   if (too_large(text)) return fail(Availability::ParseFailure, kDiskStats, "input too large");
   DiskStats out;
-  for (const auto line : split_lines(text)) {
-    const auto t = split_ws(line);
-    if (t.size() < 14) continue;
+  std::size_t start = 0;
+  while (start < text.size()) {
+    const std::size_t nl = text.find('\n', start);
+    const std::string_view line =
+        nl == std::string_view::npos ? text.substr(start) : text.substr(start, nl - start);
+    start = nl == std::string_view::npos ? text.size() : nl + 1;
+    std::array<std::string_view, 20> t{};
+    if (split_ws_fixed(line, t) < 14) continue;
     DiskStat d;
     d.name = std::string(t[2]);
     const auto val = [&](std::size_t i) { return parse_u64(t[i]).value_or(0); };
@@ -250,10 +255,16 @@ Result<PressureFile> parse_pressure(std::string_view text) {
   if (too_large(text)) return fail(Availability::ParseFailure, SourceId{"/proc/pressure"}, "input too large");
   PressureFile out;
   bool any = false;
-  for (const auto line : split_lines(text)) {
-    const auto t = split_ws(line);
-    if (t.empty() || (t[0] != "some" && t[0] != "full")) continue;
-    for (std::size_t i = 1; i < t.size(); ++i) {
+  std::size_t start = 0;
+  while (start < text.size()) {
+    const std::size_t nl = text.find('\n', start);
+    const std::string_view line =
+        nl == std::string_view::npos ? text.substr(start) : text.substr(start, nl - start);
+    start = nl == std::string_view::npos ? text.size() : nl + 1;
+    std::array<std::string_view, 16> t{};
+    const std::size_t nt = split_ws_fixed(line, t);
+    if (nt == 0 || (t[0] != "some" && t[0] != "full")) continue;
+    for (std::size_t i = 1; i < nt; ++i) {
       constexpr std::string_view kAvg10 = "avg10=";
       if (!t[i].starts_with(kAvg10)) continue;
       const auto value = parse_double_token(t[i].substr(kAvg10.size()));
