@@ -100,15 +100,12 @@ void execute_signal(CockpitState& state, const SignalRequest& request) {
       state.toast =
           std::format("Sent {} to {} processes", label, request.targets.size());
     }
+    if (request.free_port != 0) {
+      state.pending_free_port = request.free_port;
+      state.pending_free_udp = request.free_udp;
+    }
   } else {
     state.toast = std::format("Signal failed: {}", result.error());
-  }
-
-
-
-  if (request.free_port != 0) {
-    state.pending_free_port = request.free_port;
-    state.pending_free_udp = request.free_udp;
   }
 }
 
@@ -339,9 +336,14 @@ int run_monitor(const MonitorOptions& options) {
               }
             }
           }
+          PortsFreshness freshness = PortsFreshness::Unavailable;
+          if (live->ports.available()) {
+            const auto built_at = live->at - live->ports_age;
+            freshness = built_at >= *free_watch ? PortsFreshness::Fresh : PortsFreshness::Stale;
+          }
           const FreeWatchVerdict verdict = free_watch_verdict(
               std::chrono::duration_cast<std::chrono::milliseconds>(elapsed), holder != nullptr,
-              live->ports.available());
+              freshness);
           if (verdict == FreeWatchVerdict::StillHeld) {
             state.toast = std::format("Port :{} still held by {}", state.pending_free_port,
                                       holder->app.empty() ? holder->process : holder->app);
@@ -501,10 +503,12 @@ int run_monitor(const MonitorOptions& options) {
       full_redraw = false;
       if (mouse_probe_pending) {
         mouse_probe_pending = false;
-        if (await_mouse_probe(STDIN_FILENO, 50)) {
+        std::string probe_leftover;
+        if (await_mouse_probe(STDIN_FILENO, 50, &probe_leftover)) {
           guard.enable_mouse();
           caps.mouse = true;
         }
+        if (!probe_leftover.empty()) pending.insert(0, probe_leftover);
       }
     }
   }

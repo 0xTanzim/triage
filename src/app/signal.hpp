@@ -26,10 +26,9 @@ namespace vt {
 
 enum class FreeWatchVerdict { Wait, Freed, StillHeld, Unavailable };
 
-
-
+enum class PortsFreshness { Fresh, Stale, Unavailable };
 
 [[nodiscard]] FreeWatchVerdict free_watch_verdict(std::chrono::milliseconds elapsed,
-                                                  bool holder_present, bool ports_available);
+                                                  bool holder_present, PortsFreshness freshness);
 
 }

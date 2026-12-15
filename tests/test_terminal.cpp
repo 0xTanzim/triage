@@ -230,6 +230,43 @@ VT_TEST(mouse_probe_split_begin_and_await) {
   ::close(silent[1]);
 }
 
+VT_TEST(mouse_probe_preserves_non_reply_input_and_split_reply) {
+  int fds[2];
+  VT_CHECK(::pipe(fds) == 0);
+  const std::string quiet_then_reply = std::string("q") + "\x1b[?1006;1$y" + "j";
+  const ssize_t written = ::write(fds[1], quiet_then_reply.data(), quiet_then_reply.size());
+  VT_CHECK(written >= 0 && static_cast<std::size_t>(written) == quiet_then_reply.size());
+  std::string leftover;
+  VT_CHECK(await_mouse_probe(fds[0], 50, &leftover));
+  VT_CHECK_EQ(leftover, std::string{"qj"});
+  ::close(fds[0]);
+  ::close(fds[1]);
+
+  int split_fds[2];
+  VT_CHECK(::pipe(split_fds) == 0);
+  const std::string filler(62, 'x');
+  const std::string part1 = filler + "\x1b[?10";
+  const std::string part2 = "06;1$y";
+  const ssize_t written1 = ::write(split_fds[1], part1.data(), part1.size());
+  VT_CHECK(written1 >= 0 && static_cast<std::size_t>(written1) == part1.size());
+  const ssize_t written2 = ::write(split_fds[1], part2.data(), part2.size());
+  VT_CHECK(written2 >= 0 && static_cast<std::size_t>(written2) == part2.size());
+  leftover.clear();
+  VT_CHECK(await_mouse_probe(split_fds[0], 50, &leftover));
+  VT_CHECK_EQ(leftover, filler);
+  ::close(split_fds[0]);
+  ::close(split_fds[1]);
+
+  int timeout_fds[2];
+  VT_CHECK(::pipe(timeout_fds) == 0);
+  VT_CHECK(::write(timeout_fds[1], "abc", 3) == 3);
+  leftover.clear();
+  VT_CHECK(!await_mouse_probe(timeout_fds[0], 20, &leftover));
+  VT_CHECK_EQ(leftover, std::string{"abc"});
+  ::close(timeout_fds[0]);
+  ::close(timeout_fds[1]);
+}
+
 
 VT_TEST(clipboard_writes_osc52_with_base64_payload) {
 

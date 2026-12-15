@@ -86,10 +86,10 @@ void collect_ports(Snapshot& s, Baselines& baselines, const CollectOptions& opti
   s.tcp_health = tcp_health;
 
   if (!ports_wanted && baselines.ports) {
-    baselines.ports_at = now;
     baselines.ports_built_live = false;
     s.ports = *baselines.ports;
-    s.ports_age = std::chrono::milliseconds{0};
+    s.ports_age =
+        std::chrono::duration_cast<std::chrono::milliseconds>(now - baselines.ports_at);
     return;
   }
 
