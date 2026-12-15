@@ -300,22 +300,16 @@ Snapshot collect(const CollectOptions& options, Baselines& baselines) {
 
   const bool process_due =
       !baselines.processes || !baselines.processes_primed ||
-      options.process_period <= std::chrono::milliseconds{0} ||
-      now - baselines.processes_at >= tier_period(options.process_period);
+      tier_due(options.process_period, baselines.processes_at, now);
   const bool sensor_due =
-      !baselines.sensors || options.sensor_period <= std::chrono::milliseconds{0} ||
-      now - baselines.sensors_at >= tier_period(options.sensor_period);
+      !baselines.sensors || tier_due(options.sensor_period, baselines.sensors_at, now);
   const bool details_due =
-      baselines.process_details_at == std::chrono::steady_clock::time_point{} ||
-      options.process_detail_period <= std::chrono::milliseconds{0} ||
-      now - baselines.process_details_at >= tier_period(options.process_detail_period);
+      tier_due(options.process_detail_period, baselines.process_details_at, now);
 
   const bool ports_wanted = baselines.need_live_ports || baselines.collect_connections;
   const bool port_due =
       !baselines.ports || baselines.ports_at == std::chrono::steady_clock::time_point{} ||
-      (ports_wanted ? (options.port_period <= std::chrono::milliseconds{0} ||
-                       now - baselines.ports_at >= tier_period(options.port_period))
-                    : process_due);
+      (ports_wanted ? tier_due(options.port_period, baselines.ports_at, now) : process_due);
 
   collect_system(snapshot, baselines);
   collect_cpu(snapshot, baselines);

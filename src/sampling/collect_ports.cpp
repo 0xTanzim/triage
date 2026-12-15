@@ -43,8 +43,7 @@ void collect_ports(Snapshot& s, Baselines& baselines, const CollectOptions& opti
   const bool due =
       !baselines.ports || baselines.ports_at == std::chrono::steady_clock::time_point{} ||
       (ports_wanted && !baselines.ports_built_live) ||
-      (ports_wanted ? (options.port_period <= std::chrono::milliseconds{0} ||
-                       now - baselines.ports_at >= options.port_period)
+      (ports_wanted ? tier_due(options.port_period, baselines.ports_at, now)
                     : (shared_sockets != nullptr));
   if (!due) {
     if (baselines.ports) {

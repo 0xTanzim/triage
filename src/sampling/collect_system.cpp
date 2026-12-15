@@ -429,8 +429,8 @@ void collect_memory(Snapshot& s, Baselines& baselines, const CollectOptions& opt
 
 
   const auto now = std::chrono::steady_clock::now();
-  const bool due = !baselines.vmstat || options.vmstat_period <= std::chrono::milliseconds{0} ||
-                   now - baselines.vmstat_at >= tier_period(options.vmstat_period);
+  const bool due =
+      !baselines.vmstat || tier_due(options.vmstat_period, baselines.vmstat_at, now);
   if (due) {
     const auto vs = linux_sources::vmstat();
     if (vs.available()) {
@@ -496,8 +496,7 @@ void collect_disks(Snapshot& s, Baselines& baselines, const CollectOptions& opti
 
   const bool usage_due =
       !baselines.disk_usage || baselines.disk_usage_hidden != baselines.show_hidden_mounts ||
-      options.disk_usage_period <= std::chrono::milliseconds{0} ||
-      now - baselines.disk_usage_at >= tier_period(options.disk_usage_period);
+      tier_due(options.disk_usage_period, baselines.disk_usage_at, now);
   if (usage_due) {
     baselines.disk_usage = build_disk_usage(*baselines.mounts, baselines.show_hidden_mounts);
     baselines.disk_usage_hidden = baselines.show_hidden_mounts;
@@ -631,9 +630,7 @@ void collect_network(Snapshot& s, Baselines& baselines, const CollectOptions& op
 
 
   const bool identity_due =
-      baselines.net_identity_at == std::chrono::steady_clock::time_point{} ||
-      options.net_identity_period <= std::chrono::milliseconds{0} ||
-      now - baselines.net_identity_at >= options.net_identity_period;
+      tier_due(options.net_identity_period, baselines.net_identity_at, now);
   if (identity_due) {
     baselines.net_identity.clear();
     struct IfaddrsDeleter {

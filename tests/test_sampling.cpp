@@ -312,6 +312,7 @@ VT_TEST(process_tier_fires_without_quantized_drift_on_jitter) {
 }
 
 VT_TEST(tier_period_slack_contract) {
+  using vt::collect_internal::tier_due;
   using vt::collect_internal::tier_period;
   VT_CHECK_EQ(tier_period(0ms), 0ms);
   VT_CHECK_EQ(tier_period(1000ms), 1000ms);
@@ -319,6 +320,14 @@ VT_TEST(tier_period_slack_contract) {
   VT_CHECK_EQ(tier_period(2000ms), 1750ms);
   VT_CHECK_EQ(tier_period(5000ms), 4750ms);
   VT_CHECK_EQ(tier_period(30000ms), 29750ms);
+  const auto now = std::chrono::steady_clock::now();
+  VT_CHECK(tier_due(0ms, now, now));
+  VT_CHECK(tier_due(-1ms, now, now));
+  VT_CHECK(!tier_due(5000ms, now - 4749ms, now));
+  VT_CHECK(tier_due(5000ms, now - 4750ms, now));
+  VT_CHECK(!tier_due(1000ms, now - 999ms, now));
+  VT_CHECK(tier_due(1000ms, now - 1000ms, now));
+  VT_CHECK(tier_due(5000ms, std::chrono::steady_clock::time_point{}, now));
 }
 
 VT_TEST(bump_arena_alignment_disjoint_and_stable) {

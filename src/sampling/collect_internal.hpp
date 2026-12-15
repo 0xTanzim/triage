@@ -33,6 +33,11 @@ std::uint64_t process_key(const ProcStat& stat);
 [[nodiscard]] inline std::chrono::milliseconds tier_period(std::chrono::milliseconds period) {
   return period >= std::chrono::seconds{2} ? period - std::chrono::milliseconds{250} : period;
 }
+[[nodiscard]] inline bool tier_due(std::chrono::milliseconds period,
+                                   std::chrono::steady_clock::time_point at,
+                                   std::chrono::steady_clock::time_point now) {
+  return period <= std::chrono::milliseconds{0} || now - at >= tier_period(period);
+}
 long effective_page_size(const CollectOptions& options);
 long effective_clock_ticks(const CollectOptions& options);
 
