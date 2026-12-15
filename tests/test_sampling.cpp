@@ -1,5 +1,9 @@
+#include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdint>
+#include <limits>
+#include <new>
 #include <map>
 #include <set>
 #include <string>
@@ -7,6 +11,7 @@
 #include <vector>
 
 #include "harness.hpp"
+#include "sampling/arena.hpp"
 #include "sampling/collect_internal.hpp"
 #include "sampling/rates.hpp"
 #include "sampling/sampler.hpp"
@@ -311,4 +316,95 @@ VT_TEST(tier_period_slack_contract) {
   VT_CHECK_EQ(tier_period(2000ms), 1750ms);
   VT_CHECK_EQ(tier_period(5000ms), 4750ms);
   VT_CHECK_EQ(tier_period(30000ms), 29750ms);
+}
+
+VT_TEST(bump_arena_alignment_disjoint_and_stable) {
+  BumpArena arena;
+  struct Region {
+    const std::byte* ptr;
+    std::size_t size;
+    unsigned char fill;
+  };
+  std::vector<Region> regions;
+  std::uint64_t state = 0xabcdef0123456789ull;
+  const auto rnd = [&]() {
+    state = state * 6364136223846793005ull + 1442695040888963407ull;
+    return state >> 33;
+  };
+  const std::size_t aligns[] = {1, 2, 4, 8, 16, 32, 64};
+  for (int i = 0; i < 300; ++i) {
+    const std::size_t size = 1 + (rnd() % 300);
+    const std::size_t align = aligns[rnd() % 7];
+    auto* ptr = static_cast<std::byte*>(arena.allocate(size, align));
+    VT_CHECK(reinterpret_cast<std::uintptr_t>(ptr) % align == 0);
+    const auto fill = static_cast<unsigned char>(i % 251 + 1);
+    for (std::size_t b = 0; b < size; ++b) ptr[b] = static_cast<std::byte>(fill);
+    regions.push_back(Region{ptr, size, fill});
+    if (i == 150) {
+      auto* big = arena.allocate_array<std::byte>(50000);
+      big[0] = std::byte{0xAB};
+      big[49999] = std::byte{0xCD};
+      regions.push_back(Region{big, 50000, 0});
+    }
+  }
+  VT_CHECK(arena.block_count() >= 2);
+  std::vector<Region> sorted = regions;
+  std::sort(sorted.begin(), sorted.end(),
+            [](const Region& a, const Region& b) { return a.ptr < b.ptr; });
+  for (std::size_t i = 1; i < sorted.size(); ++i) {
+    VT_CHECK(sorted[i - 1].ptr + sorted[i - 1].size <= sorted[i].ptr);
+  }
+  for (const auto& region : regions) {
+    if (region.fill == 0) continue;
+    for (std::size_t b = 0; b < region.size; ++b) {
+      VT_CHECK(region.ptr[b] == static_cast<std::byte>(region.fill));
+    }
+  }
+}
+
+VT_TEST(bump_arena_reset_reuses_retained_capacity) {
+  BumpArena arena;
+  auto* first = arena.allocate_array<std::uint64_t>(8);
+  first[0] = 42;
+  const std::size_t cap = arena.capacity();
+  arena.reset();
+  VT_CHECK_EQ(arena.capacity(), cap);
+  auto* again = arena.allocate_array<std::uint64_t>(8);
+  VT_CHECK_EQ(static_cast<void*>(again), static_cast<void*>(first));
+  again[0] = 43;
+  VT_CHECK_EQ(first[0], 43ull);
+}
+
+VT_TEST(bump_arena_overflow_throws_and_recovers) {
+  BumpArena arena;
+  bool threw = false;
+  try {
+    (void)arena.allocate(std::numeric_limits<std::size_t>::max() - 8, 16);
+  } catch (const std::bad_alloc&) {
+    threw = true;
+  }
+  VT_CHECK(threw);
+  threw = false;
+  try {
+    (void)arena.allocate_array<std::uint64_t>(std::numeric_limits<std::size_t>::max() / 2);
+  } catch (const std::bad_alloc&) {
+    threw = true;
+  }
+  VT_CHECK(threw);
+  auto* ptr = arena.allocate_array<std::uint64_t>(4);
+  VT_CHECK(ptr != nullptr);
+  ptr[0] = 7;
+  VT_CHECK_EQ(ptr[0], 7ull);
+}
+
+VT_TEST(bump_arena_zero_and_large_allocations) {
+  BumpArena arena;
+  auto* zero = arena.allocate_array<std::uint64_t>(0);
+  VT_CHECK(zero != nullptr);
+  auto* big = arena.allocate_array<std::byte>(1u << 20);
+  big[0] = std::byte{1};
+  big[(1u << 20) - 1] = std::byte{2};
+  VT_CHECK(big[0] == std::byte{1});
+  VT_CHECK(big[(1u << 20) - 1] == std::byte{2});
+  VT_CHECK(arena.block_count() >= 2);
 }

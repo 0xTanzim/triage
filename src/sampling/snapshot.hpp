@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "domain/metric.hpp"
+#include "sampling/arena.hpp"
 #include "domain/samples.hpp"
 #include "domain/records.hpp"
 
@@ -335,6 +336,9 @@ struct Baselines {
   std::unordered_map<std::uint64_t, std::int32_t> process_uids;
   std::unordered_map<std::uint64_t, std::int32_t> process_uids_scratch;
   std::unordered_set<std::uint64_t> seen_details_scratch;
+  // Per-tick transient storage for collect_processes; reset at the start of
+  // every due scan and never retained across ticks. Worker thread only.
+  BumpArena scratch;
 
   // Per-process slow data (I/O counters, fd count/limit, cgroup, socket
   // inode → port). Keyed by pid+starttime so a recycled pid cannot inherit the

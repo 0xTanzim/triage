@@ -246,33 +246,60 @@ void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& 
                              : std::chrono::duration<double>(proc_now - baselines.processes_at).count();
 
   // Listening sockets are shared from the single-pass scan in collect().
-  std::unordered_map<std::uint64_t, std::string> port_of_inode;
-  if (shared_sockets != nullptr && shared_sockets->available()) {
-    port_of_inode.reserve((*shared_sockets)->sockets.size());
-    for (const auto& socket : (*shared_sockets)->sockets) {
-      if (socket.listening) {
-        port_of_inode.emplace(socket.inode, ":" + std::to_string(socket.local_port));
-      }
+  // Per-tick lookups live in the scratch arena as sorted POD arrays: one
+  // allocation per table instead of one hash node per entry.
+  baselines.scratch.reset();
+  struct PortTagEntry {
+    std::uint64_t inode;
+    std::uint16_t port;
+  };
+  PortTagEntry* port_tags = nullptr;
+  std::size_t port_count = 0;
+  const auto fill_port_tags = [&](const auto& sockets) {
+    std::size_t n = 0;
+    for (const auto& socket : sockets) {
+      if (socket.listening) ++n;
     }
+    port_tags = baselines.scratch.allocate_array<PortTagEntry>(n);
+    std::size_t i = 0;
+    for (const auto& socket : sockets) {
+      if (socket.listening) port_tags[i++] = PortTagEntry{socket.inode, socket.local_port};
+    }
+    port_count = n;
+    std::sort(port_tags, port_tags + port_count,
+              [](const PortTagEntry& a, const PortTagEntry& b) { return a.inode < b.inode; });
+  };
+  if (shared_sockets != nullptr && shared_sockets->available()) {
+    fill_port_tags((*shared_sockets)->sockets);
   } else if (shared_sockets == nullptr) {
     if (const auto listening = linux_sources::listening_sockets(); listening.available()) {
-      port_of_inode.reserve(listening->size());
-      for (const auto& socket : *listening) {
-        port_of_inode.emplace(socket.inode, ":" + std::to_string(socket.local_port));
-      }
+      fill_port_tags(*listening);
     }
   }
+  const auto find_port = [&](std::uint64_t inode) -> const PortTagEntry* {
+    const auto it =
+        std::lower_bound(port_tags, port_tags + port_count, inode,
+                         [](const PortTagEntry& e, std::uint64_t value) { return e.inode < value; });
+    return (it != port_tags + port_count && it->inode == inode) ? it : nullptr;
+  };
   bool has_unmapped_listening = false;
-  if (!port_of_inode.empty() && !baselines.need_live_ports && !baselines.collect_connections) {
-    std::unordered_set<std::uint64_t> mapped_inodes;
-    mapped_inodes.reserve(port_of_inode.size());
+  if (port_count > 0 && !baselines.need_live_ports && !baselines.collect_connections) {
+    std::size_t mapped_total = 0;
     for (const auto& [k, d] : baselines.process_details) {
       (void)k;
-      for (const auto inode : d.socket_inodes) mapped_inodes.insert(inode);
+      mapped_total += d.socket_inodes.size();
     }
-    for (const auto& [inode, tag] : port_of_inode) {
-      (void)tag;
-      if (!mapped_inodes.contains(inode) && !baselines.socket_owner_misses.contains(inode)) {
+    std::uint64_t* mapped_inodes = baselines.scratch.allocate_array<std::uint64_t>(mapped_total);
+    std::size_t mi = 0;
+    for (const auto& [k, d] : baselines.process_details) {
+      (void)k;
+      for (const auto inode : d.socket_inodes) mapped_inodes[mi++] = inode;
+    }
+    std::sort(mapped_inodes, mapped_inodes + mapped_total);
+    for (std::size_t i = 0; i < port_count; ++i) {
+      const std::uint64_t inode = port_tags[i].inode;
+      if (!std::binary_search(mapped_inodes, mapped_inodes + mapped_total, inode) &&
+          !baselines.socket_owner_misses.contains(inode)) {
         has_unmapped_listening = true;
         break;
       }
@@ -285,7 +312,33 @@ void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& 
     std::optional<std::uint64_t> limit;
     std::optional<double> throttle_percent;
   };
-  std::unordered_map<std::string, CgroupInfo> cgroup_info;
+  struct CgroupEntry {
+    std::string_view key;
+    CgroupInfo info;
+  };
+  struct CgroupCache {
+    BumpArena& arena;
+    CgroupEntry* entries{nullptr};
+    std::size_t count{0};
+    std::size_t capacity{0};
+    const CgroupInfo* find(std::string_view key) const {
+      for (std::size_t i = 0; i < count; ++i) {
+        if (entries[i].key == key) return &entries[i].info;
+      }
+      return nullptr;
+    }
+    void add(std::string_view key, const CgroupInfo& info) {
+      if (count == capacity) {
+        const std::size_t next = capacity == 0 ? 16 : capacity * 2;
+        CgroupEntry* grown = arena.allocate_array<CgroupEntry>(next);
+        for (std::size_t i = 0; i < count; ++i) grown[i] = entries[i];
+        entries = grown;
+        capacity = next;
+      }
+      entries[count++] = CgroupEntry{key, info};
+    }
+  };
+  CgroupCache cgroup_cache{baselines.scratch};
   bool ports_dirty = false;
 
   ProcessSummary summary;
@@ -402,11 +455,12 @@ void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& 
             detail.ports.clear();
             detail.socket_inodes.clear();
             for (const auto inode : fds->socket_inodes) {
-              const auto port = port_of_inode.find(inode);
-              if (port == port_of_inode.end()) continue;
-              if (std::find(detail.ports.begin(), detail.ports.end(), port->second) ==
+              const PortTagEntry* port = find_port(inode);
+              if (port == nullptr) continue;
+              const std::string tag = ":" + std::to_string(port->port);
+              if (std::find(detail.ports.begin(), detail.ports.end(), tag) ==
                   detail.ports.end()) {
-                detail.ports.push_back(port->second);
+                detail.ports.push_back(tag);
               }
               detail.socket_inodes.push_back(inode);
             }
@@ -456,8 +510,8 @@ void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& 
           detail.limits_cgroup_at = now;
         }
         if (!detail.container.empty() && !detail.cgroup.empty()) {
-          auto cached = cgroup_info.find(detail.cgroup);
-          if (cached == cgroup_info.end()) {
+          const CgroupInfo* cached = cgroup_cache.find(detail.cgroup);
+          if (cached == nullptr) {
             CgroupInfo info;
             if (const auto read = linux_sources::cgroup_memory_max(detail.cgroup);
                 read.available()) {
@@ -471,11 +525,12 @@ void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& 
                 read.available()) {
               info.throttle_percent = *read;
             }
-            cached = cgroup_info.emplace(detail.cgroup, info).first;
+            cgroup_cache.add(detail.cgroup, info);
+            cached = cgroup_cache.find(detail.cgroup);
           }
-          detail.cgroup_mem_current = cached->second.current;
-          detail.cgroup_mem_limit = cached->second.limit;
-          detail.cgroup_throttle_percent = cached->second.throttle_percent;
+          detail.cgroup_mem_current = cached->current;
+          detail.cgroup_mem_limit = cached->limit;
+          detail.cgroup_throttle_percent = cached->throttle_percent;
         } else {
           // A process that left a container scope must not keep its old
           // memory limit or throttle badge.
@@ -488,8 +543,8 @@ void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& 
       // Refresh per-container cgroup memory & windowed CPU throttle on every
       // process scan (1 read per active container cgroup, avoiding 28s FD lag).
       if (!detail.container.empty() && !detail.cgroup.empty()) {
-        auto cached = cgroup_info.find(detail.cgroup);
-        if (cached == cgroup_info.end()) {
+        const CgroupInfo* cached = cgroup_cache.find(detail.cgroup);
+        if (cached == nullptr) {
           CgroupInfo info;
           if (const auto read = linux_sources::cgroup_memory_max(detail.cgroup);
               read.available()) {
@@ -518,11 +573,12 @@ void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& 
             baselines.cgroup_cpu_prev[detail.cgroup] =
                 Baselines::CgroupCpuBaseline{stat->nr_periods, stat->nr_throttled};
           }
-          cached = cgroup_info.emplace(detail.cgroup, info).first;
+          cgroup_cache.add(detail.cgroup, info);
+          cached = cgroup_cache.find(detail.cgroup);
         }
-        detail.cgroup_mem_current = cached->second.current;
-        detail.cgroup_mem_limit = cached->second.limit;
-        detail.cgroup_throttle_percent = cached->second.throttle_percent;
+        detail.cgroup_mem_current = cached->current;
+        detail.cgroup_mem_limit = cached->limit;
+        detail.cgroup_throttle_percent = cached->throttle_percent;
       }
       // cmdline/cwd are only paid for socket owners, and only on the 10 s
       // context tier. The app name is what a developer recognizes; comm is the
