@@ -140,4 +140,4 @@ void draw_inspect(Frame& frame, const Box& box, const Snapshot& snapshot,
                   const CockpitState& state, bool ascii);
 void draw_toast(Frame& frame, const Box& area, const CockpitState& state, bool ascii);
 
-}  // namespace vt::render_internal
+}

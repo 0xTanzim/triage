@@ -1,6 +1,6 @@
 #pragma once
-// A fixed-capacity series of recent samples, oldest first. Capacity is fixed at
-// construction so the dashboard's history can never grow with uptime.
+
+
 #include <algorithm>
 #include <cstddef>
 #include <deque>
@@ -50,10 +50,10 @@ class History {
   std::size_t size_{0};
 };
 
-// Fixed-capacity ring of retained snapshots, oldest first. push() returns
-// the evicted entry (once at capacity) so the caller can hand it back to
-// its owner (the sampler worker) exactly once. from_back(ago) clamps the
-// replay offset to the oldest retained entry.
+
+
+
+
 template <class T>
 class SnapshotRing {
  public:
@@ -84,4 +84,4 @@ class SnapshotRing {
   std::size_t capacity_{1};
 };
 
-}  // namespace vt
+}

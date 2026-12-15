@@ -1,5 +1,5 @@
 #pragma once
-// Strong unit types. Cross-unit arithmetic is a compile error by design.
+
 #include <cstdint>
 #include <optional>
 
@@ -13,8 +13,8 @@ struct Pid {
   std::int32_t v{};
 };
 
-// A percentage can only exist in [0, 100]. The only way to obtain one is a
-// division that is defined, so divide-by-zero cannot be represented.
+
+
 class Percent {
  public:
   static std::optional<Percent> of(std::uint64_t part, std::uint64_t total) {
@@ -40,4 +40,4 @@ class Percent {
   double value_{0.0};
 };
 
-}  // namespace vt
+}

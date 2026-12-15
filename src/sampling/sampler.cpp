@@ -159,7 +159,7 @@ void Sampler::work(std::shared_ptr<Shared> shared, SamplerOptions options, std::
     to_free.swap(shared->retired);
     lock.unlock();
 
-    to_free.clear();  // drop retired snapshots on worker's own allocator thread
+    to_free.clear();
 
     Snapshot snapshot;
     bool ok = true;
@@ -235,4 +235,4 @@ std::uint64_t Sampler::skipped_ticks() const {
   return total;
 }
 
-}  // namespace vt
+}

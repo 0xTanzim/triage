@@ -28,7 +28,7 @@ bool parse_cpu_fields(std::span<const std::string_view> tokens, std::size_t from
       &out.user, &out.nice, &out.system, &out.idle,  &out.iowait,
       &out.irq,  &out.softirq, &out.steal, &out.guest, &out.guest_nice};
   for (std::size_t i = 0; i < fields.size(); ++i) {
-    if (from + i >= tokens.size()) break;  // older kernels report fewer fields
+    if (from + i >= tokens.size()) break;
     const auto v = parse_u64(tokens[from + i]);
     if (!v) return false;
     *fields[i] = *v;
@@ -43,7 +43,7 @@ std::optional<double> parse_double_token(std::string_view token) {
   return value;
 }
 
-}  // namespace
+}
 
 std::string unescape_octal(std::string_view s) {
   std::string out;
@@ -77,8 +77,8 @@ Result<CpuStat> parse_proc_stat(std::string_view text) {
     const std::string_view line =
         nl == std::string_view::npos ? text.substr(start) : text.substr(start, nl - start);
     start = nl == std::string_view::npos ? text.size() : nl + 1;
-    // Cheap prefix gate before tokenising: /proc/stat carries very long lines
-    // this parser never reads (the intr line alone has ~2,000 tokens).
+
+
     if (!line.starts_with("cpu") && !line.starts_with("ctxt") &&
         !line.starts_with("processes") && !line.starts_with("procs_")) {
       continue;
@@ -318,4 +318,4 @@ Result<VmStat> parse_vmstat(std::string_view text) {
   return out;
 }
 
-}  // namespace vt::parsers
+}

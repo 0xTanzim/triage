@@ -19,7 +19,7 @@ constexpr SourceId kPidStat{"/proc/<pid>/stat"};
 constexpr SourceId kCpuInfo{"/proc/cpuinfo"};
 constexpr SourceId kCpuSet{"/sys/devices/system/cpu"};
 
-}  // namespace
+}
 
 Result<ProcStat> parse_proc_pid_stat(Pid pid, std::string_view text) {
   if (too_large(text)) return fail(Availability::ParseFailure, kPidStat, "input too large");
@@ -32,8 +32,8 @@ Result<ProcStat> parse_proc_pid_stat(Pid pid, std::string_view text) {
   out.pid = pid;
   out.comm = std::string(text.substr(open + 1, close - open - 1));
 
-  // Scanning the fields without materialising a token vector keeps the process
-  // sweep allocation-free: 400+ stat files arrive on every scan.
+
+
   std::string_view rest = text.substr(close + 1);
   std::string_view state_token;
   std::string_view ppid_token;
@@ -310,4 +310,4 @@ Result<DrmFdInfo> parse_drm_fdinfo(std::string_view text) {
   return info;
 }
 
-}  // namespace vt::parsers
+}

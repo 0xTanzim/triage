@@ -73,9 +73,9 @@ static void cycle_lens(CockpitState& state, int direction) {
   state.lens = static_cast<Lens>(value);
 }
 
-// The first port a user can actually act on. Root/permission sockets are kept
-// in the table for honesty but cannot be freed by this process, so parking the
-// cursor on one would hide the `[x] free` affordance behind a refusal.
+
+
+
 const ProcRow* default_port_row(const std::vector<ProcRow>& rows) {
   for (const auto& row : rows) {
     if (row.pid.v > 0) return &row;
@@ -83,9 +83,9 @@ const ProcRow* default_port_row(const std::vector<ProcRow>& rows) {
   return rows.empty() ? nullptr : &rows.front();
 }
 
-// Switching lens changes what a "row" is, so the old PID/port is usually not
-// valid. Pick the first actionable row of the new lens immediately; waiting for
-// the next sampler tick would leave the footer and modal pointing at nothing.
+
+
+
 void switch_lens(CockpitState& state, const Snapshot* shown, int direction) {
   const Lens prev = state.lens;
   if (prev != Lens::Ports && state.selected_pid.v > 0) {
@@ -124,8 +124,8 @@ void cycle_port_lens(CockpitState& state, const Snapshot* shown, int direction) 
   value = ((value + direction) % count + count) % count;
   state.port_lens = static_cast<PortLens>(value);
   state.selected_iface = 0;
-  // The drawer documents a socket or process; after a lens change it would
-  // describe a row that is no longer on screen.
+
+
   if (state.drawer == Drawer::Inspect) state.drawer = Drawer::None;
   if (shown == nullptr) return;
   if (state.port_lens == PortLens::Ifaces) return;
@@ -208,9 +208,9 @@ void move_port_selection(CockpitState& state, const Snapshot* shown, int delta) 
   select_row(state, rows[static_cast<std::size_t>(index)], true);
 }
 
-// Apps lens: the parent row expands into the group's child PIDs. `mode` is
-// +1 expand, -1 collapse, 0 toggle. Selecting a child and collapsing returns
-// the cursor to the group row rather than leaving it on a vanished row.
+
+
+
 void toggle_app_expansion(CockpitState& state, const Snapshot* shown, int mode) {
   if (shown == nullptr || state.lens != Lens::Apps) return;
   const auto rows = build_process_rows(*shown, state);
@@ -344,8 +344,8 @@ void choose_sort(CockpitState& state, SortColumn column) {
     state.sort_descending = !(column == SortColumn::Pid || column == SortColumn::Name ||
                               column == SortColumn::State);
   }
-  // A deliberate sort replaces the frozen order: the user asked the rows to
-  // move. Navigation then locks a new order.
+
+
   unlock_order(state);
 }
-}  // namespace vt::fsm_internal
+}

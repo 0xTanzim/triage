@@ -140,7 +140,7 @@ SocketState tcp_state(std::string_view state) noexcept {
   return SocketState::Other;
 }
 
-}  // namespace
+}
 
 Result<NetDev> parse_net_dev(std::string_view text) {
   if (too_large(text)) return fail(Availability::ParseFailure, kNetDev, "input too large");
@@ -179,7 +179,7 @@ Result<NetDev> parse_net_dev(std::string_view text) {
 
 Result<std::vector<TcpSocket>> parse_proc_net_sockets(std::string_view text, bool udp) {
   const SourceId id = udp ? SourceId{"/proc/net/udp"} : SourceId{"/proc/net/tcp"};
-  constexpr std::size_t kMaxSocketBytes = 32U << 20;  // 32 MiB streaming cap
+  constexpr std::size_t kMaxSocketBytes = 32U << 20;
   if (text.size() > kMaxSocketBytes) {
     return fail(Availability::ParseFailure, id, "input too large");
   }
@@ -434,4 +434,4 @@ Result<std::vector<std::string>> parse_resolv_conf(std::string_view text) {
   return servers;
 }
 
-}  // namespace vt::parsers
+}

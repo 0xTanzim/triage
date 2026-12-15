@@ -1,5 +1,5 @@
-// Portability: the arithmetic that depends on platform constants must produce
-// the same logical result when those constants change.
+
+
 #include <cmath>
 #include <cstdint>
 
@@ -25,7 +25,7 @@ ProcessRecord make_record(std::int64_t rss_pages, std::uint64_t utime,
   return record;
 }
 
-}  // namespace
+}
 
 VT_TEST(rss_uses_the_injected_page_size) {
   for (const long page : {4096L, 16384L, 65536L}) {
@@ -36,7 +36,7 @@ VT_TEST(rss_uses_the_injected_page_size) {
 }
 
 VT_TEST(cpu_percent_uses_the_injected_clock_ticks) {
-  const auto record = make_record(0, 100, 100);  // 200 ticks since the baseline
+  const auto record = make_record(0, 100, 100);
   const auto fast = make_process_sample(record, 0, 1.0, 100, 4096);
   VT_CHECK(fast.cpu_percent.has_value());
   VT_CHECK(std::abs(*fast.cpu_percent - 200.0) < 1e-9);
@@ -50,11 +50,11 @@ VT_TEST(no_rate_is_invented_without_a_usable_window) {
   const auto record = make_record(10, 500, 500);
   VT_CHECK(!make_process_sample(record, std::nullopt, 5.0, 100, 4096).cpu_percent.has_value());
   VT_CHECK(!make_process_sample(record, 400, 0.0, 100, 4096).cpu_percent.has_value());
-  VT_CHECK(!make_process_sample(record, 1200, 5.0, 100, 4096).cpu_percent.has_value());  // reset
+  VT_CHECK(!make_process_sample(record, 1200, 5.0, 100, 4096).cpu_percent.has_value());
 }
 
 VT_TEST(counters_wider_than_thirty_two_bits_survive) {
-  constexpr std::uint64_t big = 5'000'000'000ULL;  // beyond a 32-bit long
+  constexpr std::uint64_t big = 5'000'000'000ULL;
   const auto record = make_record(1, big, 0);
   const auto sample = make_process_sample(record, big - 100, 1.0, 100, 4096);
   VT_CHECK(sample.cpu_percent.has_value());
@@ -73,12 +73,12 @@ VT_TEST(page_size_and_clock_ticks_can_be_injected_into_collection) {
   options.page_size = 16384;
   options.clock_ticks = 250;
   options.include_sensors = false;
-  options.process_period = std::chrono::milliseconds{0};  // every tick
+  options.process_period = std::chrono::milliseconds{0};
   Baselines baselines;
   const auto first = collect(options, baselines);
   VT_CHECK(first.processes.available());
   const auto second = collect(options, baselines);
   VT_CHECK(second.processes.available());
-  // The collection ran with the injected constants without failing.
+
   VT_CHECK((*second.processes)->total > 0);
 }

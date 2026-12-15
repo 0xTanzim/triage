@@ -41,9 +41,9 @@
 namespace vt {
 namespace {
 
-// Block SIGINT/SIGTERM/SIGHUP/SIGWINCH before spawning Sampler threads so worker
-// threads inherit the blocked mask and Linux routes signals synchronously to
-// signalfd on the UI poll() loop instead of hijacking wakeup.
+
+
+
 class SignalFdGuard {
  public:
   SignalFdGuard() {
@@ -103,9 +103,9 @@ void execute_signal(CockpitState& state, const SignalRequest& request) {
   } else {
     state.toast = std::format("Signal failed: {}", result.error());
   }
-  // A Smart Free is not done when the signal is delivered: the monitor waits
-  // for the socket table to refresh, then reports whether the port is really
-  // free or still held.
+
+
+
   if (request.free_port != 0) {
     state.pending_free_port = request.free_port;
     state.pending_free_udp = request.free_udp;
@@ -122,7 +122,7 @@ std::string stale_age(std::optional<std::chrono::steady_clock::time_point>& sinc
       std::chrono::duration_cast<std::chrono::seconds>(now - *since));
 }
 
-}  // namespace
+}
 
 int run_monitor(const MonitorOptions& options) {
   Capabilities caps = detect_terminal(STDOUT_FILENO);
@@ -138,18 +138,18 @@ int run_monitor(const MonitorOptions& options) {
   if (options.ascii) caps.utf8 = false;
 
   SignalFdGuard signal_guard;
-  // Raw mode first, then the mouse probe: a canonical pty holds back the
-  // unterminated DECRQM reply, so probing before the guard made mouse support
-  // silently unavailable. Completion is deferred until after the first
-  // frame so a terminal that never answers cannot delay startup by 50 ms.
+
+
+
+
   TerminalGuard guard(STDIN_FILENO, STDOUT_FILENO, caps, false);
   bool mouse_probe_pending = options.mouse && guard.active();
   if (mouse_probe_pending) begin_mouse_probe(STDOUT_FILENO);
   caps.mouse = false;
 
 #ifdef TRIAGE_DEBUG_FAULTS
-  // Debug-only fault injection: proves the guard restores the terminal when
-  // initialisation fails after the alternate screen is active.
+
+
   if (std::getenv("TRIAGE_TEST_FAIL_AFTER_INIT") != nullptr) {
     throw std::runtime_error("injected startup failure");
   }
@@ -182,9 +182,9 @@ int run_monitor(const MonitorOptions& options) {
   std::string last_stale;
   std::string last_toast;
   auto toast_at = std::chrono::steady_clock::now();
-  // Smart Free started at this point. The port table refreshes on its own
-  // one-second tier, so the result is reported from 500 ms (freed) to 1500 ms
-  // (still held) instead of claiming success from the signal return value.
+
+
+
   std::optional<std::chrono::steady_clock::time_point> free_watch;
   const GlyphMode glyphs = caps.ascii() ? GlyphMode::Ascii : GlyphMode::Unicode;
   const Snapshot empty_snapshot;
@@ -214,9 +214,9 @@ int run_monitor(const MonitorOptions& options) {
   bool resize_requested = false;
   std::int64_t last_clock_sec = -1;
   while (!quit_requested) {
-    // When an incomplete escape sits in the buffer, wake at the ambiguity
-    // timeout instead of a full second; otherwise a following key can be
-    // swallowed into a bogus CSI before the flush runs.
+
+
+
     const int timeout_ms = pending.empty() ? (state.paused ? 1000 : 1100) : 25;
     const int ready = ::poll(fds.data(), fds.size(), timeout_ms);
     if (ready > 0 && (fds[2].revents & POLLIN) != 0) {
@@ -238,9 +238,9 @@ int run_monitor(const MonitorOptions& options) {
       (void)ignored;
     }
     if (ready > 0 && (fds[0].revents & (POLLERR | POLLNVAL)) != 0) break;
-    // While the mouse probe is pending (until after the first frame), stdin
-    // bytes stay in the kernel: the DECRPM reply must reach await_mouse_probe,
-    // not the key parser.
+
+
+
     if (ready > 0 && (fds[0].revents & (POLLIN | POLLHUP)) != 0 && !mouse_probe_pending) {
       std::array<char, 256> buffer{};
       const ssize_t n = ::read(STDIN_FILENO, buffer.data(), buffer.size());
@@ -268,11 +268,11 @@ int run_monitor(const MonitorOptions& options) {
         redraw = true;
         full_redraw = true;
       } else if (n == 0 || (errno != EINTR && errno != EAGAIN)) {
-        break;  // EOF or tty hangup must not spin the loop
+        break;
       }
     }
 
-    // A lone Esc must not wait forever for a sequence that will never come.
+
     if (!pending.empty() && std::chrono::steady_clock::now() - last_input >
                                 std::chrono::milliseconds{25}) {
       const InputOutcome flushed = process_cockpit_escape(state, pending, shown.get());
@@ -372,7 +372,7 @@ int run_monitor(const MonitorOptions& options) {
       full_redraw = true;
     }
 
-    // Replay and pause choose which immutable snapshot is on screen.
+
     if (state.replay && !history.empty()) {
       shown = history.from_back(static_cast<std::size_t>(state.replay_ago));
     } else if (!state.paused) {
@@ -386,13 +386,13 @@ int run_monitor(const MonitorOptions& options) {
       state.replay_age_seconds = 0.0;
     }
 
-    // The inspect drawer reads the selected process's command line on demand:
-    // scanning every cmdline on every detail tick was both expensive and a
-    // privacy surface nobody asked for.
+
+
+
     if (state.drawer == Drawer::Inspect && shown) {
-      // The drawer can inspect the workload selection, a port owner, or the
-      // active disk-I/O culprit; the fetch must follow the same target the
-      // renderer resolves.
+
+
+
       const Pid inspect_target = state.focus == PanelId::Disk
                                    ? state.selected_io_pid
                                    : (state.focus == PanelId::Gpu ? state.selected_gpu_pid
@@ -431,7 +431,7 @@ int run_monitor(const MonitorOptions& options) {
 
     if (state.theme_index != last_theme) {
       last_theme = state.theme_index;
-      has_previous = false;  // a diff cannot repaint colours when cells are equal
+      has_previous = false;
       redraw = true;
       full_redraw = true;
     }
@@ -513,4 +513,4 @@ int run_monitor(const MonitorOptions& options) {
   return 0;
 }
 
-}  // namespace vt
+}

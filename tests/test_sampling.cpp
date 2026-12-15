@@ -40,7 +40,7 @@ CpuTimes ticks(std::uint64_t busy, std::uint64_t idle) {
   return t;
 }
 
-}  // namespace
+}
 
 VT_TEST(collect_populates_sections_on_this_host) {
   Baselines baselines;
@@ -163,8 +163,8 @@ VT_TEST(rate_maths_rejects_reset_and_zero_window) {
   const auto normal = vt::compute_rate(100, 200, 1.0);
   VT_CHECK(normal.has_value());
   VT_CHECK_EQ(*normal, 100.0);
-  VT_CHECK(!vt::compute_rate(200, 100, 1.0).has_value());  // counter reset
-  VT_CHECK(!vt::compute_rate(100, 200, 0.0).has_value());  // no time passed
+  VT_CHECK(!vt::compute_rate(200, 100, 1.0).has_value());
+  VT_CHECK(!vt::compute_rate(100, 200, 0.0).has_value());
   VT_CHECK(!vt::compute_rate(100, 200, -1.0).has_value());
 }
 
@@ -191,11 +191,11 @@ VT_TEST(core_samples_preserve_sparse_indices_and_hotplug) {
   const auto cores = build_core_samples(current, &previous, nullptr, nullptr, nullptr, false);
   VT_CHECK_EQ(cores.size(), std::size_t{3});
   VT_CHECK_EQ(cores[0].index, 0);
-  VT_CHECK_EQ(cores[1].index, 2);  // sparse: not relabelled 1
+  VT_CHECK_EQ(cores[1].index, 2);
   VT_CHECK_EQ(cores[2].index, 3);
   VT_CHECK(cores[0].percent.has_value());
   VT_CHECK_NEAR(*cores[0].percent, 50.0, 1e-9);
-  VT_CHECK(!cores[1].percent.has_value());  // added since the last sample
+  VT_CHECK(!cores[1].percent.has_value());
   VT_CHECK(cores[2].percent.has_value());
   VT_CHECK_NEAR(*cores[2].percent, 100.0, 1e-9);
 
@@ -224,16 +224,16 @@ VT_TEST(core_samples_attach_topology_by_kernel_index) {
   VT_CHECK_EQ(*cores[1].core_id, 3);
   VT_CHECK_NEAR(*cores[1].mhz, 2200.0, 1e-9);
   VT_CHECK_EQ(*cores[1].numa_node, 0);
-  VT_CHECK(!cores[1].in_cpuset);  // 2 is outside the fixture set
+  VT_CHECK(!cores[1].in_cpuset);
   VT_CHECK(cores[0].in_cpuset);
   VT_CHECK_EQ(*cores[2].numa_node, 1);
 
-  // Without a known cpuset no core is marked as excluded.
+
   const auto unknown = build_core_samples(current, nullptr, &info, &numa, &cpuset, false);
   for (const auto& core : unknown) VT_CHECK(core.in_cpuset);
 
-  // Without topology the indices still come from the kernel, and nothing is
-  // invented for package/core.
+
+
   const auto bare = build_core_samples(current, nullptr, nullptr, nullptr, nullptr, false);
   VT_CHECK_EQ(bare[1].index, 2);
   VT_CHECK(!bare[1].package_id.has_value());
@@ -303,7 +303,7 @@ VT_TEST(process_tier_fires_without_quantized_drift_on_jitter) {
 
   const Snapshot s1 = collect(options, baselines);
   VT_CHECK(s1.processes.available());
-  // Simulate 4ms collection jitter so elapsed is 4996ms at the 5s tick.
+
   baselines.processes_at = std::chrono::steady_clock::now() - std::chrono::milliseconds{4996};
   const auto prev_at = baselines.processes_at;
   const Snapshot s2 = collect(options, baselines);

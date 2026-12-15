@@ -45,8 +45,8 @@ void draw_topbar(Frame& frame, const Box& box, const Snapshot& snapshot,
   }
   left.add(diagnosis.label, health_style);
   if (diagnosis.level == HealthLevel::Nominal) {
-    // At narrow widths the verdict is the useful part; a clipped "CPU 9.0% M"
-    // is worse than omitting the optional figures.
+
+
     if (box.w >= 100) {
       left.add("  ", muted);
       if (snapshot.cpu.available()) {
@@ -57,9 +57,9 @@ void draw_topbar(Frame& frame, const Box& box, const Snapshot& snapshot,
       }
     }
   }
-  // Right side. Visual order is badges -> PSI -> uptime -> clock; drawing
-  // right-to-left keeps the clock pinned to the far right. PSI and uptime are
-  // shed at the same widths the prototype hides them (.hide-sm/.hide-xs).
+
+
+
   struct Segment {
     std::string text;
     Style style;
@@ -231,8 +231,8 @@ void draw_footer(Frame& frame, const Box& box, const CockpitState& state, bool a
       hints = {{"Tab", "panel"}, {"z", "zoom"}, {"b", "diff"}, {"e", "explain"}};
       break;
     case PanelId::Disk:
-      // [4] storage workbench: the storage tree is one panel, so j/k belongs
-      // to the active-I/O culprit list.
+
+
       hints = {{"Tab", "panel"}, {"j/k", "I/O proc"}, {"x", "signal"}, {"i", "inspect"},
                {"a", "all"}, {"z", "zoom"}, {"e", "explain"}, {"/", "filter"}};
       break;
@@ -271,8 +271,8 @@ void draw_footer(Frame& frame, const Box& box, const CockpitState& state, bool a
       hints.push_back({"/", "filter"});
       break;
   }
-  // The hint region starts after the four workspace tabs. Movement hints stay
-  // pinned at its left edge and help/quit at its right edge; the rest yield.
+
+
   if (box.w < 60) return;
   const int region_x = box.x + (compact_tabs ? 38 : 64);
   std::string primary;
@@ -335,7 +335,7 @@ void draw_xs_summary(Frame& frame, const Box& box, const Snapshot& snapshot, boo
   }
   pen.add(fmt_temp(hottest, ascii), value);
 }
-}  // namespace render_internal
+}
 
 using namespace render_internal;
 
@@ -450,7 +450,7 @@ CockpitPlan plan_cockpit(int width, int height, const Snapshot& snapshot,
     return plan;
   }
 
-  // Workspace 1: Overview.
+
   const auto overview_three_rows = [&] {
     const int cpu_w = (plan.show_gpu && ws.w >= 70) ? (ws.w - 1) * 66 / 100 : ws.w;
     int wanted_top = ws.h * 34 / 100;
@@ -522,7 +522,7 @@ CockpitPlan plan_cockpit(int width, int height, const Snapshot& snapshot,
     }
   };
   const auto overview_xs = [&] {
-    // One summary line, then the workload table.
+
     add(PanelId::Processes, Box{ws.x, ws.y + (ws.h >= 2 ? 1 : 0), ws.w,
                                 std::max(0, ws.h - (ws.h >= 2 ? 1 : 0))});
   };
@@ -546,4 +546,4 @@ CockpitPlan plan_cockpit(int width, int height, const Snapshot& snapshot,
   }
   return plan;
 }
-}  // namespace vt
+}

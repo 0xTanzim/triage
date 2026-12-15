@@ -1,5 +1,5 @@
-// Input state machine: the keymap, modal ownership, Esc precedence, order lock
-// and the safe-signal confirmation. No terminal is involved.
+
+
 #include <memory>
 #include <string>
 #include <string_view>
@@ -27,7 +27,7 @@ struct Driver {
     return process_cockpit_input(state, buffer, &snapshot, plan(), true);
   }
 
-  // A lone Esc is ambiguous until the caller's timeout; this models that path.
+
   InputOutcome esc() {
     std::string buffer(1, '\x1b');
     process_cockpit_input(state, buffer, &snapshot, plan(), true);
@@ -35,7 +35,7 @@ struct Driver {
   }
 };
 
-}  // namespace
+}
 
 VT_TEST(fsm_workspace_keys_reset_zoom_and_focus) {
   Driver d;
@@ -61,7 +61,7 @@ VT_TEST(fsm_tab_cycles_focus_order_and_wraps) {
   VT_CHECK(d.state.focus == PanelId::Thermals);
   d.feed("\t");
   VT_CHECK(d.state.focus == PanelId::Cpu);
-  d.feed("\x1b[Z");  // Shift+Tab
+  d.feed("\x1b[Z");
   VT_CHECK(d.state.focus == PanelId::Thermals);
 }
 
@@ -77,7 +77,7 @@ VT_TEST(fsm_go_jump_reaches_every_panel) {
   d.feed("u");
   VT_CHECK(d.state.focus == PanelId::Gpu);
   d.feed("g");
-  d.feed("x");  // unknown target cancels the jump without changing focus
+  d.feed("x");
   VT_CHECK(!d.state.go_pending);
   VT_CHECK(d.state.focus == PanelId::Gpu);
 }
@@ -88,16 +88,16 @@ VT_TEST(fsm_filter_prompt_owns_its_keys_and_esc_clears) {
   VT_CHECK(d.state.filter_prompt);
   d.feed("CHROME");
   VT_CHECK_EQ(d.state.filter, std::string{"CHROME"});
-  d.feed("2");  // typing, not a workspace switch
+  d.feed("2");
   VT_CHECK_EQ(d.state.filter, std::string{"CHROME2"});
   VT_CHECK_EQ(d.state.workspace, 1);
   d.feed("\x7f");
   VT_CHECK_EQ(d.state.filter, std::string{"CHROME"});
   d.feed("\r");
   VT_CHECK(!d.state.filter_prompt);
-  VT_CHECK_EQ(d.state.filter, std::string{"CHROME"});  // Enter keeps the query
+  VT_CHECK_EQ(d.state.filter, std::string{"CHROME"});
   d.esc();
-  VT_CHECK(d.state.filter.empty());  // Esc outside the prompt clears it
+  VT_CHECK(d.state.filter.empty());
 }
 
 VT_TEST(fsm_filter_prompt_esc_closes_and_clears_in_one_step) {
@@ -119,7 +119,7 @@ VT_TEST(fsm_palette_runs_the_selected_command) {
   d.feed("\r");
   VT_CHECK(!d.state.palette);
   VT_CHECK(d.state.baseline);
-  // Ctrl-P is the same palette.
+
   d.feed("\x10");
   VT_CHECK(d.state.palette);
   d.esc();
@@ -134,7 +134,7 @@ VT_TEST(fsm_help_owns_j_k_and_esc) {
   VT_CHECK_EQ(d.state.overlay_scroll, 3);
   d.feed("u");
   VT_CHECK_EQ(d.state.overlay_scroll, 0);
-  d.feed("?");  // toggles closed
+  d.feed("?");
   VT_CHECK(!d.state.help);
   d.feed("?");
   d.esc();
@@ -164,7 +164,7 @@ VT_TEST(fsm_signal_stop_resume_uses_the_process_state) {
   VT_CHECK(stop.signal->kind == SignalKind::Stop);
   VT_CHECK_EQ(stop.signal->targets.size(), std::size_t{1});
   VT_CHECK_EQ(stop.signal->targets.front().pid.v, 101);
-  // A stopped task gets SIGCONT instead.
+
   auto all = (*d.snapshot.processes)->all;
   for (auto& process : all) {
     if (process.pid.v == 101) process.state_char = 'T';
@@ -187,10 +187,10 @@ VT_TEST(fsm_confirmed_signal_cannot_drift_to_another_process) {
   d.feed("x");
   VT_CHECK(d.state.confirm);
   VT_CHECK_EQ(d.state.signal_pid.v, 101);
-  // The confirmed process disappears while the dialog is open; selection moves
-  // to the first remaining row. The confirm key must not signal that new row.
+
+
   auto all = (*d.snapshot.processes)->all;
-  all.erase(all.begin());  // 101 gone
+  all.erase(all.begin());
   auto summary = std::make_shared<ProcessSummary>();
   summary->total = all.size();
   summary->all = std::move(all);
@@ -207,7 +207,7 @@ VT_TEST(fsm_recycled_pid_with_a_new_starttime_is_refused) {
   Driver d;
   d.feed("x");
   auto all = (*d.snapshot.processes)->all;
-  all[0].starttime = 2000;  // same pid, different process
+  all[0].starttime = 2000;
   auto summary = std::make_shared<ProcessSummary>();
   summary->total = all.size();
   summary->all = std::move(all);
@@ -221,7 +221,7 @@ VT_TEST(fsm_recycled_pid_with_a_new_starttime_is_refused) {
 VT_TEST(fsm_kernel_threads_are_not_signal_targets) {
   Driver d;
   d.state.show_kernel = true;
-  d.state.selected_pid = Pid{104};  // the fake kernel thread
+  d.state.selected_pid = Pid{104};
   d.feed("x");
   VT_CHECK(!d.state.confirm);
   VT_CHECK(d.state.toast.find("Kernel threads") != std::string::npos);
@@ -262,7 +262,7 @@ VT_TEST(fsm_replay_and_scrub) {
   d.feed("]");
   VT_CHECK_EQ(d.state.replay_ago, 0);
   d.feed("]");
-  VT_CHECK_EQ(d.state.replay_ago, 0);  // clamped at the live edge
+  VT_CHECK_EQ(d.state.replay_ago, 0);
   d.feed("p");
   VT_CHECK(!d.state.replay);
 }
@@ -290,7 +290,7 @@ VT_TEST(fsm_sort_key_cycles_columns_and_direction) {
   VT_CHECK(d.state.sort_descending);
   d.feed("s");
   VT_CHECK(d.state.sort == SortColumn::Pid);
-  VT_CHECK(!d.state.sort_descending);  // identifiers default ascending
+  VT_CHECK(!d.state.sort_descending);
   d.feed("s");
   VT_CHECK(d.state.sort == SortColumn::Name);
   VT_CHECK(!d.state.sort_descending);
@@ -300,7 +300,7 @@ VT_TEST(fsm_navigation_locks_the_visible_order) {
   Driver d;
   VT_CHECK_EQ(d.state.selected_pid.v, 101);
   d.feed("j");
-  VT_CHECK_EQ(d.state.selected_pid.v, 102);  // chrome group
+  VT_CHECK_EQ(d.state.selected_pid.v, 102);
   VT_CHECK(d.state.order_locked);
   VT_CHECK_EQ(d.state.locked_order.size(), std::size_t{3});
   d.esc();
@@ -311,11 +311,11 @@ VT_TEST(fsm_navigation_locks_the_visible_order) {
 VT_TEST(fsm_esc_precedence_modal_before_lock_before_zoom) {
   Driver d;
   d.state.zoom = PanelId::Processes;
-  d.feed("j");  // lock
+  d.feed("j");
   VT_CHECK(d.state.order_locked);
   d.esc();
   VT_CHECK(!d.state.order_locked);
-  VT_CHECK(d.state.zoom == PanelId::Processes);  // zoom survives the first Esc
+  VT_CHECK(d.state.zoom == PanelId::Processes);
   d.esc();
   VT_CHECK(d.state.zoom == PanelId::Canvas);
 }
@@ -349,12 +349,12 @@ VT_TEST(fsm_cpu_navigation_and_view_cycle_only_for_high_core) {
   d.feed("h");
   VT_CHECK_EQ(d.state.selected_core, 0);
   d.feed("h");
-  VT_CHECK_EQ(d.state.selected_core, 7);  // wraps
-  // 8 threads: [ ] must not cycle CPU views (there are no hidden cores).
+  VT_CHECK_EQ(d.state.selected_core, 7);
+
   const CpuView before = d.state.cpu_view;
   d.feed("[");
   VT_CHECK(d.state.cpu_view == before);
-  // 32 threads: [ ] cycles heatmap -> table.
+
   d.snapshot = fake_snapshot(32);
   d.feed("]");
   VT_CHECK(d.state.cpu_view == CpuView::Grid);
@@ -384,9 +384,9 @@ VT_TEST(fsm_arrows_move_the_focused_panel) {
   VT_CHECK_EQ(d.state.selected_pid.v, 102);
   d.feed("\x1b[A");
   VT_CHECK_EQ(d.state.selected_pid.v, 101);
-  d.feed("\x1b[F");  // End
+  d.feed("\x1b[F");
   VT_CHECK_EQ(d.state.selected_pid.v, 105);
-  d.feed("\x1b[H");  // Home
+  d.feed("\x1b[H");
   VT_CHECK_EQ(d.state.selected_pid.v, 101);
 }
 
@@ -399,13 +399,13 @@ VT_TEST(fsm_mouse_selects_rows_and_sorts_from_the_header) {
   }
   VT_CHECK(processes != nullptr);
   const int x = processes->box.x + 3;
-  // Click the second data row: chrome (102).
+
   std::string click = "\x1b[<0;" + std::to_string(x + 1) + ";" +
                       std::to_string(processes->box.y + 3 + 1) + "M";
   d.feed(click);
   VT_CHECK_EQ(d.state.selected_pid.v, 102);
 
-  // Click the MEM header: it must select Memory descending.
+
   const int area_width = processes->box.w - 4;
   const int name_width = std::max(8, area_width - 52);
   const int state_start = 9 + name_width + 2;
@@ -415,7 +415,7 @@ VT_TEST(fsm_mouse_selects_rows_and_sorts_from_the_header) {
   d.feed(header);
   VT_CHECK(d.state.sort == SortColumn::Memory);
   VT_CHECK(d.state.sort_descending);
-  VT_CHECK(!d.state.order_locked);  // a deliberate sort releases the lock
+  VT_CHECK(!d.state.order_locked);
 }
 
 VT_TEST(fsm_mouse_wheel_moves_selection) {
@@ -429,14 +429,14 @@ VT_TEST(fsm_mouse_wheel_moves_selection) {
   std::string wheel = "\x1b[<65;" + std::to_string(processes->box.x + 3) + ";" +
                       std::to_string(processes->box.y + 5) + "M";
   d.feed(wheel);
-  VT_CHECK_EQ(d.state.selected_pid.v, 105);  // +3 rows, clamped at the end
+  VT_CHECK_EQ(d.state.selected_pid.v, 105);
 }
 
 VT_TEST(fsm_quit_keys) {
   Driver d;
   VT_CHECK(d.feed("q").quit);
   Driver c;
-  VT_CHECK(c.feed("\x03").quit);  // Ctrl-C
+  VT_CHECK(c.feed("\x03").quit);
 }
 
 VT_TEST(fsm_focus_culprit_selects_the_diagnosed_pid) {
@@ -450,7 +450,7 @@ VT_TEST(fsm_focus_culprit_selects_the_diagnosed_pid) {
   d.feed("f");
   VT_CHECK_EQ(d.state.workspace, 1);
   VT_CHECK(d.state.focus == PanelId::Processes);
-  VT_CHECK_EQ(d.state.selected_pid.v, 102);  // largest RSS (chrome)
+  VT_CHECK_EQ(d.state.selected_pid.v, 102);
   VT_CHECK(d.state.toast.find("Focused culprit") != std::string::npos);
 }
 
@@ -466,7 +466,7 @@ VT_TEST(fsm_focus_culprit_resolves_collapsed_group_leader_on_tie) {
   w1.rss = Bytes{32ULL * 1024 * 1024};
   ProcessSample w2 = w1;
   w2.pid = Pid{5002};
-  w2.rss = Bytes{128ULL * 1024 * 1024};  // larger RSS becomes group leader
+  w2.rss = Bytes{128ULL * 1024 * 1024};
   all.push_back(w1);
   all.push_back(w2);
   auto summary = std::make_shared<ProcessSummary>();
@@ -495,7 +495,7 @@ VT_TEST(fsm_incomplete_escape_is_left_for_the_timeout) {
   const InputOutcome out =
       process_cockpit_input(d.state, lone, &d.snapshot, d.plan(), true);
   VT_CHECK(!out.redraw);
-  VT_CHECK_EQ(lone.size(), std::size_t{1});  // not consumed as an Escape yet
+  VT_CHECK_EQ(lone.size(), std::size_t{1});
   const InputOutcome flushed = process_cockpit_escape(d.state, lone, &d.snapshot);
   VT_CHECK(flushed.redraw);
   VT_CHECK(!d.state.filter_prompt);
@@ -513,14 +513,14 @@ VT_TEST(fsm_core_selection_uses_kernel_indexes_not_array_positions) {
   d.state.focus = PanelId::Cpu;
   d.state.selected_core = 0;
   d.feed("l");
-  VT_CHECK_EQ(d.state.selected_core, 2);  // kernel index 2, not position 1
+  VT_CHECK_EQ(d.state.selected_core, 2);
   d.feed("l");
   VT_CHECK_EQ(d.state.selected_core, 3);
   d.feed("l");
-  VT_CHECK_EQ(d.state.selected_core, 0);  // wraps by position
+  VT_CHECK_EQ(d.state.selected_core, 0);
   d.feed("h");
   VT_CHECK_EQ(d.state.selected_core, 3);
-  d.state.selected_core = 1;  // an offline CPU
+  d.state.selected_core = 1;
   ensure_core_selection(d.state, d.snapshot);
   VT_CHECK_EQ(d.state.selected_core, 0);
 }
@@ -536,7 +536,7 @@ VT_TEST(fsm_mouse_click_uses_the_rendered_viewport) {
   summary->all = std::move(all);
   d.snapshot.processes =
       Metric<std::shared_ptr<const ProcessSummary>>::ok(summary, kFakeSource);
-  d.state.selected_pid = Pid{229};  // last row: the list must have scrolled
+  d.state.selected_pid = Pid{229};
   const CockpitPlan plan = d.plan();
   const PanelRegion* processes = nullptr;
   for (const auto& region : plan.regions) {
@@ -568,18 +568,18 @@ VT_TEST(fsm_port_navigation_stays_inside_the_filtered_panel) {
   d.state.workspace = 4;
   d.state.focus = PanelId::Ports;
   d.state.filter = "3000";
-  d.state.selected_pid = Pid{101};  // filtered out
+  d.state.selected_pid = Pid{101};
   d.feed("j");
-  VT_CHECK_EQ(d.state.selected_pid.v, 102);  // chrome owns :3000
+  VT_CHECK_EQ(d.state.selected_pid.v, 102);
 }
 
 VT_TEST(fsm_sigkill_requires_shift_and_is_not_a_movement_key) {
   Driver d;
   d.feed("x");
   VT_CHECK(d.state.confirm);
-  const InputOutcome lower = d.feed("k");  // movement/sort context, not SIGKILL
+  const InputOutcome lower = d.feed("k");
   VT_CHECK(!lower.signal.has_value());
-  VT_CHECK(d.state.confirm);  // dialog stays open
+  VT_CHECK(d.state.confirm);
   const InputOutcome upper = d.feed("K");
   VT_CHECK(upper.signal.has_value());
   VT_CHECK(upper.signal->kind == SignalKind::Kill);
@@ -589,7 +589,7 @@ VT_TEST(fsm_signal_refuses_a_selection_hidden_by_the_filter) {
   Driver d;
   d.state.focus = PanelId::Processes;
   d.state.filter = "chrome";
-  d.state.selected_pid = Pid{101};  // alpha is filtered out
+  d.state.selected_pid = Pid{101};
   d.feed("x");
   VT_CHECK(!d.state.confirm);
   VT_CHECK(d.state.toast.find("visible") != std::string::npos);
@@ -601,14 +601,14 @@ VT_TEST(fsm_palette_arrows_move_the_visible_selection) {
   d.feed("\x1b[B");
   VT_CHECK_EQ(d.state.palette_index, 1);
   d.feed("\r");
-  VT_CHECK(d.state.baseline);  // second command: Toggle baseline diff
+  VT_CHECK(d.state.baseline);
   Driver filtered;
   filtered.feed(":");
   filtered.feed("toggle");
   filtered.feed("\x1b[B");
   VT_CHECK_EQ(filtered.state.palette_index, 1);
   filtered.feed("\r");
-  VT_CHECK(filtered.state.replay);  // Toggle time-travel replay
+  VT_CHECK(filtered.state.replay);
 }
 
 VT_TEST(fsm_palette_with_no_match_closes_without_running_anything) {
@@ -623,7 +623,7 @@ VT_TEST(fsm_palette_with_no_match_closes_without_running_anything) {
 
 VT_TEST(fsm_unknown_csi_is_consumed_not_a_permanent_wedge) {
   Driver d;
-  d.feed("\x1b[?1006;1$y");  // late DECRPM mouse reply
+  d.feed("\x1b[?1006;1$y");
   VT_CHECK(d.feed("q").quit);
 }
 
@@ -633,16 +633,16 @@ VT_TEST(fsm_incomplete_csi_resyncs_after_the_escape_timeout) {
   const InputOutcome pending =
       process_cockpit_input(d.state, buffer, &d.snapshot, d.plan(), true);
   VT_CHECK(!pending.quit);
-  VT_CHECK_EQ(buffer.size(), std::size_t{2});  // waiting for a final byte
+  VT_CHECK_EQ(buffer.size(), std::size_t{2});
   const InputOutcome flushed = process_cockpit_escape(d.state, buffer, &d.snapshot);
   VT_CHECK(flushed.redraw);
   VT_CHECK(buffer.empty());
-  VT_CHECK(d.feed("q").quit);  // the parser is usable again
+  VT_CHECK(d.feed("q").quit);
 }
 
 VT_TEST(fsm_partial_mouse_sequence_does_not_wedge) {
   Driver d;
-  d.feed("\x1b[<0;10;5");  // missing final byte
+  d.feed("\x1b[<0;10;5");
   d.feed("M");
   VT_CHECK(d.feed("?").redraw);
   VT_CHECK(d.state.help);
@@ -653,23 +653,23 @@ VT_TEST(fsm_partial_mouse_sequence_does_not_wedge) {
 VT_TEST(fsm_lens_chords_and_arrows_leave_tab_alone) {
   Driver d;
   d.state.focus = PanelId::Processes;
-  d.feed("\x1b[C");  // Right: next lens
+  d.feed("\x1b[C");
   VT_CHECK(d.state.lens == Lens::Services);
-  d.feed("H");  // previous lens
+  d.feed("H");
   VT_CHECK(d.state.lens == Lens::Apps);
-  d.feed("L");  // next lens
+  d.feed("L");
   VT_CHECK(d.state.lens == Lens::Services);
-  d.feed("\x1b[D");  // Left: previous lens
+  d.feed("\x1b[D");
   VT_CHECK(d.state.lens == Lens::Apps);
   d.feed("\t");
-  VT_CHECK(d.state.focus != PanelId::Processes);  // Tab still cycles outer panels
+  VT_CHECK(d.state.focus != PanelId::Processes);
 }
 
 VT_TEST(fsm_apps_enter_h_l_expand_and_collapse) {
   Driver d;
   d.state.focus = PanelId::Processes;
   d.state.lens = Lens::Apps;
-  d.state.selected_pid = Pid{102};  // chrome group leader
+  d.state.selected_pid = Pid{102};
   d.feed("\r");
   VT_CHECK_EQ(d.state.expanded_apps.size(), std::size_t{1});
   VT_CHECK_EQ(d.state.expanded_apps.front(), std::string{"chrome"});
@@ -696,7 +696,7 @@ VT_TEST(fsm_port_rows_are_keyed_by_pid_and_port) {
   d.feed("j");
   VT_CHECK_EQ(d.state.selected_pid.v, 101);
   VT_CHECK_EQ(d.state.selected_port, 8081);
-  // Rows are port-sorted, so :3000 (chrome) is above alpha's :8080/:8081.
+
   d.feed("k");
   VT_CHECK_EQ(d.state.selected_pid.v, 101);
   VT_CHECK_EQ(d.state.selected_port, 8080);
@@ -749,8 +749,8 @@ VT_TEST(fsm_ports_workspace_cycles_lenses_and_reveals_hidden) {
   VT_CHECK(d.state.show_hidden);
   d.feed("a");
   VT_CHECK(!d.state.show_hidden);
-  // Interface rows are not processes: neither inspect nor Smart Free may
-  // resolve a stale port/process behind them.
+
+
   d.state.port_lens = PortLens::Ifaces;
   d.feed("x");
   VT_CHECK(!d.state.confirm);
@@ -784,8 +784,8 @@ VT_TEST(fsm_smart_free_captures_the_port_and_managed_commands) {
   VT_CHECK_EQ(copy.copy_text, std::string{"sudo systemctl stop web.service"});
   VT_CHECK(!d.state.confirm);
 
-  // The confirmation must deliver the socket that was open when x was pressed,
-  // even if selection state has moved on before the second key.
+
+
   d.feed("x");
   d.state.selected_port = 9999;
   const InputOutcome managed_t = d.feed("t");
@@ -840,8 +840,8 @@ VT_TEST(fsm_smart_free_walks_to_the_watcher_but_counts_owner_children) {
   d.feed("x");
   VT_CHECK(d.state.confirm);
   VT_CHECK_EQ(d.state.signal_children, 1);
-  // The tree includes the watcher (npm), the owner, its child, and the
-  // watcher's other child; child_count still reports only the owner's child.
+
+
   VT_CHECK_EQ(d.state.signal_tree.size(), std::size_t{4});
   const InputOutcome request = d.feed("t");
   VT_CHECK(request.signal.has_value());
@@ -915,7 +915,7 @@ VT_TEST(fsm_ensure_selection_reanchors_hidden_app_child) {
   auto all = (*d.snapshot.processes)->all;
   ProcessSample child = all[1];
   child.pid = Pid{202};
-  child.name = all[0].name;  // same app group as all[0] (higher CPU leader)
+  child.name = all[0].name;
   child.cpu_percent = 1.0;
   all.push_back(child);
   auto summary = std::make_shared<ProcessSummary>();

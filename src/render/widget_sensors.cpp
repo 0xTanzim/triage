@@ -62,7 +62,7 @@ void render_thermals(Frame& frame, const Box& box, const Snapshot& snapshot,
         found->warn = found->warn || temp.warn;
       }
     }
-    // One row for the cooling group: the fastest fan is the useful summary.
+
     if (!snapshot.sensors->fans.empty()) {
       const auto fan = std::max_element(
           snapshot.sensors->fans.begin(), snapshot.sensors->fans.end(),
@@ -81,9 +81,9 @@ void render_thermals(Frame& frame, const Box& box, const Snapshot& snapshot,
                                static_cast<double>(fan->rpm), false, fan_stopped_hot});
     }
   }
-  // NVIDIA temperatures live behind NVML, not hwmon. Merge them into the GPU
-  // rollup so the thermal panel is complete even when the vendor driver does
-  // not expose a temperature sensor through /sys/class/hwmon.
+
+
+
   if (snapshot.gpus.available()) {
     for (const auto& gpu : *snapshot.gpus) {
       if (!gpu.temp_celsius.has_value()) continue;
@@ -315,7 +315,7 @@ void render_sensor_matrix(Frame& frame, const Box& box, const Snapshot& snapshot
       area.h >= 12 &&
       (!snapshot.sensors->power_rails.empty() || snapshot.sensors->battery.has_value() ||
        snapshot.sensors->cpu_policy.has_value());
-  const int strip_rows = has_strip ? 4 : 0;  // 1 separator + up to 3 telemetry lines
+  const int strip_rows = has_strip ? 4 : 0;
   const int table_h = std::max(2, area.h - strip_rows);
 
   const bool show_peak = area.w >= 62;
@@ -323,7 +323,7 @@ void render_sensor_matrix(Frame& frame, const Box& box, const Snapshot& snapshot
   const bool show_min = area.w >= 82;
   const int group_w = std::clamp(area.w / 9, 6, 9);
   const int curr_w = area.w >= 64 ? 10 : 8;
-  // group + gap + name + gap + curr + optional min/peak/crit + "  STATUS"
+
   const int fixed = group_w + 1 + curr_w + 1 + (show_min ? 8 : 0) + (show_peak ? 8 : 0) +
                     (show_crit ? 8 : 0) + 8;
   const int name_w = std::max(8, area.w - fixed);
@@ -435,4 +435,4 @@ void render_sensor_matrix(Frame& frame, const Box& box, const Snapshot& snapshot
     put(frame, area.x, sy++, area.w, c_line, make_style(ColorRole::Dim), ascii);
   }
 }
-}  // namespace vt::render_internal
+}

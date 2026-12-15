@@ -31,4 +31,4 @@ BatteryReading read_battery(std::string_view base, std::string_view name);
 Metric<std::vector<TcpSocket>> read_socket_table();
 Metric<SocketSummary> read_socket_table_summary(bool include_active);
 
-}  // namespace vt::linux_sources::detail
+}

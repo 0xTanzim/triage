@@ -1,6 +1,6 @@
 #pragma once
-// procfs access through a held directory descriptor, so a recycled PID cannot
-// be read through a stale path.
+
+
 #include <dirent.h>
 
 #include <memory>
@@ -36,4 +36,4 @@ using UniqueDir = std::unique_ptr<DIR, DirCloser>;
 [[nodiscard]] std::vector<Pid> enumerate_pids();
 #endif
 
-}  // namespace vt::platform
+}

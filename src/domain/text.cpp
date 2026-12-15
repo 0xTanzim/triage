@@ -9,7 +9,7 @@ bool in_range(char32_t cp, char32_t lo, char32_t hi) { return cp >= lo && cp <= 
 
 bool is_continuation(unsigned char b) { return (b & 0xC0U) == 0x80U; }
 
-}  // namespace
+}
 
 Utf8Unit decode_at(std::string_view s, std::size_t i) {
   Utf8Unit out{};
@@ -64,7 +64,7 @@ Utf8Unit decode_at(std::string_view s, std::size_t i) {
 
 int cp_width(char32_t cp) {
   if (cp == 0) return 0;
-  // zero width: combining marks, joiners, variation selectors, BOM
+
   if (in_range(cp, 0x0300, 0x036F) || in_range(cp, 0x0483, 0x0489) ||
       in_range(cp, 0x0591, 0x05BD) || in_range(cp, 0x0610, 0x061A) ||
       in_range(cp, 0x064B, 0x065F) || cp == 0x0670 ||
@@ -76,7 +76,7 @@ int cp_width(char32_t cp) {
       cp == 0xFE0E || cp == 0xFE0F) {
     return 0;
   }
-  // East Asian wide / fullwidth and emoji
+
   if (in_range(cp, 0x1100, 0x115F) || in_range(cp, 0x2E80, 0x303E) ||
       in_range(cp, 0x3041, 0x33FF) || in_range(cp, 0x3400, 0x4DBF) ||
       in_range(cp, 0x4E00, 0x9FFF) || in_range(cp, 0xA000, 0xA4CF) ||
@@ -88,7 +88,7 @@ int cp_width(char32_t cp) {
       in_range(cp, 0x20000, 0x3FFFD)) {
     return 2;
   }
-  if (in_range(cp, 0x00A0, 0x00A0)) return 1;  // NBSP occupies one cell
+  if (in_range(cp, 0x00A0, 0x00A0)) return 1;
   return 1;
 }
 
@@ -143,7 +143,7 @@ std::string truncate_to_width(std::string_view s, int width,
   const int ellipsis_width = display_width(ellipsis);
   const int target = width - ellipsis_width;
   if (target <= 0) {
-    // Not enough room even for the ellipsis: hard-truncate by cells.
+
     std::string out;
     int used = 0;
     std::size_t i = 0;
@@ -195,4 +195,4 @@ bool contains_icase(std::string_view haystack, std::string_view needle) {
   return false;
 }
 
-}  // namespace vt
+}

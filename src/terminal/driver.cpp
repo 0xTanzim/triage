@@ -16,9 +16,9 @@
 namespace vt {
 namespace {
 
-// OSC 52 requires the payload in base64. The alphabet and padding are fixed by
-// RFC 4648; keeping the encoder here avoids a dependency for the one explicit
-// copy action in the product.
+
+
+
 std::string base64_encode(std::string_view text) {
   static constexpr std::string_view kAlphabet =
       "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -68,11 +68,11 @@ void append_cup(std::string& out, int x, int y) {
 
 void append_color(std::string& out, const Theme& theme, const Capabilities& caps,
                   ColorRole role, bool foreground) {
-  // The dashboard owns its canvas: a default background means the theme's
-  // declared background, not the terminal's. Contrast is therefore a property
-  // of the theme alone, and the tests can hold every text role to it. Without
-  // this mapping the body text would be written in the theme's light text
-  // colour straight onto whatever background the terminal happens to have.
+
+
+
+
+
   if (!foreground && role == ColorRole::Default) role = ColorRole::Canvas;
   switch (caps.color) {
     case ColorDepth::None:
@@ -109,7 +109,7 @@ void append_style(std::string& out, const Theme& theme, const Capabilities& caps
   append_color(out, theme, caps, style.bg, false);
 }
 
-}  // namespace
+}
 
 std::string encode_style(const Theme& theme, const Capabilities& caps, Style style) {
   std::string out;
@@ -151,7 +151,7 @@ void render_frame_into(const Frame& frame, const Frame* previous, const Capabili
   for (int y = 0; y < h; ++y) {
     const Cell* cur_row = frame.row_data(y);
     const Cell* prev_row = has_prev ? previous->row_data(y) : nullptr;
-    const int row_limit = (y == h - 1) ? (w - 1) : w;  // never write the bottom-right cell
+    const int row_limit = (y == h - 1) ? (w - 1) : w;
     int x = 0;
     while (x < row_limit) {
       if (prev_row != nullptr && cur_row[x] == prev_row[x]) {
@@ -256,7 +256,7 @@ bool try_native_clipboard(std::string_view text) {
   return false;
 }
 
-}  // namespace
+}
 
 bool copy_to_clipboard(int fd, std::string_view text) {
   if (text.empty()) return true;
@@ -269,10 +269,10 @@ bool copy_to_clipboard(int fd, std::string_view text) {
   sequence.reserve(text.size() * 4 / 3 + 8);
   sequence.append("\x1b]52;c;");
   sequence.append(base64_encode(text));
-  sequence.push_back('\a');  // BEL terminates the OSC string; terminals accept it
+  sequence.push_back('\a');
   const bool osc_ok = write_all(fd, sequence);
   const bool native_ok = (::isatty(fd) == 1) && try_native_clipboard(text);
   return native_ok || osc_ok;
 }
 
-}  // namespace vt
+}

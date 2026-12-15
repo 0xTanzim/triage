@@ -69,7 +69,6 @@ def main() -> int:
                     os.read(fd, 65536)
                 except OSError:
                     break
-            # Detect early exit without blocking the drain loop.
             try:
                 wpid, status = os.waitpid(pid, os.WNOHANG)
             except ChildProcessError:
@@ -111,7 +110,6 @@ def main() -> int:
         return 0
     if os.WIFEXITED(child_status):
         code = os.WEXITSTATUS(child_status)
-        # Intentional deadline shutdown via SIGTERM is success for the holder.
         return 0 if code in (0, 143) else code
     if os.WIFSIGNALED(child_status):
         sig = os.WTERMSIG(child_status)

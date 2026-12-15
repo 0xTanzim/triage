@@ -55,4 +55,4 @@ void attach_core_temps(Snapshot& s);
 void collect_sensors(Snapshot& s, Baselines& baselines, std::chrono::steady_clock::time_point now,
                      bool due);
 
-}  // namespace vt::collect_internal
+}

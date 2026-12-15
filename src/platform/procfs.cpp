@@ -19,7 +19,7 @@ bool numeric_name(const char* name) {
   return true;
 }
 
-}  // namespace
+}
 
 UniqueFd open_proc_dir() {
   return UniqueFd(::open("/proc", O_RDONLY | O_DIRECTORY | O_CLOEXEC));
@@ -43,7 +43,7 @@ Result<std::string> read_proc_entry(int dirfd, std::string_view name, SourceId i
 std::generator<Pid> enumerate_pids() {
   UniqueFd dir(::open("/proc", O_RDONLY | O_DIRECTORY | O_CLOEXEC));
   if (!dir.valid()) co_return;
-  // fdopendir takes ownership only on success; guard owns DIR* thereafter.
+
   UniqueDir guard(::fdopendir(dir.get()));
   if (!guard) co_return;
   dir.release();
@@ -74,4 +74,4 @@ std::vector<Pid> enumerate_pids() {
 }
 #endif
 
-}  // namespace vt::platform
+}

@@ -1,5 +1,5 @@
 #pragma once
-// Tokenising and numeric helpers shared by the parsers. Pure, no I/O.
+
 #include <array>
 #include <charconv>
 #include <cstdint>
@@ -118,4 +118,4 @@ inline std::optional<double> parse_double(std::string_view s) {
   return v;
 }
 
-}  // namespace vt
+}

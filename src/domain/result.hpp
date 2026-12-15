@@ -1,6 +1,6 @@
 #pragma once
-// Result<T>: either a value or a Failure carrying reason, source and detail.
-// Uses std::expected when available and a variant-based fallback otherwise.
+
+
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -30,7 +30,7 @@ struct Failure {
   Availability why{Availability::TransientFailure};
   SourceId source{};
   std::string detail{};
-  int sys_error{0};  // errno, when the failure came from a syscall
+  int sys_error{0};
   ErrorCode code{ErrorCode::None};
   std::string fix_hint{};
 };
@@ -80,4 +80,4 @@ inline FailureBox fail(Availability why, SourceId source, std::string detail = {
 
 #endif
 
-}  // namespace vt
+}

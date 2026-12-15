@@ -13,7 +13,7 @@ std::string enable_sequences(const Capabilities& caps, bool mouse) {
   std::string out;
   if (!caps.is_tty) return out;
   if (caps.alternate_screen) out.append("\x1b[?1049h");
-  out.append("\x1b[?25l");                    // hide cursor
+  out.append("\x1b[?25l");
   if (caps.bracketed_paste) out.append("\x1b[?2004h");
   if (mouse) out.append("\x1b[?1000h\x1b[?1006h");
   return out;
@@ -22,10 +22,10 @@ std::string enable_sequences(const Capabilities& caps, bool mouse) {
 std::string restore_sequences(const Capabilities& caps) {
   std::string out;
   if (!caps.is_tty) return out;
-  out.append("\x1b[?1006l\x1b[?1000l");      // mouse off (harmless if never on)
+  out.append("\x1b[?1006l\x1b[?1000l");
   if (caps.bracketed_paste) out.append("\x1b[?2004l");
-  out.append("\x1b[0m");                      // attributes off
-  out.append("\x1b[?25h");                    // cursor visible
+  out.append("\x1b[0m");
+  out.append("\x1b[?25h");
   if (caps.alternate_screen) out.append("\x1b[?1049l");
   return out;
 }
@@ -63,4 +63,4 @@ TerminalGuard::~TerminalGuard() {
   }
 }
 
-}  // namespace vt
+}

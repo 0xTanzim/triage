@@ -100,10 +100,10 @@ static std::string lower_hex(std::string_view text) {
   return out;
 }
 
-// Marketing names are not in sysfs, but the PCI id database is. Reading it is
-// optional and read-only: when it is absent the caller keeps the vendor name
-// rather than inventing a model. The device sections are large, so the lookup
-// streams until it finds the pair and caches the answer.
+
+
+
+
 std::string pci_device_name(std::string_view vendor_id, std::string_view device_id) {
   const std::string vendor = lower_hex(vendor_id.starts_with("0x") ? vendor_id.substr(2)
                                                                   : vendor_id);
@@ -230,8 +230,8 @@ BatteryReading read_battery(std::string_view base, std::string_view name) {
   }
   const auto charge = read_u64(join_path(base, "charge_now"));
   const auto current = read_u64(join_path(base, "current_now"));
-  // Some batteries expose current/voltage but not power_now. current is in
-  // microamps and voltage in microvolts, so the product is picowatts.
+
+
   if (!b.power_watts.has_value()) {
     if (current && voltage && *current > 0 && *voltage > 0) {
       b.power_watts =
@@ -248,8 +248,8 @@ BatteryReading read_battery(std::string_view base, std::string_view name) {
   return b;
 }
 
-// One read of the four kernel socket tables. Both public adapters use it so
-// the listening filter cannot drift from the full state view.
+
+
 Metric<std::vector<TcpSocket>> read_socket_table() {
   constexpr std::size_t kMaxSocketBytes = 32U << 20;
   thread_local std::string scratch;
@@ -293,7 +293,7 @@ Metric<SocketSummary> read_socket_table_summary(bool include_active) {
   }
   return Metric<SocketSummary>::ok(std::move(out), kSockets);
 }
-}  // namespace detail
+}
 
 using namespace detail;
 
@@ -309,8 +309,8 @@ bool should_skip_nvml_for_d3cold(const std::vector<GpuInfo>& drm_gpus, bool deta
 }
 
 Metric<std::vector<GpuInfo>> gpus(bool detailed) {
-  // NVML owns NVIDIA telemetry when it is installed; DRM still supplies the
-  // Intel/AMD adapters and remains the only source when NVML is absent.
+
+
   auto drm = gpus_at("/sys");
   if (drm.available() && should_skip_nvml_for_d3cold(*drm, detailed)) {
     return drm;
@@ -368,8 +368,8 @@ Metric<EnvironmentInfo> environment_at(std::string_view proc_root,
     if (!info.container) scan_cgroup_markers(*self_cgroup);
   }
   if (!info.container) {
-    // cgroupns=private hides runtime paths in /proc/1/cgroup (reads "0::/");
-    // check mountinfo and standard container marker files too.
+
+
     if (const auto mountinfo = read_text(join_path(proc_root, "/1/mountinfo"))) {
       saw_evidence = true;
       for (const std::string_view marker : {"/docker/", "/containerd/", "/podman/", "/kubepods/"}) {
@@ -435,8 +435,8 @@ Metric<EnvironmentInfo> environment_at(std::string_view proc_root,
     }
   }
 
-  // Resolve self cgroup subpath first so cgroupns=host, Kubernetes pods, and
-  // systemd-run slices pick up their own quota before falling back to root.
+
+
   std::string self_v2_subpath;
   if (self_cgroup) {
     for (const auto line : split_lines(*self_cgroup)) {
@@ -492,8 +492,8 @@ Metric<EnvironmentInfo> environment_at(std::string_view proc_root,
     info.cgroup_cpu_limit = root_cpu_lim;
   }
 
-  // "bare metal" is a conclusion, not a default. If the sources that would
-  // support it could not be read at all, say so instead of inventing it.
+
+
   if (!saw_evidence) {
     return Metric<EnvironmentInfo>::absent(Availability::TransientFailure, kEnvironment);
   }
@@ -510,4 +510,4 @@ Metric<EnvironmentInfo> environment_at(std::string_view proc_root,
   return Metric<EnvironmentInfo>::ok(std::move(info), kEnvironment);
 }
 
-}  // namespace vt::linux_sources
+}

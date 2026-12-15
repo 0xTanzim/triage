@@ -1,6 +1,6 @@
 #pragma once
-// The v2 command line: a full-screen monitor plus help/version. No
-// subcommands, no config file, no batch mode.
+
+
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -30,10 +30,10 @@ struct Parsed {
 
 [[nodiscard]] Parsed parse_args(int argc, char** argv, bool stdout_is_tty);
 
-// "250ms".."10s" -> milliseconds. Nullopt for anything outside the supported
-// range or with a malformed suffix.
+
+
 [[nodiscard]] std::optional<std::int64_t> parse_interval_ms(std::string_view text);
 
 [[nodiscard]] std::string usage_text();
 
-}  // namespace vt
+}

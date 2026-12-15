@@ -32,7 +32,7 @@ bool starts_with(std::string_view buffer, std::size_t at, std::string_view prefi
 void handle_char(CockpitState& state, char key, const Snapshot* shown, const CockpitPlan& plan,
                  InputOutcome& result) {
   const unsigned char byte = static_cast<unsigned char>(key);
-  if (byte == 3) {  // Ctrl-C
+  if (byte == 3) {
     result.quit = true;
     return;
   }
@@ -42,7 +42,7 @@ void handle_char(CockpitState& state, char key, const Snapshot* shown, const Coc
       state.filter_prompt = false;
     } else if (key == 127 || key == 8) {
       if (!state.filter.empty()) state.filter.pop_back();
-    } else if (byte == 21) {  // Ctrl-U clears the prompt
+    } else if (byte == 21) {
       state.filter.clear();
     } else if (byte >= 0x20 && byte < 0x7f) {
       state.filter.push_back(key);
@@ -132,7 +132,7 @@ void handle_char(CockpitState& state, char key, const Snapshot* shown, const Coc
         request = SignalRequest{owner_targets(), SignalKind::Terminate, state.signal_port,
                                 false, state.signal_udp};
       }
-    } else if (key == 'K') {  // Shift+K: SIGKILL is never on a movement key
+    } else if (key == 'K') {
       request = SignalRequest{state.signal_tree, SignalKind::Kill,
                               state.signal_free_port ? state.signal_port
                                                      : std::uint16_t{0},
@@ -143,7 +143,7 @@ void handle_char(CockpitState& state, char key, const Snapshot* shown, const Coc
       request = SignalRequest{owner_targets(), SignalKind::Terminate, state.signal_port,
                               false, state.signal_udp};
     } else if (key == 's' && !state.signal_free_port) {
-      // Freeze a running process, resume a stopped one.
+
       bool stopped = false;
       for (const auto& process : (*shown->processes)->all) {
         if (process.pid.v == state.signal_owner_pid.v &&
@@ -192,13 +192,13 @@ void handle_char(CockpitState& state, char key, const Snapshot* shown, const Coc
     return;
   }
 
-  // Global shortcuts.
-  if (byte == 6) {  // Ctrl-F
+
+  if (byte == 6) {
     state.filter_prompt = true;
     result.redraw = true;
     return;
   }
-  if (byte == 16) {  // Ctrl-P
+  if (byte == 16) {
     state.palette = true;
     state.palette_query.clear();
     state.palette_index = 0;
@@ -263,8 +263,8 @@ void handle_char(CockpitState& state, char key, const Snapshot* shown, const Coc
     case '\r':
     case '\n':
       if (state.focus == PanelId::Processes) {
-        // Apps is the only lens with a hierarchy to expand. Enter on a group
-        // toggles it; Enter on a process opens Inspect.
+
+
         if (state.lens == Lens::Apps && shown != nullptr) {
           const auto rows = build_process_rows(*shown, state);
           const auto selected = std::find_if(rows.begin(), rows.end(), [&state](const ProcRow& row) {
@@ -328,8 +328,8 @@ void handle_char(CockpitState& state, char key, const Snapshot* shown, const Coc
       result.redraw = true;
       return;
     case 's':
-      // The port table is ordered by port number and the tree by hierarchy;
-      // sorting either by a column would make it jump without adding value.
+
+
       if (state.focus == PanelId::Processes && state.lens != Lens::Ports &&
           state.lens != Lens::Tree) {
         const int count = 7;
@@ -358,8 +358,8 @@ void handle_char(CockpitState& state, char key, const Snapshot* shown, const Coc
       return;
     case 'H':
     case 'L':
-      // Shift+H/L are the second lens chord, alongside [ and ]. They never
-      // move focus: Tab/Shift+Tab owns outer-panel cycling.
+
+
       if (state.focus == PanelId::Processes) {
         switch_lens(state, shown, key == 'L' ? 1 : -1);
       } else if (state.focus == PanelId::Ports) {
@@ -368,9 +368,9 @@ void handle_char(CockpitState& state, char key, const Snapshot* shown, const Coc
       result.redraw = true;
       return;
     case 'a':
-      // Reveal hidden OS plumbing, ephemeral ports, virtual interfaces,
-      // /boot/loop mounts and unmounted partitions. This is the one toggle
-      // shared by the [4] workbench and the Workloads Ports lens.
+
+
+
       if (state.focus == PanelId::Disk || state.focus == PanelId::Ports ||
           state.focus == PanelId::Network ||
           (state.focus == PanelId::Processes && state.lens == Lens::Ports)) {
@@ -444,8 +444,8 @@ void handle_arrow(CockpitState& state, const Snapshot* shown, char code, InputOu
       if (state.focus == PanelId::Cpu) {
         move_core_selection(state, shown, 1);
       } else if (state.focus == PanelId::Processes) {
-        // Outside the 2D core grid, Left/Right cycle the Workloads lens. Row
-        // movement stays on Up/Down and j/k, so the two axes never collide.
+
+
         switch_lens(state, shown, 1);
       } else if (state.focus == PanelId::Ports) {
         cycle_port_lens(state, shown, 1);
@@ -516,7 +516,7 @@ void handle_mouse(CockpitState& state, std::string_view sequence, const Snapshot
       result.redraw = true;
       return;
     }
-    const int content_y = region->box.y + 2;  // border + table header
+    const int content_y = region->box.y + 2;
     if (row >= content_y) {
       const auto rows = port_table ? build_port_rows(*shown, state)
                                    : build_process_rows(*shown, state);
@@ -541,7 +541,7 @@ void handle_mouse(CockpitState& state, std::string_view sequence, const Snapshot
   }
   result.redraw = true;
 }
-}  // namespace
+}
 
 InputOutcome process_cockpit_input(CockpitState& state, std::string& buffer,
                                    const Snapshot* shown, const CockpitPlan& plan,
@@ -576,7 +576,7 @@ InputOutcome process_cockpit_input(CockpitState& state, std::string& buffer,
           continue;
         }
         if (i + 2 >= buffer.size()) break;
-        if (buffer[i + 2] == 'Z') {  // Shift+Tab
+        if (buffer[i + 2] == 'Z') {
           move_focus(state, plan, -1);
           result.redraw = true;
           i += 3;
@@ -584,7 +584,7 @@ InputOutcome process_cockpit_input(CockpitState& state, std::string& buffer,
         }
         std::size_t end = i + 2;
         while (end < buffer.size() && !(buffer[end] >= 0x40 && buffer[end] <= 0x7e)) ++end;
-        if (end >= buffer.size()) break;  // incomplete sequence; timeout resyncs
+        if (end >= buffer.size()) break;
         const char code = buffer[end];
         if (code == '~') {
           int param = 0;
@@ -601,7 +601,7 @@ InputOutcome process_cockpit_input(CockpitState& state, std::string& buffer,
             result.redraw = true;
           }
         } else if (code == 'u') {
-          // CSI-u (Kitty / VTE enhanced keyboard): <codepoint>[;<mod>]u
+
           int cp = 0;
           int mod = 1;
           std::size_t p = i + 2;
@@ -627,11 +627,11 @@ InputOutcome process_cockpit_input(CockpitState& state, std::string& buffer,
         } else if (code == 'A' || code == 'B' || code == 'C' || code == 'D' ||
                    code == 'H' || code == 'F') {
           handle_arrow(state, shown, code, result);
-        }  // any other final (DECRPM reply, focus event, ...) is consumed inertly
+        }
         i = end + 1;
         continue;
       }
-      if (i + 1 >= buffer.size()) break;  // incomplete lone escape
+      if (i + 1 >= buffer.size()) break;
       if (buffer[i + 1] == 'O') {
         if (i + 2 >= buffer.size()) break;
         const char code = buffer[i + 2];
@@ -642,7 +642,7 @@ InputOutcome process_cockpit_input(CockpitState& state, std::string& buffer,
         i += 3;
         continue;
       }
-      // Alt+<key> or non-CSI two-byte sequence: consume without leaking into handle_char
+
       i += 2;
       continue;
     }
@@ -664,9 +664,9 @@ InputOutcome process_cockpit_escape(CockpitState& state, std::string& buffer,
     handle_escape(state, result);
     return result;
   }
-  // An incomplete/unknown escape sequence sat past the ambiguity timeout. Treat
-  // the leading ESC as the key and drop the fragment so it can never wedge the
-  // parser. The alternative (waiting forever) made every later key unreachable.
+
+
+
   buffer.clear();
   handle_escape(state, result);
   return result;
@@ -748,10 +748,10 @@ void ensure_selection(CockpitState& state, const Snapshot& snapshot, CockpitMode
     return;
   }
   if (!snapshot.processes.available()) return;
-  // Common case for ungrouped Tree rows: if the selected PID is in the
-  // snapshot and passes the kernel-thread filter, avoid building/sorting rows.
-  // Apps groups collapse children into one leader PID, so a collapsed child can
-  // remain in `all` after disappearing from the visible table.
+
+
+
+
   if (state.filter.empty() && state.lens == Lens::Tree) {
     for (const auto& process : (*snapshot.processes)->all) {
       if (process.pid.v == state.selected_pid.v &&
@@ -783,4 +783,4 @@ void ensure_core_selection(CockpitState& state, const Snapshot& snapshot) {
   state.selected_core = snapshot.cpu->cores.front().index;
 }
 
-}  // namespace vt
+}

@@ -149,4 +149,4 @@ Result<bool> read_cached_into(std::string_view path, std::string& out, std::size
   return r;
 }
 
-}  // namespace vt::platform
+}

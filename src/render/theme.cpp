@@ -27,7 +27,7 @@ int to_ansi256(Rgb c) {
 }
 
 int to_ansi16(Rgb c) {
-  // Nearest of the standard 16-colour palette (xterm values).
+
   static constexpr Rgb palette[16] = {
       {0, 0, 0},       {205, 0, 0},     {0, 205, 0},     {205, 205, 0},
       {0, 0, 238},     {205, 0, 205},   {0, 205, 205},   {229, 229, 229},
@@ -54,7 +54,7 @@ void set(Theme& t, ColorRole role, Rgb rgb) {
 
 Rgb rgb(std::uint8_t r, std::uint8_t g, std::uint8_t b) { return Rgb{r, g, b}; }
 
-// Dark Cockpit: the blueprint prototype's exact tokens (styles.css).
+
 Theme make_dark() {
   Theme t;
   t.name = "dark";
@@ -86,8 +86,8 @@ Theme make_dark() {
   return t;
 }
 
-// Light: the same architecture inverted, with every text role held to the
-// 4.5:1 contrast bar against the light canvas.
+
+
 Theme make_light() {
   Theme t;
   t.name = "light";
@@ -119,8 +119,8 @@ Theme make_light() {
   return t;
 }
 
-// TTY-16: the ANSI palette only, for terminals that cannot do more. This is a
-// deliberate compatibility face, not a degraded default.
+
+
 Theme make_tty16() {
   Theme t;
   t.name = "tty-16";
@@ -152,7 +152,7 @@ Theme make_tty16() {
   return t;
 }
 
-}  // namespace
+}
 
 double relative_luminance(Rgb c) {
   return 0.2126 * channel(c.r) + 0.7152 * channel(c.g) + 0.0722 * channel(c.b);
@@ -214,4 +214,4 @@ int heat_bucket(double percent) {
   return 5;
 }
 
-}  // namespace vt
+}

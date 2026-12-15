@@ -1,6 +1,6 @@
 #pragma once
-// Minimal RAII descriptors plus a read helper that handles EINTR, short reads
-// and the input cap. No I/O policy beyond that lives here.
+
+
 #include <cstddef>
 #include <string>
 #include <string_view>
@@ -39,4 +39,4 @@ class UniqueFd {
 [[nodiscard]] Result<bool> read_cached_into(std::string_view path, std::string& out,
                                             std::size_t max_bytes, SourceId id);
 
-}  // namespace vt::platform
+}

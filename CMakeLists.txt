@@ -1,9 +1,6 @@
 cmake_minimum_required(VERSION 3.30)
 project(triage VERSION 1.0.0 LANGUAGES CXX)
 
-# The v2 product targets C++26 unconditionally. This is a deliberate product
-# decision, not an opt-in experiment: the rebuild uses the current standard
-# library and the toolchain floor is GCC 16 / Clang 20 or newer.
 set(TRIAGE_CXX_STANDARD 26 CACHE STRING "C++ standard required by the v2 product")
 if(NOT "cxx_std_${TRIAGE_CXX_STANDARD}" IN_LIST CMAKE_CXX_COMPILE_FEATURES)
   message(FATAL_ERROR
@@ -25,7 +22,6 @@ set(TRIAGE_SANITIZE "none" CACHE STRING "Sanitizer to enable: none|address|undef
 
 find_package(Threads REQUIRED)
 
-# Shared compile/hardening interface applied across every layered module target.
 add_library(vt_build_options INTERFACE)
 target_include_directories(vt_build_options INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_compile_definitions(vt_build_options INTERFACE
@@ -116,8 +112,6 @@ if(NOT TRIAGE_SANITIZE STREQUAL "none")
   target_link_options(vt_build_options INTERFACE -fsanitize=${TRIAGE_SANITIZE})
 endif()
 
-# Strict topological layer targets mirroring the dependency DAG:
-#   compat/domain -> parsers -> platform -> sampling -> core -> render -> terminal -> input -> app/cli
 function(vt_add_layer_lib target_name dir_name)
   file(GLOB _layer_sources CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/${dir_name}/*.cpp")
   add_library(${target_name} STATIC ${_layer_sources})
@@ -160,7 +154,6 @@ target_link_libraries(vt_cli PUBLIC vt_render vt_domain)
 vt_add_layer_lib(vt_app app)
 target_link_libraries(vt_app PUBLIC vt_input vt_terminal vt_render vt_sampling vt_platform vt_domain)
 
-# Umbrella target preserving `triage_core` for executables and tests.
 add_library(triage_core INTERFACE)
 target_link_libraries(triage_core INTERFACE
   vt_app vt_cli vt_input vt_terminal vt_render vt_core vt_sampling vt_platform vt_parsers vt_domain vt_compat

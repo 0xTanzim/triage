@@ -60,7 +60,7 @@ std::string read_cached_trimmed(std::string_view path) {
   }
   return std::string(trim(scratch));
 }
-}  // namespace
+}
 
 Metric<std::map<int, int>> numa_nodes() { return numa_nodes_at("/sys"); }
 
@@ -82,7 +82,7 @@ Metric<std::map<int, int>> numa_nodes_at(std::string_view sys_root) {
     const auto text = read_text(join_path(root, name + "/cpulist"));
     if (!text) continue;
     const auto cpus = parsers::parse_cpu_list(*text);
-    if (!cpus.has_value()) continue;  // partial topology is not invented
+    if (!cpus.has_value()) continue;
     saw_node = true;
     for (const int cpu : *cpus) node_of_cpu[cpu] = static_cast<int>(*node);
   }
@@ -102,8 +102,8 @@ Metric<std::set<int>> cpu_cpuset_at(std::string_view cgroup_root) {
 Metric<std::set<int>> cpu_cpuset_from(std::string_view cgroup_root,
                                      std::string_view self_cgroup) {
   constexpr SourceId kCpuset{"/sys/fs/cgroup/cpuset.cpus.effective"};
-  // The process's own cgroup, not the root cgroup: a container or a systemd
-  // scope is usually confined below the root, whose cpuset says "all CPUs".
+
+
   std::string v2_path;
   std::string v1_path;
   for (const auto line : split_lines(self_cgroup)) {
@@ -115,7 +115,7 @@ Metric<std::set<int>> cpu_cpuset_from(std::string_view cgroup_root,
     const auto controllers = line.substr(first + 1, second - first - 1);
     const auto path = line.substr(second + 1);
     if (hierarchy == "0" && controllers.empty()) {
-      v2_path = std::string(path);  // cgroup v2 unified hierarchy
+      v2_path = std::string(path);
     } else if (controllers.find("cpuset") != std::string_view::npos) {
       v1_path = std::string(path);
     }
@@ -144,8 +144,8 @@ Metric<std::set<int>> cpu_cpuset_from(std::string_view cgroup_root,
         under(std::string{"/cpuset"} + (v1_path == "/" ? std::string{} : v1_path),
               "cpuset.cpus"));
   }
-  // Root-level fallbacks keep the report useful when /proc/self/cgroup is
-  // unreadable or the controller is not mounted at the process's path.
+
+
   candidates.push_back(under("", "cpuset.cpus.effective"));
   candidates.push_back(under("/cpuset", "cpuset.cpus.effective"));
   candidates.push_back(under("/cpuset", "cpuset.cpus"));
@@ -154,7 +154,7 @@ Metric<std::set<int>> cpu_cpuset_from(std::string_view cgroup_root,
     const auto text = platform::read_file(path, kCpuset);
     if (!text.has_value()) continue;
     const auto trimmed = trim(*text);
-    if (trimmed.empty()) continue;  // inherited/unknown, not unrestricted
+    if (trimmed.empty()) continue;
     const auto cpus = parsers::parse_cpu_list(trimmed);
     if (!cpus.has_value()) {
       return Metric<std::set<int>>::absent(cpus.error().why, kCpuset);
@@ -795,8 +795,8 @@ Metric<std::vector<BlockDeviceInfo>> block_devices_at(std::string_view sys_root)
     disk.rotational = read_u64(join_path(base, "queue/rotational")).value_or(0) != 0;
     disk.model = read_trimmed(join_path(base, "device/model"));
     if (disk.model.empty()) disk.model = read_trimmed(join_path(base, "dm/name"));
-    // NVMe/drivetemp expose the SMART Composite Temperature as a hwmon child
-    // of the device. Health verdicts stay absent (privileged ioctl).
+
+
     for (const auto& hw : list_dir(join_path(base, "device"))) {
       if (!hw.starts_with("hwmon")) continue;
       const auto temp = read_u64(
@@ -807,7 +807,7 @@ Metric<std::vector<BlockDeviceInfo>> block_devices_at(std::string_view sys_root)
       }
     }
     out.push_back(disk);
-    // Partitions are directories under the disk that carry a `partition` file.
+
     for (const auto& part : list_dir(base)) {
       if (part == name) continue;
       const std::string part_base = join_path(base, part);
@@ -829,8 +829,8 @@ Metric<std::vector<BlockDeviceInfo>> block_devices_at(std::string_view sys_root)
 
 Metric<int> net_speed_mbps(std::string_view iface) {
   constexpr SourceId kNetSpeed{"/sys/class/net/<iface>/speed"};
-  // An interface name is one path component. Refusing empty, traversal and
-  // embedded-NUL names keeps this read inside /sys/class/net.
+
+
   if (iface.empty() || iface == "." || iface == ".." ||
       iface.find('/') != std::string_view::npos ||
       iface.find('\0') != std::string_view::npos) {
@@ -845,7 +845,7 @@ Metric<int> net_speed_mbps(std::string_view iface) {
   }
   const auto parsed = parse_i64(trim(*text));
   if (!parsed) return Metric<int>::absent(Availability::ParseFailure, kNetSpeed);
-  // -1 means the driver cannot state a speed; 0 is not a real link rate.
+
   if (*parsed <= 0) return Metric<int>::absent(Availability::NotExposed, kNetSpeed);
   if (*parsed > static_cast<std::int64_t>(std::numeric_limits<int>::max())) {
     return Metric<int>::absent(Availability::ParseFailure, kNetSpeed);
@@ -964,4 +964,4 @@ Metric<CpuPolicyInfo> cpu_policy_at(std::string_view sys_root) {
 
 Metric<CpuPolicyInfo> cpu_policy() { return cpu_policy_at("/sys"); }
 
-}  // namespace vt::linux_sources
+}

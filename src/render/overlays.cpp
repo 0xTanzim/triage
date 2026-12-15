@@ -30,7 +30,7 @@ Box centered_box(const Box& area, int width, int height) {
   const int h = std::min(height, std::max(5, area.h - 2));
   return Box{area.x + (area.w - w) / 2, area.y + (area.h - h) / 2, w, h};
 }
-}  // namespace
+}
 
 void draw_help(Frame& frame, const Box& area, const CockpitState& state, bool ascii) {
   draw_overlay_base(frame, area);
@@ -38,9 +38,9 @@ void draw_help(Frame& frame, const Box& area, const CockpitState& state, bool as
   const PanelContent content =
       draw_panel(frame, box, "UNIFIED KEYMAP", "j/k scroll", true, ascii);
   const std::string help = cockpit_help_text();
-  // Single column: the key column needs its alignment more than the overlay
-  // needs two panes, and a full-width line stops the descriptions from being
-  // clipped mid-word at 80 columns.
+
+
+
   int row = content.y;
   int line_no = 0;
   std::size_t pos = 0;
@@ -87,7 +87,7 @@ void draw_palette(Frame& frame, const Box& area, const CockpitState& state, bool
                    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     if (filter.empty() || label.find(filter) != std::string::npos) matches.push_back(&command);
   }
-  const int list_rows = std::max(0, content.h - 2);  // query row + hint row
+  const int list_rows = std::max(0, content.h - 2);
   const int first = std::clamp(
       state.palette_index - list_rows + 1, 0,
       std::max(0, static_cast<int>(matches.size()) - list_rows));
@@ -446,8 +446,8 @@ void draw_inspect(Frame& frame, const Box& box, const Snapshot& snapshot,
     ++y;
     put(frame, content.x, y++, content.w, "COMMAND", make_style(ColorRole::Accent), ascii);
     std::string command;
-    // An explicit Inspect reads the command line on demand and is fresher than
-    // the cached port-context copy; fall back to the cache if that read failed.
+
+
     if (selected != nullptr && state.inspect_pid.v == selected->pid.v &&
         (state.inspect_starttime == 0 ||
          state.inspect_starttime == selected->starttime) &&
@@ -481,7 +481,7 @@ void draw_toast(Frame& frame, const Box& area, const CockpitState& state, bool a
   put(frame, x + 2, y, width - 4, state.toast, make_style(ColorRole::Bright, ColorRole::Selected),
       ascii);
 }
-}  // namespace render_internal
+}
 
 using namespace render_internal;
 
@@ -627,4 +627,4 @@ std::string cockpit_explain_text(const Snapshot& snapshot, bool ascii) {
   }
   return out;
 }
-}  // namespace vt
+}

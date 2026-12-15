@@ -1,5 +1,5 @@
-// Verifies the parsers against verbatim captures from a real host, so the
-// synthetic fixtures cannot drift into a shape that never occurs in practice.
+
+
 #include <string>
 
 #include "fixtures.hpp"

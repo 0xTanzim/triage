@@ -178,7 +178,7 @@ VT_TEST(cpuinfo_without_topology_does_not_invent_physical_cores) {
   VT_CHECK(r.has_value());
   VT_CHECK_EQ(r->logical_cores, 4);
   VT_CHECK_EQ(r->cores.size(), std::size_t{4});
-  VT_CHECK(!r->physical_cores.has_value());  // unknown, not 4 and not 0
+  VT_CHECK(!r->physical_cores.has_value());
   VT_CHECK(!r->sockets.has_value());
   VT_CHECK(!r->cores[0].package_id.has_value());
   VT_CHECK(!r->cores[0].core_id.has_value());
@@ -189,7 +189,7 @@ VT_TEST(cpuinfo_partial_topology_does_not_report_a_partial_count) {
   const auto r = parse_cpuinfo(read_fixture("cpuinfo_partial_topology.txt"));
   VT_CHECK(r.has_value());
   VT_CHECK_EQ(r->logical_cores, 2);
-  VT_CHECK(!r->physical_cores.has_value());  // one block lacked package/core
+  VT_CHECK(!r->physical_cores.has_value());
   VT_CHECK(!r->sockets.has_value());
 }
 

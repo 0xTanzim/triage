@@ -20,9 +20,9 @@ void attach_core_temps(Snapshot& s) {
   if (!s.cpu.available() || !s.sensors.available()) return;
   const SourceId source = s.cpu.source();
   CpuSample cpu = *s.cpu;
-  // hwmon core sensors label themselves "Core N"; the index is the kernel CPU
-  // index. Only a label with an exact index is used — a package sensor or an
-  // AMD Tccd group cannot be attributed to one core.
+
+
+
   for (const auto& temp : s.sensors->temps) {
     if (temp.category != "CPU") continue;
     const auto pos = temp.label.find("Core ");
@@ -261,7 +261,7 @@ static void collect_gpus(Snapshot& s, Baselines& baselines,
     baselines.gpu_processes.reset();
   }
 }
-}  // namespace collect_internal
+}
 
 using namespace collect_internal;
 
@@ -276,8 +276,8 @@ Snapshot collect(const CollectOptions& options, Baselines& baselines) {
   double seconds =
       baselines.valid ? std::chrono::duration<double>(now - baselines.at).count() : 0.0;
 
-  // A suspend or a long stall makes an average across the gap meaningless, so
-  // the baselines are dropped and this sample becomes a new baseline.
+
+
   if (baselines.valid && seconds > kRateGapSeconds) {
     baselines.cpu.reset();
     baselines.disks.reset();
@@ -364,7 +364,7 @@ Snapshot collect(const CollectOptions& options, Baselines& baselines) {
     FailingSection section;
     section.name = name;
     section.why = health.why;
-    // Convert the steady-clock instant into wall clock for display.
+
     section.since = snapshot.wall - (now - health.since);
     snapshot.failing.push_back(std::move(section));
   }
@@ -374,4 +374,4 @@ Snapshot collect(const CollectOptions& options, Baselines& baselines) {
   return snapshot;
 }
 
-}  // namespace vt
+}

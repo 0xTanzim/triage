@@ -1,6 +1,6 @@
-// V2 parser contracts. These are total functions over bytes; the tests feed
-// both realistic documents and truncated/adversarial ones and assert that a
-// missing field is a ParseFailure rather than a zero.
+
+
+
 #include <string>
 #include <string_view>
 
@@ -28,8 +28,8 @@ constexpr std::string_view kNetTcp =
     "   1: 0100007F:0050 0100007F:9C40 01 00000000:00000000 00:00000000 00000000  1000  "
     "      0 22222 1 0000000000000000 20 4 30 10 -1\n";
 
-// Every kernel state the port table distinguishes, plus the address forms the
-// bind column has to render. Row 6 has no local port and is not a socket.
+
+
 constexpr std::string_view kNetMixed =
     "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  "
     "timeout inode\n"
@@ -60,15 +60,15 @@ constexpr std::string_view kNetV6 =
     "2AC1FA8E000000000000000000000000:9C40 01 00000000:00000000 00:00000000 "
     "00000000 1000 0 1001\n";
 
-// UDP has no LISTEN state; unconnected sockets are the listeners. Connected
-// rows keep the kernel state except that 01 means ESTABLISHED.
+
+
 constexpr std::string_view kNetUdpStates =
     "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  "
     "timeout inode\n"
     "   0: 0501A8C0:BB43 00000000:0000 07 00000000:00000000 00:00000000 00000000 1000 0 5000\n"
     "   1: 0501A8C0:BB44 2AC1FA8E:01BB 01 00000000:00000000 00:00000000 00000000 1000 0 5001\n"
     "   2: 0501A8C0:BB45 2AC1FA8E:01BB 07 00000000:00000000 00:00000000 00000000 1000 0 5002\n";
-}  // namespace
+}
 
 VT_TEST(parse_pressure_reads_some_and_full) {
   const auto r = parse_pressure(kPressure);
@@ -80,7 +80,7 @@ VT_TEST(parse_pressure_reads_some_and_full) {
 }
 
 VT_TEST(parse_pressure_rejects_missing_fields) {
-  VT_CHECK(parse_pressure("some avg10=1.0\n").has_value());  // one stanza is usable
+  VT_CHECK(parse_pressure("some avg10=1.0\n").has_value());
   VT_CHECK(!parse_pressure("").has_value());
   VT_CHECK(!parse_pressure("some avg10=abc avg60=1.0\n").has_value());
   const auto full_only = parse_pressure("full avg10=1.0\n");
@@ -176,7 +176,7 @@ VT_TEST(parse_proc_net_sockets_returns_every_tcp_state) {
   VT_CHECK_EQ(listener.inode, 12345U);
   VT_CHECK_EQ(listener.uid, 1000U);
 
-  // The connected row is no longer dropped: the cockpit counts it.
+
   const auto& connected = (*r)[1];
   VT_CHECK(!connected.listening);
   VT_CHECK(connected.state == SocketState::Established);
@@ -187,7 +187,7 @@ VT_TEST(parse_proc_net_sockets_returns_every_tcp_state) {
 VT_TEST(parse_proc_net_sockets_maps_state_and_ipv4_bind_addresses) {
   const auto r = parse_proc_net_sockets(kNetMixed, false);
   VT_CHECK(r.has_value());
-  // Row 6 has port 0000 and is not a socket.
+
   VT_CHECK_EQ(r->size(), std::size_t{6});
 
   VT_CHECK_EQ((*r)[0].local_address, std::string{"00000000"});
@@ -207,8 +207,8 @@ VT_TEST(parse_proc_net_sockets_maps_state_and_ipv4_bind_addresses) {
   VT_CHECK((*r)[2].state == SocketState::Established);
   VT_CHECK(!(*r)[2].listening);
 
-  // TIME_WAIT sockets have inode 0: they must still be represented so the
-  // state summary is complete.
+
+
   VT_CHECK((*r)[3].state == SocketState::TimeWait);
   VT_CHECK(!(*r)[3].listening);
   VT_CHECK_EQ((*r)[3].inode, 0U);
@@ -239,14 +239,14 @@ VT_TEST(parse_proc_net_sockets_maps_state_and_ipv6_bind_addresses) {
   VT_CHECK(!(*r)[2].bind_loopback);
   VT_CHECK((*r)[2].state == SocketState::Established);
 
-  // An address this parser cannot decode keeps the row and its raw form but
-  // never invents a presentation address or a bind scope.
+
+
   VT_CHECK((*r)[3].local_ip.empty());
   VT_CHECK(!(*r)[3].bind_any);
   VT_CHECK(!(*r)[3].bind_loopback);
   VT_CHECK((*r)[3].state == SocketState::Listening);
 
-  // A single zero group is not compressed.
+
   VT_CHECK_EQ((*r)[4].local_ip, std::string{"2001:db8:0:1:1:1:1:1"});
 }
 
@@ -271,7 +271,7 @@ VT_TEST(parse_proc_net_sockets_udp_marks_only_unconnected_as_listening) {
 VT_TEST(parse_proc_net_sockets_udp_returns_connected_rows_too) {
   const auto r = parse_proc_net_sockets(kNetTcp, true);
   VT_CHECK(r.has_value());
-  // Both rows come back; only the unconnected one is a listener.
+
   VT_CHECK_EQ(r->size(), std::size_t{2});
   VT_CHECK((*r)[0].listening);
   VT_CHECK((*r)[0].state == SocketState::Listening);
@@ -395,7 +395,7 @@ std::uint64_t splitmix64(std::uint64_t& state) {
   return z ^ (z >> 31);
 }
 
-}  // namespace
+}
 
 VT_TEST(split_ws_fixed_and_for_each_line_match_vector_versions) {
   std::uint64_t state = 0x123456789abcdef0ull;

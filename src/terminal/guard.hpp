@@ -1,6 +1,6 @@
 #pragma once
-// Owns every terminal mode change. Sequences are pre-rendered so the signal
-// path can write them without allocating.
+
+
 #include <array>
 #include <cstddef>
 #include <string>
@@ -24,9 +24,9 @@ class TerminalGuard {
   [[nodiscard]] bool active() const { return active_; }
   [[nodiscard]] int out_fd() const { return out_fd_; }
 
-  // Mouse reporting can only be probed once the terminal is in raw mode (a
-  // canonical pty withholds an unterminated reply), so the capability is
-  // discovered after the guard exists and enabled through this call.
+
+
+
   void enable_mouse();
 
  private:
@@ -34,9 +34,9 @@ class TerminalGuard {
   int out_fd_{-1};
   bool active_{false};
   bool raw_enabled_{false};
-  // termios is stored opaquely to keep this header free of <termios.h>.
+
   std::array<std::byte, 64> original_{};
   std::string restore_;
 };
 
-}  // namespace vt
+}

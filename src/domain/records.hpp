@@ -1,7 +1,7 @@
 #pragma once
-// Platform-neutral records shared by every adapter and consumer. These used to
-// live in the Linux adapter header, which forced sampling, rendering and the
-// CLI to depend on the platform namespaces just to name a sensor reading.
+
+
+
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -13,8 +13,8 @@
 
 namespace vt {
 
-// One process as the platform scan saw it: the /proc-shaped stat plus the
-// directory owner read from fstatat.
+
+
 struct ProcessRecord {
   ProcStat stat;
   std::int32_t uid{-1};
@@ -28,9 +28,9 @@ struct ProcessScan {
 struct TempReading {
   std::string label;
   double celsius{0};
-  // The cockpit groups sensors by subsystem and bubbles anything near its
-  // critical limit. Both stay empty when the chip does not expose them: a
-  // guessed threshold would create false alarms.
+
+
+
   std::string category;
   std::string key;
   std::string raw_name;
@@ -89,22 +89,22 @@ struct GpuInfo {
   std::string vendor;
   std::string device_id;
   std::string driver;
-  std::string model;  // empty when only PCI ids are readable
+  std::string model;
   bool model_known{false};
   std::string pci_slot;
-  std::string power_state;  // D0 / D3cold from /sys/class/drm/card*/device/power_state
-  // Runtime telemetry. Every field is optional: NVML may not be installed and
-  // the DRM sysfs attributes differ per vendor. Absent is never zero.
+  std::string power_state;
+
+
   std::optional<double> util_percent;
   std::optional<double> mem_util_percent;
   std::optional<double> enc_util_percent;
   std::optional<double> dec_util_percent;
   std::optional<double> vram_used_mb;
   std::optional<double> vram_total_mb;
-  // Integrated GPUs expose shared graphics memory (GTT) rather than dedicated
-  // VRAM. The label keeps the panel from calling system memory "VRAM".
+
+
   std::string memory_label{"VRAM"};
-  // i915/xe expose a current GT frequency even where busyness is unavailable.
+
   std::optional<double> freq_mhz;
   std::optional<double> min_freq_mhz;
   std::optional<double> max_freq_mhz;
@@ -124,29 +124,29 @@ struct GpuProcessSample {
   std::string name;
   std::string gpu_name;
   std::string pci_slot;
-  std::string type;  // "Gfx", "Comp", "Gfx+Comp", "DRM"
+  std::string type;
   std::optional<std::uint64_t> vram_bytes;
   std::optional<double> engine_percent;
 };
 
-// One block device or partition as /sys/block describes it. Usage comes from
-// the mount table; this record supplies the hardware identity and size.
+
+
 struct BlockDeviceInfo {
   std::string name;
   std::string model;
-  std::string type{"disk"};  // "disk" or "part"
-  std::string parent;        // partition parent, empty for a whole disk
-  std::uint64_t sectors{0};  // 512-byte sectors, from sysfs
+  std::string type{"disk"};
+  std::string parent;
+  std::uint64_t sectors{0};
   bool rotational{false};
-  // SMART Composite Temperature when the driver exposes it through hwmon.
-  // Health verdicts need a privileged ioctl and stay absent.
+
+
   std::optional<double> temp_celsius;
 };
 
-// Linux pressure-stall information. The kernel exposes `some` for every
-// resource and `full` only for memory and I/O; each is a percentage of the
-// last ten seconds. Kept per resource so a caller can distinguish "healthy"
-// from "not exposed".
+
+
+
+
 struct PressureReading {
   std::optional<double> cpu_some_avg10;
   std::optional<double> memory_full_avg10;
@@ -168,8 +168,8 @@ struct PortSocketCounts {
   int close_wait{0};
 };
 
-// Compact socket scan result: listening sockets plus per-port and global TCP
-// state counts without allocating TcpSocket rows for every non-listening flow.
+
+
 struct SocketSummary {
   std::vector<TcpSocket> sockets;
   std::unordered_map<std::uint32_t, PortSocketCounts> port_counts;
@@ -183,4 +183,4 @@ struct SocketSummary {
   }
 };
 
-}  // namespace vt
+}

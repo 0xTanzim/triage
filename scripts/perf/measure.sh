@@ -1,13 +1,4 @@
 #!/usr/bin/env bash
-# Dual A/B + single-process measurement harness for triage release binaries.
-#
-# Examples:
-#   ./scripts/perf/measure.sh stat --bin build/release/triage --seconds 10
-#   ./scripts/perf/measure.sh ab --bin-a build/old/triage --bin-b build/release/triage --seconds 20
-#   ./scripts/perf/measure.sh strace --bin build/release/triage --seconds 10 --skip 4
-#   ./scripts/perf/measure.sh heap --bin build/release/triage --seconds 15
-#   ./scripts/perf/measure.sh uprof --bin build/release/triage --seconds 20
-#   ./scripts/perf/measure.sh smaps --pid 12345
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -38,7 +29,6 @@ abspath() {
   esac
 }
 
-# Find a descendant of $root whose /proc/pid/exe basename matches $want_base.
 find_descendent_by_exe() {
   local root=$1 want_base=$2
   local queue=("$root") i=0
@@ -62,9 +52,6 @@ find_descendent_by_exe() {
   return 1
 }
 
-# Launch target under PTY; write the direct child PID to pid_file.
-# IMPORTANT: do not call this inside $() — background jobs must stay in this shell.
-# Sets HOLD_PID to the python holder PID.
 start_hold() {
   local bin=$1 seconds=$2 pid_file=$3
   shift 3
@@ -234,14 +221,6 @@ cmd_heap() {
   out="$(cd "$out" && pwd)"
   wrap="$out/wrap.sh"
   app_exe="$(readlink -f "$bin" || printf '%s' "$bin")"
-  # heaptrack must be the parent of triage (it strips LD_PRELOAD across exec).
-  # Put heaptrack inside the PTY child so the profiled process is triage.
-  # The holder deadlines by SIGTERM to this wrapper; heaptrack only flushes
-  # when the traced app itself is terminated, so forward TERM to the app
-  # child (matched by exe) and let the launcher finalize the recording.
-  # 0<&0 keeps the PTY stdin: a background job's stdin is /dev/null, and
-  # triage refuses to run without a terminal. Bash shebang matters: dash
-  # discards the explicit redirect for async jobs, bash honours it.
   cat >"$wrap" <<EOF
 #!/usr/bin/env bash
 cd $(printf '%q' "$out")
@@ -304,9 +283,6 @@ EOF
     cat "$out"
     if command -v eu-addr2line >/dev/null 2>&1; then
       local top="$out.top"
-      # Sort by hits (col 1); take hottest 20. Prefer PIE file_offset (+0x…) for
-      # addr2line against the dump's object (libc/libstdc++/triage), not always
-      # $bin — same low offsets collide across PIEs. Avoid `head` under pipefail.
       awk '
         /^[[:space:]]*[0-9]+[[:space:]]+0x/ {
           hits=$1; pc=$2; off=$3;

@@ -52,20 +52,20 @@ std::string ascii_fold(std::string_view text) {
     if (unit.valid && unit.bytes > 1) {
       switch (unit.cp) {
         case 0x00b7:
-        case 0x2014: out += '-'; break;           // middle dot / em dash
-        case 0x2192: out += "->"; break;          // right arrow
-        case 0x2190: out += "<-"; break;          // left arrow
-        case 0x2191: out += '^'; break;           // up arrow
-        case 0x2193: out += 'v'; break;           // down arrow
-        case 0x25cf: out += '*'; break;           // black circle
-        case 0x258f: out += '#'; break;           // left block (cursor)
-        case 0x23f8: out += "||"; break;          // pause sign
-        case 0x00b0: break;                       // degree sign
-        case 0x2026: out += ".."; break;          // ellipsis
-        case 0x25bc: out += 'v'; break;           // sort down
-        case 0x25b2: out += '^'; break;           // sort up
-        case 0x2502: out += '|'; break;           // vertical rule
-        case 0x2500: out += '-'; break;           // horizontal rule
+        case 0x2014: out += '-'; break;
+        case 0x2192: out += "->"; break;
+        case 0x2190: out += "<-"; break;
+        case 0x2191: out += '^'; break;
+        case 0x2193: out += 'v'; break;
+        case 0x25cf: out += '*'; break;
+        case 0x258f: out += '#'; break;
+        case 0x23f8: out += "||"; break;
+        case 0x00b0: break;
+        case 0x2026: out += ".."; break;
+        case 0x25bc: out += 'v'; break;
+        case 0x25b2: out += '^'; break;
+        case 0x2502: out += '|'; break;
+        case 0x2500: out += '-'; break;
         case 0x256d: case 0x256e: case 0x2570: case 0x256f: out += '+'; break;
         default: out += '?'; break;
       }
@@ -85,9 +85,9 @@ std::string clip_text(std::string_view text, int width, bool ascii) {
   return truncate_to_width(folded, width, ascii ? ".." : "\u2026");
 }
 
-// Paths are more useful with their tail visible. Keep the beginning and the
-// project/directory tail, and only fall back to end clipping for non-ASCII
-// strings where byte offsets are unsafe.
+
+
+
 std::string clip_middle(std::string_view text, int width, bool ascii) {
   if (width <= 0) return {};
   if (display_width(text) <= width) return std::string(text);
@@ -114,8 +114,8 @@ bool plain_ascii(std::string_view text) {
 void put(Frame& frame, int x, int y, int max_width, std::string_view text, Style style,
          bool ascii) {
   if (max_width <= 0 || y < 0 || y >= frame.height() || x < 0 || x >= frame.width()) return;
-  // Untrusted labels are sanitized before width/clipping math so an escape byte
-  // cannot distort measurement; Frame::put_text repeats the check defensively.
+
+
   if (std::any_of(text.begin(), text.end(), [](char raw) {
         const auto byte = static_cast<unsigned char>(raw);
         return byte < 0x20 || byte == 0x7f;
@@ -175,8 +175,8 @@ PanelContent draw_panel(Frame& frame, const Box& box, std::string_view title,
   const Style title_style = make_style(title_role, ColorRole::Panel, focused);
   const Style meta_style = make_style(ColorRole::Dim, ColorRole::Panel);
 
-  // Borders are the hottest drawing path; write cells directly instead of
-  // running each glyph through clipping and a temporary string.
+
+
   const auto border_cell = [&](int x, int y, std::string_view glyph) {
     if (x < 0 || y < 0 || x >= frame.width() || y >= frame.height()) return;
     Cell& cell = frame.at(x, y);
@@ -198,7 +198,7 @@ PanelContent draw_panel(Frame& frame, const Box& box, std::string_view title,
     border_cell(box.x + box.w - 1, y, line_v(ascii));
   }
 
-  // Embedded title and right-aligned meta, both carved out of the top border.
+
   int meta_start = box.x + box.w - 1;
   if (!meta.empty()) {
     const std::string meta_text = " " + std::string(meta) + " ";
@@ -312,7 +312,7 @@ std::string format_fixed_suffix(double value, int precision, std::string_view su
   return out;
 }
 
-}  // namespace
+}
 
 std::string fmt_compact_bytes(std::uint64_t bytes) {
   constexpr double kib = 1024.0;
@@ -428,8 +428,8 @@ std::string fmt_ratio(int used, int limit, bool ascii) {
 }
 
 std::string fmt_fd_ratio(std::optional<int> fds, std::optional<int> limit, bool ascii) {
-  // A process whose fd table is unreadable has no count, not a count of zero.
-  // Printing "-/1024" implied the former; a ghost dot says "not exposed".
+
+
   if (!fds.has_value()) return std::string(dot(ascii));
   if (!limit.has_value() || *limit <= 0) return std::string(dash(ascii));
   std::string cap;
@@ -578,4 +578,4 @@ std::string device_short(std::string_view device) {
   if (device.starts_with("/dev/")) return std::string(device.substr(5));
   return std::string(device);
 }
-}  // namespace vt::render_internal
+}

@@ -1,6 +1,6 @@
 #pragma once
-// Availability is a first-class value: an absent metric cannot be mistaken for
-// a zero, because a zero can only exist inside a present value.
+
+
 #include <cassert>
 #include <cstdint>
 #include <optional>
@@ -46,7 +46,7 @@ inline std::ostream& operator<<(std::ostream& os, Availability a) {
 template <class T>
 class Metric {
  public:
-  // Default construction is always "absent": no value can appear by accident.
+
   Metric() : value_(std::nullopt), why_(Availability::NotExposed), source_{} {}
 
   [[nodiscard]] static Metric ok(T value, SourceId source) {
@@ -76,4 +76,4 @@ class Metric {
   SourceId source_;
 };
 
-}  // namespace vt
+}

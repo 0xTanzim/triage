@@ -48,8 +48,8 @@ std::string drain(int fd) {
   return out;
 }
 
-// Runs the explicit copy through a pipe and returns the exact bytes the
-// terminal would receive.
+
+
 std::string clipboard_bytes(std::string_view text) {
   int fds[2];
   VT_CHECK(::pipe(fds) == 0);
@@ -61,7 +61,7 @@ std::string clipboard_bytes(std::string_view text) {
   return bytes;
 }
 
-}  // namespace
+}
 
 VT_TEST(color_detection_truecolor) {
   const auto caps = detect_capabilities(
@@ -118,8 +118,8 @@ VT_TEST(changed_cell_renders_only_that_run) {
   previous.put_text(0, 0, "hallo", Style{ColorRole::Accent});
   const auto caps = detect_capabilities(env_from({{"TERM", "xterm-256color"}}), true, 6, 3);
   const std::string out = render_frame(frame, &previous, caps, dark_theme());
-  VT_CHECK(out.find("\x1b[1;2H") != std::string::npos);  // column 2, row 1
-  VT_CHECK(out.find("\x1b[1;1H") == std::string::npos);  // first cell unchanged
+  VT_CHECK(out.find("\x1b[1;2H") != std::string::npos);
+  VT_CHECK(out.find("\x1b[1;1H") == std::string::npos);
 }
 
 VT_TEST(bottom_right_cell_is_never_written) {
@@ -245,8 +245,8 @@ VT_TEST(mouse_probe_gives_up_without_a_reply) {
 }
 
 VT_TEST(clipboard_writes_osc52_with_base64_payload) {
-  // "abc" encodes to "YWJj"; the whole sequence is compared, so the prefix,
-  // the payload and the BEL terminator are all pinned at once.
+
+
   VT_CHECK_EQ(clipboard_bytes("abc"), std::string("\x1b]52;c;YWJj\x07"));
 }
 
@@ -263,7 +263,7 @@ VT_TEST(clipboard_empty_text_writes_nothing) {
 VT_TEST(clipboard_write_failure_returns_false) {
   int fds[2];
   VT_CHECK(::pipe(fds) == 0);
-  ::close(fds[0]);  // no reader: the write fails with EPIPE
+  ::close(fds[0]);
   struct sigaction ignore {};
   ignore.sa_handler = SIG_IGN;
   VT_CHECK(::sigemptyset(&ignore.sa_mask) == 0);

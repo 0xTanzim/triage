@@ -31,7 +31,7 @@ bool await_mouse_probe(int in_fd, int timeout_ms) {
     pfd.events = POLLIN;
     const int ready = ::poll(&pfd, 1, static_cast<int>(remaining.count()));
     if (ready < 0) {
-      if (errno == EINTR) continue;  // a resize at startup must not disable mouse
+      if (errno == EINTR) continue;
       return false;
     }
     if (ready == 0) return false;
@@ -46,9 +46,9 @@ bool await_mouse_probe(int in_fd, int timeout_ms) {
             .find("\x1b[?1006;") != std::string_view::npos) {
       return true;
     }
-    // Not the reply (perhaps a keystroke typed during startup); keep waiting for
-    // the DECRPM answer instead of failing on the first unrelated byte.
+
+
   }
 }
 
-}  // namespace vt
+}

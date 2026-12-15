@@ -35,19 +35,19 @@
 namespace vt {
 namespace collect_internal {
 std::string container_name(std::string_view cgroup) {
-  // Container workloads live in a runtime scope such as
-  // /system.slice/docker-<id>.scope,
-  // .../cri-containerd-<id>.scope, or /user.slice/.../libpod-<id>.scope.
-  // A host daemon's cgroup is a .service unit and is not a container.
+
+
+
+
   std::string_view scope;
   std::size_t pos = 0;
   while (pos <= cgroup.size()) {
     const auto slash = cgroup.find('/', pos);
     const auto segment = cgroup.substr(
         pos, slash == std::string_view::npos ? cgroup.size() - pos : slash - pos);
-    // A .service ancestor is normal for rootless Podman
-    // (user@1000.service/user.slice/libpod-<id>.scope); only the absence of a
-    // runtime scope marks a host daemon.
+
+
+
     if (segment.find(".service") != std::string_view::npos) {
       if (slash == std::string_view::npos) break;
       pos = slash + 1;
@@ -60,7 +60,7 @@ std::string container_name(std::string_view cgroup) {
       }
     }
     if (segment.starts_with("lxc.payload.")) scope = segment;
-    // Non-systemd cgroupfs drivers (e.g., Alpine/WSL2 Docker) use /docker/<id>.
+
     if (scope.empty() && segment.size() >= 12) {
       const bool looks_hex = std::all_of(segment.begin(), segment.end(), [](unsigned char c) {
         return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
@@ -86,9 +86,9 @@ std::string container_name(std::string_view cgroup) {
       break;
     }
   }
-  // /proc/<pid>/cgroup carries the runtime id, not the container name.
-  // Reject the infra pause scopes and implausibly short fragments; a row
-  // labelled "c" would be worse than leaving the process in Apps.
+
+
+
   if (leaf.size() < 6 || leaf.find("pause") != std::string::npos) return {};
   if (leaf.size() > 16) leaf.resize(16);
   return leaf;
@@ -99,8 +99,8 @@ static std::string base_name(std::string_view path) {
   return std::string(slash == std::string_view::npos ? path : path.substr(slash + 1));
 }
 
-// First argv element (or the comm) is the actionable app name. The full
-// command line stays available in the Inspect drawer.
+
+
 std::string app_name_from(std::string_view cmdline, std::string_view comm) {
   while (!cmdline.empty() && cmdline.front() == ' ') cmdline.remove_prefix(1);
   const auto space = cmdline.find(' ');
@@ -121,7 +121,7 @@ std::string home_shortened(std::string_view path) {
   return std::string(path);
 }
 
-// Leaf *.service of a cgroup path, excluding the per-user session manager.
+
 std::string service_from_cgroup(std::string_view cgroup) {
   std::string_view service;
   std::size_t pos = 0;
@@ -203,8 +203,8 @@ long effective_clock_ticks(const CollectOptions& options) {
 }
 void apply_last_tasks(Snapshot& s, const Baselines& baselines) {
   if (!s.cpu.available()) return;
-  // Metric deliberately exposes only a const view; rebuild the sample instead
-  // of mutating it through a back door.
+
+
   const SourceId source = s.cpu.source();
   CpuSample cpu = *s.cpu;
   for (auto& core : cpu.cores) {
@@ -239,15 +239,15 @@ void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& 
 
   const long hz = effective_clock_ticks(options);
   const long page_size = effective_page_size(options);
-  // The rate window is the time since the previous scan of this tier, not the
-  // tick: a four-second tier must not divide by one second.
+
+
   const double seconds = baselines.processes_at == std::chrono::steady_clock::time_point{}
                              ? 0.0
                              : std::chrono::duration<double>(proc_now - baselines.processes_at).count();
 
-  // Listening sockets are shared from the single-pass scan in collect().
-  // Per-tick lookups live in the scratch arena as sorted POD arrays: one
-  // allocation per table instead of one hash node per entry.
+
+
+
   baselines.scratch.reset();
   struct PortTagEntry {
     std::uint64_t inode;
@@ -305,8 +305,8 @@ void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& 
       }
     }
   }
-  // One cgroup read per path, not per process. A process can own several
-  // sockets; ownership is joined after the scan.
+
+
   struct CgroupInfo {
     std::optional<std::uint64_t> current;
     std::optional<std::uint64_t> limit;
@@ -370,11 +370,11 @@ void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& 
     sample.starttime = record.stat.starttime;
     sample.ppid = record.stat.ppid;
     sample.state_char = record.stat.state;
-    // Kernel threads have no /proc/<pid>/io or fd table of interest, and their
-    // ppid is kthreadd (2). PID 1 is init, not a kernel thread: hiding it broke
-    // the process tree and the Apps grouping.
+
+
+
     sample.kernel_thread = record.stat.ppid == 2 || record.stat.pid.v == 2;
-    // The owner is resolved once per process identity, not once per scan.
+
     const std::int32_t* uid_prev = baselines.process_uids.find(key);
     std::int32_t uid = uid_prev != nullptr ? *uid_prev : -1;
     if (uid_prev == nullptr || uid < 0) {
@@ -385,15 +385,15 @@ void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& 
 
     if (!sample.kernel_thread) {
       seen_details.insert_or_assign(key, std::uint8_t{1});
-      // The detail map is mutated in place: copying 400 entries (with strings)
-      // every scan was measurable work, and the map is owned by this worker.
+
+
       Baselines::ProcessDetail& detail = baselines.process_details[key];
       detail.pid = sample.pid;
       detail.starttime = sample.starttime;
       if (detail.name != sample.name) detail.name = sample.name;
       if (detail.user != sample.user) detail.user = sample.user;
-      // I/O counters are one small read per process; refresh them with every
-      // process scan so the DISK I/O column and culprit table share a window.
+
+
       if (!detail.io_denied) {
         if (const auto io = linux_sources::process_io(record.stat.pid); io.available()) {
           if (detail.io_baseline_set && seconds > 0.0 && io->read_bytes >= detail.read_bytes) {
@@ -427,9 +427,9 @@ void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& 
           detail.io_write_bps.reset();
         }
       }
-      // The fd walk is staggered across process scans after initial discovery so
-      // 150+ PIDs never burst in a single 30 s tick; newly spawned PIDs scan
-      // immediately.
+
+
+
       const bool first_detail = detail.fds_at == std::chrono::steady_clock::time_point{};
       const bool fd_due =
           first_detail ||
@@ -527,16 +527,16 @@ void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& 
           detail.cgroup_mem_limit = cached->limit;
           detail.cgroup_throttle_percent = cached->throttle_percent;
         } else {
-          // A process that left a container scope must not keep its old
-          // memory limit or throttle badge.
+
+
           detail.cgroup_mem_current.reset();
           detail.cgroup_mem_limit.reset();
           detail.cgroup_throttle_percent.reset();
         }
         ports_dirty = true;
       }
-      // Refresh per-container cgroup memory & windowed CPU throttle on every
-      // process scan (1 read per active container cgroup, avoiding 28s FD lag).
+
+
       if (!detail.container.empty() && !detail.cgroup.empty()) {
         const CgroupInfo* cached = cgroup_cache.find(detail.cgroup);
         if (cached == nullptr) {
@@ -575,9 +575,9 @@ void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& 
         detail.cgroup_mem_limit = cached->limit;
         detail.cgroup_throttle_percent = cached->throttle_percent;
       }
-      // cmdline/cwd are only paid for socket owners, and only on the 10 s
-      // context tier. The app name is what a developer recognizes; comm is the
-      // fallback when cmdline is unreadable.
+
+
+
       if (!detail.socket_inodes.empty() &&
           (detail.context_at == std::chrono::steady_clock::time_point{} ||
            now - detail.context_at >= options.context_period)) {
@@ -618,8 +618,8 @@ void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& 
       sample.cgroup_throttle_percent = detail.cgroup_throttle_percent;
     }
 
-    // Which task last ran on a CPU is the kernel's own accounting (field 39),
-    // not a live assignment; the UI labels it "last".
+
+
     if (record.stat.processor >= 0) {
       const auto cpu_idx = static_cast<std::size_t>(record.stat.processor);
       if (cpu_idx < 4096) {
@@ -642,11 +642,11 @@ void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& 
   baselines.processes = s.processes;
   baselines.processes_at = proc_now;
 
-  // The port table is rebuilt by collect_ports on its short tier. A detail or
-  // context refresh invalidates the cached rows immediately.
+
+
   if (ports_dirty) baselines.ports_at = {};
-  // The first scan has no previous counters, so it cannot show a rate. Mark it
-  // unprimed and rescan on the next tick to get a real window.
+
+
   baselines.processes_primed = seconds > 0.0;
   baselines.process_ticks.swap(ticks_now);
   baselines.process_uids.swap(uids_now);
@@ -667,7 +667,7 @@ void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& 
   }
   apply_last_tasks(s, baselines);
 }
-}  // namespace collect_internal
+}
 
 using namespace collect_internal;
 
@@ -677,8 +677,8 @@ std::vector<CoreSample> build_core_samples(const CpuStat& current, const CpuStat
                                            const std::set<int>* cpuset, bool cpuset_known) {
   std::vector<CoreSample> out;
   out.reserve(current.cores.size());
-  // /proc/stat and /proc/cpuinfo are both ascending; walk both once with zero
-  // heap allocations instead of building a per-tick std::map.
+
+
   std::size_t prev_index = 0;
   std::size_t info_index = 0;
   for (const auto& core : current.cores) {
@@ -750,4 +750,4 @@ ProcessSample make_process_sample(const ProcessRecord& record,
   return sample;
 }
 
-}  // namespace vt
+}

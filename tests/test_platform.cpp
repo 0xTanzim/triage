@@ -45,7 +45,7 @@ VT_TEST(read_all_handles_short_reads) {
 
 VT_TEST(permission_denied_maps_precisely) {
   if (::geteuid() == 0) {
-    // root bypasses file permission bits, so EACCES cannot be produced.
+
     std::printf("  skip: running as root\n");
     return;
   }

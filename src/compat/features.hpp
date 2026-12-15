@@ -1,6 +1,6 @@
 #pragma once
-// One macro per optional modern-C++ feature. TRIAGE_FORCE_FALLBACKS disables
-// every optional feature so the fallback paths are compiled and tested.
+
+
 #include <string>
 #include <vector>
 #include <version>
@@ -74,4 +74,4 @@ struct Feature {
 
 [[nodiscard]] std::vector<Feature> feature_report();
 
-}  // namespace vt
+}

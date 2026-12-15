@@ -55,12 +55,12 @@ void Frame::fill_rect(int x, int y, int width, int height, Style style) {
 
 void Frame::put_text(int x, int y, std::string_view text, Style style) {
   if (y < 0 || y >= height_) return;
-  // Fast path: most dashboard text is ASCII. Writing one character per cell
-  // avoids a UTF-8 decode and a substring allocation for every glyph. The
-  // scan and the write share one pass: the first non-ASCII byte abandons the
-  // partial write and the UTF-8 path below rewrites from x. Bytes past the
-  // right edge are still scanned so a combining mark there keeps the UTF-8
-  // path (and its attach-to-previous-cell behaviour).
+
+
+
+
+
+
   bool plain = true;
   int cursor = x;
   for (const char raw : text) {
@@ -70,9 +70,9 @@ void Frame::put_text(int x, int y, std::string_view text, Style style) {
       break;
     }
     if (cursor >= 0 && cursor < width_) {
-      // Untrusted data (process comm, mount names, command lines) must never
-      // reach the terminal as a control byte. Defense in depth: even a caller
-      // that forgot to sanitize cannot move the cursor or change colours.
+
+
+
       const char c = byte < 0x20 || byte == 0x7f ? '?' : raw;
       Cell& cell = at(cursor, y);
       cell.set_char(c);
@@ -91,7 +91,7 @@ void Frame::put_text(int x, int y, std::string_view text, Style style) {
     const bool control = unit.valid && (unit.cp < 0x20 || (unit.cp >= 0x7f && unit.cp < 0xa0));
     const int cell_width = control ? 1 : (unit.valid ? cp_width(unit.cp) : 1);
 
-    if (cell_width == 0) {  // combining marks attach to the previous cell
+    if (cell_width == 0) {
       if (cursor > 0 && cursor - 1 < width_ && at(cursor - 1, y).len < Cell::kMaxUtf8) {
         at(cursor - 1, y).append_sv(text.substr(i, bytes));
       }
@@ -135,20 +135,20 @@ void Frame::bar(int x, int y, int length, double fraction, Style filled, Style e
                 bool ascii) {
   if (length <= 0) return;
   const double clamped = std::clamp(fraction, 0.0, 1.0);
-  // A nonzero value always lights at least one cell: at 8% on a four-cell track
-  // rounding gives zero, and a blank bar next to "8%" contradicts the number.
-  // Exact zero stays empty — the honesty rule is about zero, not about small
-  // values. NaN compares false here and also yields an empty bar.
+
+
+
+
   const int filled_cells =
       clamped > 0.0
           ? std::clamp(
                 static_cast<int>(std::lround(clamped * static_cast<double>(length))), 1, length)
           : 0;
-  // The unfilled part is a solid strip painted in the empty colour's own
-  // background, not a faint shade glyph: the gauge keeps a visible track, so a
-  // short bar reads as a short bar rather than as a floating stub. In a
-  // terminal with no colour support the strip disappears and the numeric
-  // value stays authoritative.
+
+
+
+
+
   Style track = empty;
   if (track.bg == ColorRole::Default) track.bg = track.fg;
   for (int i = 0; i < length; ++i) {
@@ -197,4 +197,4 @@ std::string Frame::to_text() const {
   return out;
 }
 
-}  // namespace vt
+}

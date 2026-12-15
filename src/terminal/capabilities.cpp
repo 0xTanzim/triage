@@ -36,7 +36,7 @@ bool env_present(const EnvView& env, std::string_view key) {
   return v.has_value() && !v->empty();
 }
 
-}  // namespace
+}
 
 Capabilities detect_capabilities(const EnvView& env, bool is_tty, int width, int height) {
   Capabilities caps;
@@ -66,8 +66,8 @@ Capabilities detect_capabilities(const EnvView& env, bool is_tty, int width, int
                                         .value_or(env_value(env, "LANG").value_or("")));
   caps.utf8 = contains_ci(locale, "utf-8") || contains_ci(locale, "utf8");
 
-  // Mouse and bracketed paste require an interactive terminal and a successful
-  // probe; the caller enables them after probing.
+
+
   caps.mouse = false;
   caps.bracketed_paste = is_tty;
   caps.alternate_screen = is_tty;
@@ -91,4 +91,4 @@ Capabilities detect_terminal(int fd) {
   return detect_capabilities(env, is_tty, width, height);
 }
 
-}  // namespace vt
+}

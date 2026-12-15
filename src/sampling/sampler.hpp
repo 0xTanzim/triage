@@ -1,6 +1,6 @@
 #pragma once
-// Owns the sampling cadence, the collection worker and the immutable snapshot.
-// Synchronized state guards only the published pointer and small control flags.
+
+
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -42,8 +42,8 @@ class Sampler {
 
   [[nodiscard]] std::shared_ptr<const Snapshot> latest() const;
   void retire(std::shared_ptr<const Snapshot> old);
-  // Readable whenever a new snapshot has been published, so the UI can sleep
-  // instead of polling. Owned by the shared state; -1 when eventfd is unavailable.
+
+
   [[nodiscard]] int notify_fd() const noexcept;
   [[nodiscard]] bool stale() const;
   [[nodiscard]] std::uint64_t completed_ticks() const;
@@ -57,9 +57,9 @@ class Sampler {
   SamplerOptions options_;
   std::shared_ptr<Shared> shared_;
   bool started_{false};
-  // Thread is declared last so destruction stops and joins it before any
-  // state or shared ownership is torn down.
+
+
   std::jthread worker_;
 };
 
-}  // namespace vt
+}

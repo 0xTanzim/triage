@@ -1,18 +1,4 @@
 #!/bin/sh
-# The verification matrix: the same stages CI runs, runnable with one command.
-#
-#   tests/ci_matrix.sh all          # everything, in order (the default)
-#   tests/ci_matrix.sh strict       # one stage
-#   tests/ci_matrix.sh heap         # heaptrack recording regression check
-#
-# Every stage records PASS, SKIP(<reason>) or FAIL. `all` prints a summary
-# table and exits non-zero only when a stage FAILED; a SKIP is an honest
-# "this machine cannot run it", never a silent pass.
-#
-# Environment honoured:
-#   TRIAGE_SANITIZER_LIB_DIR  sanitizer runtime dir when not installed (see
-#                             docs/verification.md); without it the sanitizer
-#                             stage probes and skips loudly.
 set -u
 
 cd "$(dirname "$0")/.." || exit 1
@@ -21,13 +7,12 @@ RESULTS=$(mktemp)
 trap 'rm -f "$RESULTS"' EXIT
 FAILURES=0
 
-record() {  # record <stage> <PASS|SKIP|FAIL> [detail]
+record() {
   printf '%s %s %s\n' "$1" "$2" "${3:-}" >> "$RESULTS"
 }
 
 note() { printf '%s\n' "$*"; }
 
-# ---------------------------------------------------------------- stages ---
 
 stage_gate() {
   note "== gate: C++26 anti-pattern gate + clang-tidy"
@@ -58,7 +43,6 @@ stage_smoke() {
   cmake --preset release >/dev/null || return 1
   cmake --build --preset release >/dev/null || return 1
   ./build/release/triage --version | grep -q "standard: C++26" || return 1
-  # Without a terminal the full-screen monitor must refuse, not emit escapes.
   if ./build/release/triage </dev/null >/dev/null 2>&1; then
     note "monitor accepted a non-terminal stdout"
     return 1
@@ -73,10 +57,6 @@ sanitizer_dir() {
   fi
 }
 
-# Links a trivial program with the sanitizer runtime; a missing runtime is the
-# documented skip condition, not a failure. The sanitizer dir supplies both the
-# link path (-L) and the load path (LD_LIBRARY_PATH), exactly as the CMake
-# presets and docs/verification.md use it.
 probe_sanitizer() {
   kind=$1
   case "$kind" in
@@ -86,8 +66,6 @@ probe_sanitizer() {
     *) return 1 ;;
   esac
   probe_dir=$(mktemp -d)
-  # The probe source must end in .cpp: GCC treats an extensionless file as a
-  # linker script, which would make every probe fail for the wrong reason.
   printf 'int main() { return 0; }\n' > "$probe_dir/probe.cpp"
   flags="-fsanitize=$flag"
   dir="$(sanitizer_dir)"
@@ -182,7 +160,6 @@ stage_containers() {
   ./tests/musl_static_smoke.sh
 }
 
-# ---------------------------------------------------------------- runner ---
 
 run_stage() {
   case "$1" in
@@ -197,7 +174,7 @@ run_stage() {
   esac
 }
 
-finish() {  # finish <stage> <exit-code>
+finish() {
   case "$2" in
     0) record "$1" PASS ;;
     2) record "$1" SKIP "details above" ;;

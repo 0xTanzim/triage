@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Verify the professional performance-engineering toolkit is ready for
-# agentic CPU / heap / BPF / stress / sanitizer work on triage.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"

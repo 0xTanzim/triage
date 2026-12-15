@@ -49,8 +49,8 @@ namespace render_internal {
 namespace {
 bool process_matches(const ProcessSample& process, std::string_view query) {
   if (query.empty()) return true;
-  // PRD token semantics: ":port" matches any owned listening port, "@name"
-  // matches the container/cgroup; everything else is a general substring.
+
+
   const auto port_matches_query = [query](std::string_view port) {
     return contains_icase(port, query);
   };
@@ -73,7 +73,7 @@ bool process_matches(const ProcessSample& process, std::string_view query) {
   }
   return std::any_of(process.ports.begin(), process.ports.end(), port_matches_query);
 }
-}  // namespace
+}
 
 bool port_matches(const PortSample& port, std::string_view query) {
   if (query.empty()) return true;
@@ -103,20 +103,20 @@ bool port_matches(const PortSample& port, std::string_view query) {
 }
 
 static bool multicast_bind(std::string_view address) {
-  if (address.starts_with("ff")) return true;  // IPv6 ff00::/8
+  if (address.starts_with("ff")) return true;
   int first = 0;
   std::size_t digits = 0;
   while (digits < address.size() && address[digits] >= '0' && address[digits] <= '9') {
     first = first * 10 + (address[digits] - '0');
     ++digits;
   }
-  return digits > 0 && first >= 224 && first <= 239;  // IPv4 224.0.0.0/4
+  return digits > 0 && first >= 224 && first <= 239;
 }
 
 static bool port_is_exposed(const PortSample& port) {
-  // A multicast group (mDNS, SSDP, WS-Discovery) is a local discovery socket,
-  // not a service another host can connect to. Counting it as "exposed" buried
-  // the three ports a developer actually cares about under 26 ephemeral ones.
+
+
+
   return port.bind_any ||
          (!port.bind_loopback && !port.bind_address.empty() &&
           !multicast_bind(port.bind_address));
@@ -129,7 +129,7 @@ std::string port_bind_label(const PortSample& port) {
   if (port.bind_loopback) return "local";
   return port.bind_address;
 }
-}  // namespace render_internal
+}
 
 using namespace render_internal;
 
@@ -206,15 +206,15 @@ std::vector<ProcRow> build_port_rows(const Snapshot& snapshot, const CockpitStat
       if (lens == PortLens::Dev && !search && !reveal && port.hidden_default) continue;
       if (lens == PortLens::Exposed) {
         if (!port_is_exposed(port)) continue;
-        // Exposed means "what I should care about is reachable", not the raw
-        // discovery/UDP churn. `a` or a search still reveals the noise.
+
+
         if (!search && !reveal && port.hidden_default) continue;
       }
       append(port);
     }
   } else if (processes != nullptr) {
-    // Compatibility path for snapshots built before the socket table existed
-    // (tests and one-tick fallback): derive the rows from process metadata.
+
+
     for (const auto& process : processes->all) {
       if (process.kernel_thread && !state.show_kernel) continue;
       for (const auto& port : process.ports) {
@@ -248,8 +248,8 @@ std::vector<ProcRow> build_port_rows(const Snapshot& snapshot, const CockpitStat
       }
     }
   }
-  // All (and the Workloads "a" view) groups identical (proto, port, process)
-  // sockets so four mDNS rows become one msedge (x2) row.
+
+
   if (lens == PortLens::All || (!workspace4 && state.show_hidden)) {
     std::vector<ProcRow> grouped;
     std::unordered_map<std::string, std::size_t> index;
@@ -507,9 +507,9 @@ std::vector<ProcRow> build_process_rows(const Snapshot& snapshot, const CockpitS
         auto& group = groups.back();
         auto& row = group.row;
         if (process.cpu_percent.has_value()) {
-          // Sum CPU across members that already have a rate window; a single
-          // newly spawned sibling (<1 scan window) must not erase the group's
-          // active CPU load and sink it below 0.0%.
+
+
+
           row.cpu = row.cpu.value_or(0.0) + *process.cpu_percent;
         }
         row.mem.v += process.rss.v;
@@ -519,8 +519,8 @@ std::vector<ProcRow> build_process_rows(const Snapshot& snapshot, const CockpitS
         if (process.fds.has_value()) {
           row.fds = row.fds.value_or(0) + *process.fds;
         }
-        // RLIMIT_NOFILE is per-process, never additive across processes. Keep
-        // the tightest member's limit so FD saturation warnings stay accurate.
+
+
         const double ratio = fd_ratio_of(process);
         if (ratio > group.worst_fd_ratio) {
           group.worst_fd_ratio = ratio;
@@ -534,7 +534,7 @@ std::vector<ProcRow> build_process_rows(const Snapshot& snapshot, const CockpitS
             group.all_ports.push_back(port);
           }
         }
-        // Track heaviest active member as the group leader for Inspect/Signal.
+
         const double cur_cpu = process.cpu_percent.value_or(-1.0);
         const double lead_cpu = group.leader->cpu_percent.value_or(-1.0);
         if (cur_cpu > lead_cpu || (cur_cpu == lead_cpu && process.rss.v > group.leader->rss.v)) {
@@ -559,9 +559,9 @@ std::vector<ProcRow> build_process_rows(const Snapshot& snapshot, const CockpitS
       }
       group.row.port = visible_port_badge(group.all_ports);
     }
-    // Container limits come from the cgroup, not the sum of RSS. When
-    // memory.current is unavailable the RSS sum is the only defensible
-    // numerator, so it is used and the badge still says "lim".
+
+
+
     for (auto& group : groups) {
       if (state.lens != Lens::Containers) continue;
       group.row.limit_percent.reset();
@@ -604,7 +604,7 @@ std::vector<ProcRow> build_process_rows(const Snapshot& snapshot, const CockpitS
     }
     std::stable_sort(parents.begin(), parents.end(), row_less);
     apply_order_lock(parents);
-    // Flatten in the same order; children stay adjacent to their group.
+
     std::unordered_map<std::string_view, std::size_t> parent_index;
     std::vector<std::vector<ProcRow>> children(parents.size());
     if (state.lens == Lens::Apps || state.lens == Lens::Services) {
@@ -619,7 +619,7 @@ std::vector<ProcRow> build_process_rows(const Snapshot& snapshot, const CockpitS
         if (parent == parent_index.end() || !group_meta[g].second) continue;
         auto& out = children[parent->second];
         for (const auto* member : groups[g].members) {
-          if (member == groups[g].leader) continue;  // parent row is the leader
+          if (member == groups[g].leader) continue;
           ProcRow child = make_row(*member);
           child.child = true;
           child.depth = 1;
@@ -638,8 +638,8 @@ std::vector<ProcRow> build_process_rows(const Snapshot& snapshot, const CockpitS
     return rows;
   }
 
-  // Tree lens. Every visible process is one row; connectors are derived from
-  // the visible parent/child relation, and filtered-out parents become roots.
+
+
   std::vector<int> ppids;
   ppids.reserve(processes.all.size());
   for (const auto& process : processes.all) {
@@ -668,10 +668,10 @@ std::vector<ProcRow> build_process_rows(const Snapshot& snapshot, const CockpitS
       roots.push_back(i);
     }
   }
-  // A PID-ordered tree anchors on PID 1 and buries an active user session
-  // under idle daemons. Rank each sibling subtree by aggregate CPU and whether
-  // anything inside it is running or blocked, so the heavy branch surfaces
-  // first. Within a branch every descendant contributes to the score.
+
+
+
+
   std::vector<double> subtree_cpu(rows.size(), 0.0);
   std::vector<std::uint8_t> subtree_active(rows.size(), 0);
   std::vector<char> score_state(rows.size(), 0);
@@ -734,8 +734,8 @@ std::vector<ProcRow> build_process_rows(const Snapshot& snapshot, const CockpitS
     }
   }
   if (ordered.size() == rows.size()) return ordered;
-  // A cycle in malformed /proc data: keep every row, sorted by pid, rather
-  // than dropping the tail of the tree.
+
+
   std::sort(rows.begin(), rows.end(), [](const ProcRow& a, const ProcRow& b) {
     return a.pid.v < b.pid.v;
   });
@@ -802,4 +802,4 @@ const std::vector<ProcRow>& cached_workload_rows(const Snapshot& snapshot,
   cache.valid = true;
   return cache.rows;
 }
-}  // namespace vt
+}

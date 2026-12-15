@@ -75,7 +75,7 @@ void render_storage_detail(Frame& frame, const PanelContent& area, const Snapsho
         if (!matches(hay) && !matches(disk.name) && !matches(disk.model)) continue;
         children.push_back(Row{&part, mount, true, false, {}});
       }
-      // A whole-disk mount (rare) and a disk with no partition child.
+
       const auto disk_mount = mount_by_device.find(disk.name);
       if (children.empty() && disk_mount == mount_by_device.end()) {
         if (!matches(disk.name) && !matches(disk.model)) continue;
@@ -91,7 +91,7 @@ void render_storage_detail(Frame& frame, const PanelContent& area, const Snapsho
     }
   }
   if (rows.empty()) {
-    // No /sys/block metadata: show the mount rows rather than an empty panel.
+
     for (const auto* mount : mounts) {
       if (!matches(mounts_text(*mount) + " " + mount->device + " " + mount->fstype)) continue;
       rows.push_back(Row{nullptr, mount, false, false, {}});
@@ -136,7 +136,7 @@ void render_storage_detail(Frame& frame, const PanelContent& area, const Snapsho
                                                                         : ColorRole::Dim));
         }
       } else if (row.mount != nullptr) {
-        // Fallback when /sys/block is unavailable.
+
         const auto& mount = *row.mount;
         Pen line(frame, area.x, y++, area.w, ascii);
         line.add(pad_field(device_short(mount.device), 10, ascii),
@@ -186,7 +186,7 @@ void render_storage_detail(Frame& frame, const PanelContent& area, const Snapsho
         make_style(ColorRole::Dim), ascii);
   }
 
-  // Bottom section: who is actually driving this disk right now?
+
   if (y + 2 < bottom) {
     ++y;
     draw_rule(frame, area.x, y++, area.w, ascii, "ACTIVE DISK I/O");
@@ -242,7 +242,7 @@ void render_storage_detail(Frame& frame, const PanelContent& area, const Snapsho
     }
   }
 }
-}  // namespace
+}
 
 void render_disk(Frame& frame, const Box& box, const Snapshot& snapshot,
                  const CockpitState& state, bool ascii) {
@@ -269,9 +269,9 @@ void render_disk(Frame& frame, const Box& box, const Snapshot& snapshot,
       if (detail && real_block && disk_matches(disk)) {
         detail_mounts.push_back(&disk);
       }
-      // /boot, loop devices and pseudo filesystems stay behind the hidden
-      // toggle; `a`/`:all` reveals them. The disk tree shows physical disks
-      // separately, so the mount table is not the only storage evidence.
+
+
+
       if (!state.show_hidden && disk.hidden_default) {
         ++hidden;
         continue;
@@ -295,7 +295,7 @@ void render_disk(Frame& frame, const Box& box, const Snapshot& snapshot,
   }
   const PanelContent area = draw_panel(frame, box, "STORAGE", meta, focused, ascii);
   if (!snapshot.disks.available()) {
-    // The hardware table can still be useful when the mount table failed.
+
     if (detail && snapshot.devices.available()) {
       render_storage_detail(frame, area, snapshot, state, detail_mounts, ascii);
       return;
@@ -365,7 +365,7 @@ void render_disk(Frame& frame, const Box& box, const Snapshot& snapshot,
         }
       }
     } else {
-      // Multi-disk server mode: preserve mount, gauge, %, used/total, and I/O on 1 row.
+
       const int bar_w = clamp_int(area.w - 40, 5, 10);
       Pen row(frame, area.x, y++, area.w, ascii);
       row.add(std::format("{:<12}", clip_text(mounts_text(*disk), 12, ascii)),
@@ -505,19 +505,19 @@ void render_port_table(Frame& frame, const PanelContent& area, const std::vector
   const bool show_bind = area.w >= 50;
   const bool show_owner = area.w >= 72;
   const bool show_conns = area.w >= 84;
-  // "  [x] free" is ten cells; declaring nine silently clipped the cue to
-  // "[x] fre" on a 100-column terminal.
+
+
   const int cue_width = show_conns ? 10 : 0;
   const int owner_width = area.w >= 150 ? 24 : 18;
   int fixed = 0;
-  if (show_proto) fixed += 6;  // PROTO is five cells plus its separator
-  fixed += 8;                  // PORT + separator
+  if (show_proto) fixed += 6;
+  fixed += 8;
   if (show_bind) fixed += 13;
   if (show_owner) fixed += owner_width + 1;
   if (show_conns) fixed += 8;
   fixed += cue_width;
-  // A flexible column should not push OWNER and CONNS to the far edge of a
-  // 220-column terminal; the project path matters, but not 100 cells of it.
+
+
   const int app_width = std::clamp(area.w - fixed, 8, 52);
 
   std::string header;
@@ -531,8 +531,8 @@ void render_port_table(Frame& frame, const PanelContent& area, const std::vector
   field("APP / PROJECT", app_width, ascii);
   if (show_owner) field("OWNER / PARENT", owner_width, ascii);
   if (show_conns) field("CONNS", 7, ascii);
-  // The action cue is a row-only affordance; reserving a blank header field
-  // for it pushed the header one cell past the panel and clipped it with "…".
+
+
   put(frame, area.x, area.y, area.w, header, make_style(ColorRole::Dim), ascii);
 
   if (rows.empty()) {
@@ -612,8 +612,8 @@ void render_port_table(Frame& frame, const PanelContent& area, const std::vector
       add_field(conns, 7, role);
     }
     if (cue_width > 0) {
-      // An unowned root/permission socket cannot be freed by this monitor;
-      // offering the cue there would promise an action that must refuse.
+
+
       const bool actionable = focused && row.pid.v > 0;
       line.add(actionable ? "  [x] free"
                           : std::string(static_cast<std::size_t>(cue_width), ' '),
@@ -775,4 +775,4 @@ void render_connections(Frame& frame, const PanelContent& area, const Snapshot& 
             make_style(ColorRole::Accent));
   }
 }
-}  // namespace vt::render_internal
+}

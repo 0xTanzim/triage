@@ -1,5 +1,5 @@
 #pragma once
-// Plain data produced by parsers and consumed by sampling and rendering.
+
 #include <array>
 #include <charconv>
 #include <chrono>
@@ -13,7 +13,7 @@
 
 namespace vt {
 
-// Section identifiers used by the collector's failure tracking.
+
 inline constexpr std::string_view kSectionCpu = "cpu";
 inline constexpr std::string_view kSectionMemory = "memory";
 inline constexpr std::string_view kSectionDisks = "disks";
@@ -22,7 +22,7 @@ inline constexpr std::string_view kSectionProcesses = "processes";
 inline constexpr std::string_view kSectionGpu = "gpu";
 inline constexpr std::string_view kSectionSensors = "sensors";
 
-inline constexpr std::size_t kMaxSourceBytes = 1U << 20;  // 1 MiB
+inline constexpr std::size_t kMaxSourceBytes = 1U << 20;
 
 struct CpuTimes {
   std::uint64_t user{0}, nice{0}, system{0}, idle{0}, iowait{0};
@@ -119,12 +119,12 @@ struct ProcStat {
   std::uint64_t num_threads{0};
   std::uint64_t starttime{0};
   std::int64_t rss_pages{0};
-  // Last CPU the task executed on (field 39). Only the kernel knows this; the
-  // UI labels it as "last" rather than claiming a real-time core affinity.
+
+
   int processor{-1};
 };
 
-// /proc/pressure/<resource>: avg10 of the `some` and `full` stanzas.
+
 struct PressureFile {
   std::optional<double> some_avg10;
   std::optional<double> full_avg10;
@@ -136,7 +136,7 @@ struct VmStat {
   std::uint64_t oom_kill{0};
 };
 
-// /proc/<pid>/io: cumulative bytes, used for a per-process rate.
+
 struct ProcessIo {
   std::uint64_t read_bytes{0};
   std::uint64_t write_bytes{0};
@@ -146,8 +146,8 @@ struct ProcessLimits {
   std::optional<std::uint64_t> open_files;
 };
 
-// One directory listing of /proc/<pid>/fd: the count is the FD total, the
-// socket inodes are what the port table maps back to listening sockets.
+
+
 struct ProcessFds {
   int count{0};
   std::vector<std::uint64_t> socket_inodes;
@@ -172,20 +172,20 @@ enum class SocketState : std::uint8_t {
   Other,
 };
 
-// One listening or connected socket from /proc/net/{tcp,tcp6,udp,udp6}.
+
 struct TcpSocket {
   std::string local_address;
-  // Presentation address filled by the platform adapter ("127.0.0.1",
-  // "0.0.0.0", "::1", "::", "192.168.1.5"). Parsing the kernel's hex form is
-  // done without byte-order helpers, so this stays testable and portable.
+
+
+
   std::string local_ip;
   std::uint16_t local_port{0};
   std::string remote_ip;
   std::uint16_t remote_port{0};
   std::uint64_t inode{0};
-  // Owning uid as recorded by the kernel. It lets the port table name the
-  // owner when the process fd table is unreadable (typically root-owned
-  // sockets for an unprivileged monitor).
+
+
+
   std::uint32_t uid{0};
   SocketState state{SocketState::Other};
   bool listening{false};
@@ -204,14 +204,14 @@ struct DefaultRoute {
   std::string gateway;
 };
 
-// /proc/<pid>/cgroup (cgroup v2 uses a single "0::<path>" line).
+
 struct CgroupPath {
   std::string path;
 };
 
-// One processor block of /proc/cpuinfo. Every topology field is optional:
-// ARM, some VMs and containers omit package/core entirely, and an invented
-// package would be worse than no grouping.
+
+
+
 struct CpuInfoCore {
   int index{0};
   std::optional<int> package_id;
@@ -223,15 +223,15 @@ struct CpuInfo {
   std::string model;
   std::string vendor;
   int logical_cores{0};
-  // Both stay null unless every processor block carries the topology fields;
-  // a partial count would understate the machine.
+
+
   std::optional<int> physical_cores;
   std::optional<int> sockets;
-  std::vector<CpuInfoCore> cores;  // ascending processor index
+  std::vector<CpuInfoCore> cores;
 };
 
-// Shared port-classification and watcher-process rules (single source of truth
-// across sampling, rendering, and input).
+
+
 [[nodiscard]] inline constexpr bool is_hidden_default_port(std::uint16_t port) {
   return port >= 32768 || port == 53 || port == 68 || port == 123 || port == 323 ||
          port == 631 || port == 1900 || port == 5353 || port == 5355 || port == 3702 ||
@@ -252,29 +252,29 @@ struct CpuInfo {
   for (const char c : name) {
     lower.push_back(c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c);
   }
-  // Pattern-based supervisor / reloader / FPM detection (language-agnostic).
+
   for (const std::string_view pat : {"watch", "reload", "supervis", "-fpm"}) {
     if (lower.find(pat) != std::string::npos) return true;
   }
-  // Versioned or comm-rewritten managers (e.g. "PM2 v5.3.0: Go", "php-fpm8.2", "gunicorn3").
+
   for (const std::string_view prefix :
        {"pm2", "gunicorn", "uvicorn", "hypercorn", "php-fpm", "s6-", "celery", "gradle"}) {
     if (lower.starts_with(prefix)) return true;
   }
   static constexpr auto kWatchers = std::to_array<std::string_view>({
-      // JS / TS
+
       "npm", "pnpm", "yarn", "bun", "deno", "tsx", "tsup", "vite", "turbo", "nx",
       "forever", "node-dev", "ts-node-dev",
-      // Go
+
       "air", "reflex", "compiledaemon", "realize", "modd", "wgo",
-      // Rust
+
       "bacon", "trunk", "dx", "systemfd", "catflap",
-      // Python
+
       "daphne", "honcho", "circusd", "hupper", "uwsgi",
-      // JVM / Ruby / PHP / Elixir / .NET / Build
+
       "mvn", "mvnw", "gradlew", "sbt", "mill", "puma", "unicorn", "foreman",
       "overmind", "rerun", "guard", "frankenphp", "mix",
-      // General / Infra
+
       "entr", "tilt", "skaffold", "make", "ninja", "just", "bazel", "buck2",
       "runsv", "supervise", "monit"});
   for (const auto candidate : kWatchers) {
@@ -300,4 +300,4 @@ struct CpuInfo {
   return false;
 }
 
-}  // namespace vt
+}

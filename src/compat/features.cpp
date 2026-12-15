@@ -18,4 +18,4 @@ std::vector<Feature> feature_report() {
   };
 }
 
-}  // namespace vt
+}

@@ -10,9 +10,9 @@
 
 namespace vt {
 
-// Offset bump allocator over retained blocks for one worker's per-tick
-// scratch. Pointers stay valid until reset() (block growth never moves
-// live allocations); reset() rewinds every block and keeps the capacity.
+
+
+
 class BumpArena {
  public:
   void* allocate(std::size_t bytes, std::size_t alignment) {
@@ -188,4 +188,4 @@ class ArenaHashMap {
   std::size_t count_{0};
 };
 
-}  // namespace vt
+}

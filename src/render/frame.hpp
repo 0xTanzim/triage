@@ -1,5 +1,5 @@
 #pragma once
-// A frame is a grid of cells. Building it is pure; presenting it is separate.
+
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -94,4 +94,4 @@ class Frame {
   std::vector<Cell> cells_;
 };
 
-}  // namespace vt
+}

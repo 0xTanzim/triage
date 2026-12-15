@@ -1,7 +1,7 @@
 #pragma once
-// Synthetic snapshots for the cockpit tests. Every field is explicit so a test
-// names the exact evidence it is asserting on; nothing is sampled from the test
-// host.
+
+
+
 #include <chrono>
 #include <cstdint>
 #include <memory>
@@ -201,4 +201,4 @@ inline CockpitState fake_state() {
   return state;
 }
 
-}  // namespace vt::test
+}
