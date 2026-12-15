@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <atomic>
+#include <deque>
 #include <unordered_map>
 #include <chrono>
 #include <cstdint>
@@ -12,6 +13,7 @@
 #include <vector>
 
 #include "harness.hpp"
+#include "app/history.hpp"
 #include "sampling/arena.hpp"
 #include "sampling/collect_internal.hpp"
 #include "sampling/rates.hpp"
@@ -502,4 +504,65 @@ VT_TEST(retired_snapshot_stays_intact_while_sampler_continues) {
   std::this_thread::sleep_for(120ms);
   sampler.stop();
   VT_CHECK_EQ(keep->system->hostname, seen);
+}
+
+VT_TEST(history_ring_matches_deque_oracle) {
+  const std::size_t capacities[] = {0, 1, 2, 5, 60};
+  for (const std::size_t cap : capacities) {
+    History history(cap);
+    std::deque<double> oracle;
+    std::uint64_t state = 0x51ab3f9e12345678ull + cap;
+    const auto rnd = [&]() {
+      state = state * 6364136223846793005ull + 1442695040888963407ull;
+      return state >> 33;
+    };
+    for (int iter = 0; iter < 5000; ++iter) {
+      if (rnd() % 11 == 0) {
+        history.clear();
+        oracle.clear();
+      } else {
+        const double value = static_cast<double>(iter);
+        history.push(value);
+        if (cap > 0) {
+          oracle.push_back(value);
+          while (oracle.size() > cap) oracle.pop_front();
+        }
+      }
+      VT_CHECK_EQ(history.capacity(), cap);
+      VT_CHECK_EQ(history.size(), oracle.size());
+      const auto values = history.values();
+      VT_CHECK_EQ(values.size(), oracle.size());
+      std::size_t i = 0;
+      for (const double expected : oracle) {
+        VT_CHECK_EQ(values[i], expected);
+        ++i;
+      }
+    }
+  }
+}
+
+VT_TEST(sampler_stale_clears_after_fast_collect_and_retire_null_is_noop) {
+  std::atomic<int> calls{0};
+  Sampler sampler(SamplerOptions{15ms, 25ms, {}}, [&calls](Baselines&) {
+    if (++calls == 1) std::this_thread::sleep_for(60ms);
+    return make_snapshot(7);
+  });
+  sampler.retire(nullptr);
+  VT_CHECK(!sampler.stale());
+  sampler.start();
+  bool saw_stale = false;
+  bool saw_clear = false;
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{3};
+  while (std::chrono::steady_clock::now() < deadline && !saw_clear) {
+    if (sampler.stale()) {
+      saw_stale = true;
+    } else if (saw_stale && sampler.latest() != nullptr) {
+      saw_clear = true;
+    }
+    std::this_thread::sleep_for(1ms);
+  }
+  sampler.stop();
+  VT_CHECK(saw_stale);
+  VT_CHECK(saw_clear);
+  VT_CHECK(sampler.completed_ticks() >= 2);
 }
