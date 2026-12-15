@@ -1,0 +1,630 @@
+# 07 — Baseline measurements (Phase 0 discovery)
+
+Date: 2026-12-15. Scope: discovery + bounded measurement only. No installs,
+no sudo, no sysctl changes, no source edits. Profiling budget used: 26 s of
+the ≤30 s allowance (2×10 s `perf stat` + 1×6 s `heaptrack`).
+
+Evidence labels used throughout (ENGINEERING_STANDARD.md §1.6/§11.6, §13/§13.7):
+
+- **MEASURED** — produced by a run executed in this session on this host;
+  raw artifacts under `build/perf/` (gitignored).
+- **CITED** — copied from repo docs/commits; the original host/method is named.
+- **INFERRED** — reasoned from source + CITED/MEASURED evidence, not reproduced.
+- **Source-confirmed** — verified by reading the current source at `HEAD ff7e596`.
+
+Standards applied: ENGINEERING_STANDARD.md §13.1–13.4 (workload, profile-first,
+runtime costs), §13.7 (benchmark protocol: fixed conditions, warm-up separated,
+repetitions retained individually, spread reported, outliers never deleted),
+§13.8 (attribute inclusive vs exclusive, wall vs CPU, gaps stated honestly).
+
+## 0. Host and binary identity (MEASURED)
+
+| Item | Value |
+|---|---|
+| Host | EC2 shared instance, 4 vCPU, Intel Xeon 6975P (`/proc/cpuinfo`), Linux `7.0.0-1021-aws` x86_64 |
+| Memory | 7,774 MiB total (4,095 MiB swap) |
+| Load at measurement | ~191 processes in `/proc`; loadavg `0.19 / 0.44 / 1.11` (1/5/15 min) |
+| `kernel.perf_event_paranoid` | `1` (userspace PMU usable for own process) |
+| Tooling | `scripts/perf/doctor.sh`: 34 pass / 0 warn / 0 fail; `perf` 7.0.14, heaptrack, strace, eu-addr2line present |
+| Binary | `build/release/triage`, 2,002,112 bytes, sha256 `06eb4c9a776f6993b6423331463b8a9c1b0b2edd74ac75777836dbfe6557bf3b` |
+| `--version` | `triage 1.0.0`, `standard: C++26 (__cplusplus=202400)`, GCC 16.0.1 trunk |
+
+Binary size matches `docs/verification.md:52` exactly (`2,002,112 bytes`),
+so the measured binary is consistent with the documented release build
+(`-O3 -flto=auto`, unstripped). Workload for §3: release binary under
+`scripts/perf/pty_hold.py` defaults (180×54 PTY, `pty_hold.py:24-25`), default
+1000 ms cadence, default `[1] Overview` workspace, with
+`TRIAGE_DISABLE_NVML=1` set (deviation from the Fedora runs, where NVML was
+present; this EC2 host has no NVIDIA GPU, so the Fedora NVML RSS attribution
+is not reproducible here — see §1).
+
+---
+
+## 1. Existing-evidence inventory
+
+Every performance claim in `docs/performance-engineering.md` and
+`docs/verification.md`, plus the capabilities of `scripts/perf/measure.sh`
+and the `heap` stage of `tests/ci_matrix.sh`. "Reproducible HERE" means the
+*method* can be re-run on this EC2 host (no sudo/installs); it does not mean
+the Fedora *value* will recur.
+
+### 1.1 `docs/performance-engineering.md` claims (all CITED)
+
+Original host for all rows below unless noted: Fedora 44, Core i5-8300H 4C/8T,
+GTX 1060 + Intel iGPU, ~430 live processes, `180x54` PTY, 1000 ms cadence,
+`build/release/triage` (`performance-engineering.md:7,11`).
+
+| # | Claim | Original method | Reproducible HERE? |
+|---|---|---|---|
+| C1 | Baseline v2: 1.53% CPU (`0.460 s`/30 s), 138.9M insns/10 s (`performance-engineering.md:7,17-23`) | `/proc` CPU time 30 s; `perf stat` 10 s; `strace -c`; `btop` @2000 ms as comparator | Method yes (`measure.sh stat`, §3). Baseline *binary* no longer exists (pre-Phase-1 tree); value is historical only |
+| C2 | Baseline minor faults 551/10 s vs btop 0 (`:21`) | `perf stat` `minor-faults:u` | Yes — re-measured §3 (includes startup; see caveat) |
+| C3 | `uprof3` flat-PC profile: 72.7% sampler worker, `read_socket_table` 27.0%, UI thread 26.6%, `render_processes` 18.7% (`:27-30`) | LD_PRELOAD ITIMER_PROF sampler, 10 kHz, `nm -nC` mapping (perf record blocked at paranoid=2 there) | Yes in principle: `measure.sh uprof` (here paranoid=1, so `perf record -g` may also work). Not run in Phase 0 (budget); Phase 2 item |
+| C4 | Cold-start double scan: 14,516 `readlinkat` in first 10 s (`:30`) | `strace` cold 10 s | Method yes via `measure.sh strace`; needs ptrace attach to a non-descendant on Ubuntu (`perf-toolkit.md:64-66` advises root) — **not run** under Phase 0 no-sudo constraint |
+| C5 | Phase 1+2 result: 0.67% CPU, user clock 162.28→61.20 ms/10 s, insns 138.94M→59.28M, `statfs` 250→20, `brk` 40→0 (`:56`) | Same `/proc` + `perf stat` + `strace` suite | Method yes; Phase-1+2 binary (`cb4cf9a` interim tree) not present — historical delta only |
+| C6 | Phase 3 cache pathology: 44.68% LLC miss rate, 5.92% L1D miss rate (`:60`) | Hardware PMU on bare-metal i5-8300H | **No** — on this hypervisor `cache-references`/`cache-misses` read `0` (§3); LLC miss rate is unmeasurable here |
+| C7 | `Cell` 24 B→16 B, two 180×54 frames 467 KB→311 KB (`:62`) | Source layout + `static_assert` | **Yes, source-confirmed** (§2.4) and arithmetic-verified |
+| C8 | Two background threads→one: ctx switches 64→35, futex wait 72.5→1.8 ms/10 s (`:63,67`) | `perf stat` + `strace` futex timing; thread count in `/proc/<pid>/status` | Partially: thread collapse source-confirmed (§2.1); futex timing needs strace (see C4). `context-switches:u` reads 0 here (§3) |
+| C9 | Retire-queue fixes glibc arena churn: `mprotect` 27→1/10 s (`:64,67`) | `strace` + `/proc/<pid>/smaps` arena ranges | Method yes (strace caveat C4; smaps yes). Source-confirmed `Sampler::retire` (§2.1) |
+| C10 | Persistent `pread` FDs remove per-tick open/close (`:65`) | `strace` openat counts before/after | Source-confirmed `read_cached_into` (`src/platform/fd.cpp:113-150`, §2.3). Count delta not re-measured |
+| C11 | Phase 3 totals: 0.37% CPU, L1D loads −42%, LLC misses −33.4% (`:67`) | 30 s `/proc`, `perf stat` | CPU method yes; cache-miss deltas **no** (C6) |
+| C12 | Phase 4: `readlinkat` 4,375→~1,727 per 10 s (−60.5%) via `collect_sockets=false` on periodic refresh (`:75`) | `strace` windowed at t=34..44 s of a long-lived process | Method only with strace (C4 caveat). Source-confirmed gate: `src/platform/linux/sources_proc.cpp:356-365`, `src/sampling/collect_processes.cpp:424-428` |
+| C13 | Tier drift fix: 250 ms slack locks 5 s tiers (`:76`) | Observed 4.0% 1 s spikes; timestamps recorded after collect | Source-confirmed: `tier_due` (`src/sampling/collect_internal.hpp:36`), due-logic `src/sampling/collect.cpp:296-308` |
+| C14 | RSS attribution: ~29,884 kB total = 19.5 MB `libnvidia-ml`/`libcuda` + ~4.7 MB triage dirty + ~1.71 MiB binary (`:77`) | `/proc/159867/smaps` on the NVIDIA workstation | **No** for the NVIDIA part (no GPU here; NVML disabled in §3). Triage-self RSS reproducible via `measure.sh smaps` — Phase 2 |
+| C15 | Simultaneous A/B Phase 3 vs 4 (−39.2% task-clock, −4.3% insns, −17.0% LLC misses, 20 s) (`:85-95`) | Two PIDs alive simultaneously under `perf stat` (removes P-state bias) | Method yes (`measure.sh ab`), but needs two binaries; only the current release binary exists here. LLC part no (C6) |
+| C16 | Final: 4.12M–4.22M insns/s (~3.3× below baseline), 3 threads (`:99-105`) | Summary of C1–C15 | Insns/s method yes (§3: 2.24–2.28M/s here, different host/workload — not comparable as a regression); thread count source-confirmed |
+
+### 1.2 `docs/verification.md` performance rows (CITED)
+
+Original host: Fedora 44 workstation, 2026-12-02; partial re-verification
+2026-12-15 on Ubuntu 26.04 x86_64 (`verification.md:3-21`).
+
+| # | Claim | Original method | Reproducible HERE? |
+|---|---|---|---|
+| V1 | Steady-state 0.37%–0.58% CPU; 86.82 ms `task-clock:u`, 84.44M insns/20 s A/B (`verification.md:120-122`) | Simultaneous `perf stat` (same as C15) | Method yes; value host/process-count dependent (§3) |
+| V2 | Memory: ~4.7 MiB dirty + ~1.91 MiB binary; NVML adds ~19.5 MiB (~29.9 MiB RSS); `TRIAGE_DISABLE_NVML=1` keeps RSS <15 MiB (`:123-127`) | `/proc/<pid>/smaps` | Self-RSS yes (`measure.sh smaps`); NVML part no (C14) |
+| V3 | NVML loaded once, never unloaded; FD counts flat (`:128-130`, defect #1 `:188-191`) | Long-run FD observation | Source behavior (`dlopen` once, `AGENTS.md:97-100`); FD-count method yes, not exercised in Phase 0 |
+| V4 | Release binary 2,002,112 B (`:52`) | Build artifact size | **Yes — matches exactly** (§0) |
+| V5 | Performance numbers depend on host load/P-states; ~430-process workstation (`:251-254`) | Author caveat | Confirmed in effect by §3 spread (task-clock 1.9× between repeats) |
+
+Non-perf rows re-verified 2026-12-15 in `verification.md:7-17` (dev/strict/
+fallbacks 326 tests, GCC sanitizers, pty smoke) are CITED, not re-run in
+Phase 0 (discovery-only scope). Sanitizer/pty results are correctness gates
+for Phase 2 perf changes, not baselines.
+
+### 1.3 `scripts/perf/measure.sh` capabilities (Source-confirmed)
+
+Header options at `measure.sh:8-11`; all modes drive `pty_hold.py`
+(180×54 default, `pty_hold.py:24-25`) and write to `build/perf/`
+(`measure.sh:5`).
+
+| Mode | What it does (source) | Events / output | HERE status |
+|---|---|---|---|
+| `stat` (`:91-127`) | Hold binary, `perf stat -p <pid> -- sleep N`, snapshots `/proc/<pid>/status` + `schedstat` before window | `task-clock,cycles,instructions,branches,branch-misses,cache-references,cache-misses,L1-dcache-load-misses,minor-faults,context-switches` all `:u` (`:121`) | **Ran** (§3). Caveats: no warm-up skip (attaches <1 s after start, so window includes cold start); `cache-references/misses` and `context-switches:u` return 0 on this hypervisor |
+| `ab` (`:129-172`) | Two binaries held simultaneously, concurrent `perf stat` | Same event set minus context-switches (`:162-164`) | Method available; needs a second binary (Phase 2 A/B sanity check possible with same binary twice) |
+| `strace` (`:174-203`) | `strace -f -c -p <pid>` after `--skip` warm-up seconds | Syscall count/time summary | Not run: `perf-toolkit.md:64-66` says Ubuntu ptrace_scope=1 may require root for non-descendant attach; Phase 0 forbids sudo. Phase 2 must test own-descendant viability first |
+| `heap` (`:205-253`) | `heaptrack --record-only` wrapping the binary *inside* the PTY (not the Python holder), SIGTERM supervisor match by exe (`:227-248`) | `build/perf/heaptrack-<stamp>/heaptrack.triage.*.zst` | **Ran** 6 s (§3); `heaptrack_print` output contains ≥1 line matching the CI grep (below) |
+| `uprof` (`:255-319`) | Builds `uprof.so` from `scripts/perf/uprof.c` with `cc -O2 -shared -fPIC`, LD_PRELOAD ITIMER_PROF 10 kHz, `eu-addr2line` hottest-20 symbolization | Flat PC hits + file offsets (PIE-bias handled) | Available (cc present); not run (budget). Note: symbolization quality needs the `-g` `rel-sym` build per `perf-toolkit.md:38-47`; the stock release binary is unstripped but LTO-optimized |
+| `smaps` (`:321-356`) | `/proc/<pid>/smaps_rollup` + optional `smem` + top-30 RSS regions by mapping | Live-PID attribution | Available; not run (no long-lived PID in Phase 0; §3 attach snapshot only) |
+
+`doctor.sh` (34 checks) passed fully on this host, including `perf`,
+`heaptrack`, `strace`, `eu-addr2line`, `bpftrace`, sanitizers
+(§0). The toolkit doc warns cloud VMs may expose no PMU
+(`perf-toolkit.md:97-101`) — partially true here: core counters work,
+cache-reference and context-switch events do not (§3).
+
+### 1.4 CI heap stage (`tests/ci_matrix.sh:131-152`, Source-confirmed)
+
+`stage_heap` requires `heaptrack` + `heaptrack_print` (else SKIP/2), rebuilds
+release, runs `measure.sh heap --seconds 6` (up to 2 attempts), requires a
+non-empty `heaptrack.triage.*.zst`, and passes iff
+`heaptrack_print "$rec" | grep -q "calls to allocation functions: [1-9]"`
+(`ci_matrix.sh:151`). This is a *recording-exists-and-parses* regression gate,
+not an allocation-budget assertion — it proves the heap path works, it does
+not bound allocations/tick (§4). Phase 0 exercised the equivalent command
+successfully (§3.2); the full `ci_matrix.sh heap` stage (which rebuilds)
+was not run.
+
+---
+
+## 2. Current architecture hot-path map (Source-confirmed @ `ff7e596`)
+
+### 2.1 Sampler thread and snapshot handoff
+
+- Exactly one background `std::jthread` named `triage:sampler`
+  (`src/sampling/sampler.cpp:119-121,139`); the old `ticker_` relay thread is
+  gone (C8). Loop: `request_cv.wait_until(next_tick)` (`sampler.cpp:149-153`),
+  collect unlocked (`:159-174`), publish `make_shared<const Snapshot>` (`:190`),
+  bump `completed`, write 1 byte to eventfd (`:193-197`).
+- Retire queue: each tick the worker swaps out `retired` and clears it on the
+  worker thread (`sampler.cpp:162-166`); UI returns old snapshots via
+  `Sampler::retire()` (`:207-211`) so alloc/free stay on one glibc arena (C9).
+- Demand flags are atomics (`sampler.cpp:32-38`), set from the UI thread by
+  `set_demand()` (`:86-104`), which wakes the worker immediately on a
+  false→true transition (`wake_now`, `:98-103`). Demand matrix (UI side):
+  live ports on workspace 4 / Ports lens / zoom / `:port` filter / Smart Free;
+  per-process IO off only on workspace 3 (Sensors) unless Disk zoom/Inspect;
+  GPU processes on workspace 3 / GPU zoom (`src/app/monitor.cpp:181-190`).
+- Cadence derivation: `make_sampler_options` (`sampler.cpp:43-54`) — deadline
+  `min(3×interval, 2000 ms)`; process tier `clamp(2×interval, 2 s, 8 s)` ⇒
+  **2 s at the default 1000 ms**; sensor tier `clamp(10×interval, 10 s, 60 s)`
+  ⇒ **10 s**.
+
+### 2.2 Collect orchestration and tiers
+
+`collect()` (`src/sampling/collect.cpp:266-365`) runs every tick (1 s):
+
+| Stage | Call site | Cadence / gate | Cost shape (INFERRED from source) |
+|---|---|---|---|
+| System/hostname | `collect.cpp:310` → `collect_system` (`collect_system.cpp:249`) | Every tick | Small fixed reads; hostname cached in Baselines |
+| CPU | `:311` → `collect_cpu` (`collect_system.cpp:262`) | Every tick | `/proc/stat` parse (cached FD, below) + per-core rate math |
+| Memory | `:312` → `collect_memory` (`:403`) | Every tick; vmstat sub-tier 2 s (`:426`) | `/proc/meminfo` parse; `std::map` grouping avoided by linear merges (C10) |
+| Disks | `:313` → `collect_disks` (`:463`) | Every tick; usage sub-tier 2 s (`:490`) | `statfs` per non-hidden mount (`:138-140`), remote-probe path `:74-90`; `std::format` uevent path per block device when usage due (`:528`) — small N |
+| Network | `:314` → `collect_network` (`:610`) | Every tick; identity sub-tier 5 s (`:620`) | `/proc/net/dev` parse; MAC `std::format` ×6 fields per iface at 5 s (`:651`) — small N |
+| Socket summary | `:316-317` | When `process_due \|\| port_due` (**every 2 s even on Overview**) | Parses `/proc/net/{tcp,tcp6,udp,udp6}` via lightweight summary path (`src/parsers/linux_net.cpp:277`, stack `to_chars` buffers, CITED C5/`:48`). Fixed floor cost regardless of workspace — INFERRED suspect #5 |
+| Processes | `:321` → `collect_processes` (`collect_processes.cpp:208`) | `process_due` = 2 s (`collect.cpp:297-299`); else cached copy returned (`collect_processes.cpp:212-219`) | The scaling cost: see §2.3 |
+| Ports | `:322` → `collect_ports` (`collect_ports.cpp:39`) | Live path only when `need_live_ports \|\| collect_connections`; otherwise early-return cached (`:87-93`) **but** socket summary was already read above | Live path builds `unordered_map`s (`:95,168,246,405,449`), sorts (`:191,193,378,485`), `std::format` parent/uid strings (`:285,335`). Dormant on Overview after first build |
+| Sensors | `:323` → `collect_sensors` (`collect.cpp:47`) | `sensor_due` 10 s; else cached (`:49-56`) | hwmon/power_supply/RAPL reads via cached FDs; one-time `/sys` topology discovery (CITED C-phase-4; `sources_sys.cpp` not line-audited here) |
+| GPU | `:327` → `collect_gpus` (`collect.cpp:146`) | 4750 ms period (`:154-155`); cached otherwise | Heavy NVML queries only when `collect_gpu_processes` (`:162,189`); that branch builds `unordered_set/map` + per-pid fdinfo reads (`:179-245`). Dormant-demand on Overview still calls `gpus(false)` every ~4.75 s |
+| Pressure/environment | `:325,328-338` | Pressure every tick (3 cached reads, `sources_proc.cpp:193-230`); environment 30 s | Small fixed |
+
+Tier-drift guard: `tier_due(period, at, now)` with 250 ms slack
+(`collect_internal.hpp:36`, `collect.cpp:296-308` CITED C13) prevents
+5 s/10 s tiers slipping to 6 s/12 s and colliding into spikes.
+
+### 2.3 Process collection (the O(nproc) core)
+
+Per `process_due` tick (2 s), `collect_processes`
+(`collect_processes.cpp:208-628`):
+
+1. **Full `/proc` scan** — `linux_sources::processes()`
+   (`src/platform/linux/sources_proc.cpp:126-179`): `open("/proc")` +
+   `readdir` + per-pid `openat`/`read`/`close` of `<pid>/stat` (`:162-168`),
+   one `parse_proc_pid_stat` (`src/parsers/linux_proc.cpp:24`) per process.
+   `expected_records` reservation persists across ticks (`sources_proc.cpp:127,129,177`).
+2. **Per-record work** (`collect_processes.cpp:346-415`): arena hash insert
+   of ticks (`:349`), previous-tick lookup (`:352`), `make_process_sample`
+   (`:353`), UID from arena cache or `process_uid` fstatat (`:360-365`,
+   `sources_proc.cpp:181-191`), username from `Baselines::users`
+   `unordered_map` (`:366`, `snapshot.hpp:302`), `process_details[key]`
+   `unordered_map<std::uint64_t, ProcessDetail>` operator[] (`:371`,
+   `snapshot.hpp:346`).
+3. **Per-process IO** — `process_io()` openat+read of `/proc/<pid>/io`
+   (`sources_proc.cpp:258-299`) for every non-kernel process **when
+   `collect_io`** (`collect_processes.cpp:377-414`). Demand-gated off on the
+   Sensors workspace (git `7722d19`, CITED "skips 1,700 opens/tick" on the
+   Fedora host). On Overview this is paid every 2 s.
+4. **FD refresh (staggered 30 s)** — `fd_due` per detail (`:416-422`):
+   `next_fd_refresh_at = now + 30 s + (pid%7)*4 s` on first sight
+   (`:460-463`), so ~1/7 of processes refresh their FD dir per 2 s tick in
+   steady state. `process_fds()` (`sources_proc.cpp:335-385`) does
+   `readdir` always; `readlinkat` per FD **only if** `collect_sockets ||
+   collect_drm` (`:356-367`) — the Phase-4 suppression (C12). Sockets are
+   collected on first sight, when ports/connections demanded, when the
+   detail already has ports, or when an unmapped listening inode appeared
+   (`collect_processes.cpp:424-426,270-292`).
+5. **Limits/cgroup (120 s)** — `process_limits`/`process_cgroup` openat reads
+   (`sources_proc.cpp:315-333`) gated at `:465-470` (visible in source);
+   cgroup/container/service strings are interned via
+   `Baselines::string_pool` (`snapshot.hpp:435-445`, git `d5e604d`).
+6. **Publication** — `make_shared<const ProcessSummary>` (`:616`); arena
+   double-buffer swap `scratch`/`scratch_prev` (`:627`).
+
+Allocation sites in this path (Source-confirmed): `std::vector<ProcessSample>`
+reserve = scan size (`:330-331`; each `ProcessSample` carries `name`/`user`/
+`ports`/`stop_command` strings, `snapshot.hpp:160-167`); `":" +
+std::to_string(port)` heap string per matched socket inode at FD-refresh
+(`collect_processes.cpp:438`); `std::string` copies in name/user bookkeeping
+(`:374-375`, only on change). The heaptrack run (§3.2) independently shows
+this stack dominating allocation calls.
+
+### 2.4 Render frame build and emission
+
+- **Cell = 16 B, verified**: `alignas(16)`, 10-byte `utf8` array + `len` +
+  `width` + `continuation` + `Style` (`src/render/frame.hpp:27-34`),
+  `static_assert(sizeof(Cell) == 16)` (`frame.hpp:59`). Equality is a
+  branchless 16-byte `memcmp` over zero-padded cells (`frame.hpp:55-57` —
+  padding zeros come from `utf8 = {}` in `set_char`/`set_sv`, `:39-47`).
+  Arithmetic check of C7: 180×54×16 B×2 frames = 311,040 B ≈ 311 KB ✓;
+  at 24 B it was 466,560 B ≈ 467 KB ✓.
+- **Buffers are reused, not reallocated per tick** (Source-confirmed):
+  `current_frame`/`previous_frame` persist (`monitor.cpp:159-160`);
+  `Frame::reset` only resizes on dimension change then `fill()`s
+  (`frame.cpp:16-24,36-40` — a full `std::fill` of 9,720 cells/tick);
+  `render_bytes`/`sync_bytes` persist (`monitor.cpp:162-163`) and
+  `render_frame_into`/`synchronized_output_into` `clear()` + reserve-by-capacity
+  (`driver.cpp:113-125`).
+- **Model cache**: `cached_workload_rows` (`cockpit_models.cpp:785-817`)
+  returns cached `ProcRow`s when snapshot pointer/timestamp + all view state
+  match; rebuild (`build_process_rows` `:332`, sorts `:263,319,493,600,647,669,708,752`)
+  happens once per new snapshot otherwise. Topbar-only patch path avoids a
+  full rebuild when `!full_redraw` (`monitor.cpp:465-468`).
+- **Diff emission**: `render_frame_into` (`driver.cpp:121-168`) walks rows via
+  `row_data(y)` (`frame.hpp:71-76`), skips equal cells (16 B compare),
+  coalesces changed runs, appends CUP + style + `cell.text_view()`.
+  Per-cell work is O(1) small copies; the O(w·h) scan is the floor.
+- **Remaining heap/format sites in widgets** (Source-confirmed, candidates):
+  `render_processes` (≈36 temporary allocations/tick in §3.2 — MEASURED on
+  EC2), `clip_text` temporary strings via `Pen::add`, and per-row
+  `std::format` calls in `widget_workloads.cpp:168-199,424-450` and
+  `cockpit_models.cpp:252,361`. Numeric fields mostly use `std::to_chars`
+  stack buffers (`cockpit_models.cpp:65,83,92`; git `e73062e`).
+- `Frame::put_text` has a single-pass ASCII fast path (`frame.cpp:59-78`;
+  git `95750ea`) falling back to UTF-8 decode + `cp_width` (`:79-123`).
+
+### 2.5 Parsers and platform IO (cost shape)
+
+- Parsers are pure `std::string_view` functions, no IO
+  (`src/parsers/linux_system.cpp:63,119`, `linux_proc.cpp:24`,
+  `linux_net.cpp:277`). Recent history made them fixed-span /
+  allocation-light: zero-alloc `/proc/stat` + cgroup parsing (`33bfdc7`),
+  fixed-span net_dev/snmp/route/io (`1f0a588`), diskstats/pressure without
+  token vectors (`b6ce1cd`), meminfo/vmstat likewise (`3965b5a`), single
+  `LineRange` scanner replacing 12 loops (`62bca33`).
+- Fixed seqfiles use persistent FDs: `read_cached_into`
+  (`src/platform/fd.cpp:113-150`) keeps a `thread_local` map (cap 128,
+  `:125-126`) of `UniqueFd`s and re-reads at offset 0 via `pread`
+  (`read_fd_at_zero_into`, `:53-71`) into caller scratch strings.
+  `parse_cached` (`sources_proc.cpp:79-86`) layers this over
+  `/proc/stat`, `meminfo`, `loadavg`, `uptime`, `vmstat`, `net/snmp`,
+  `pressure/*` (`:89-235`). Per-pid files are **not** cached (openat each
+  time, §2.3) — by necessity (pids churn).
+- Non-cached `read_file` open/read/close remains for low-cadence files:
+  `cpuinfo` (`sources_proc.cpp:95`), `mountinfo` (`:113`), `net/route`
+  (`:244`), `resolv.conf` (`:251`). Their cadences are tier-gated (60 s
+  policy, 30 s environment-class), so INFERRED minor.
+
+### 2.6 Arena usage (Source-confirmed)
+
+- `BumpArena` (`src/sampling/arena.hpp:13-98`): 64 KiB initial blocks
+  (`:61`), bump allocation with alignment ≤64 (`:15-35`), `reset()` zeroes
+  `used` per block but retains capacity (`:48-51`). Two arenas ping-pong as
+  `scratch`/`scratch_prev` (`snapshot.hpp:306-307`); per-tick tables allocate
+  from `scratch` (`collect_processes.cpp:248,277,332-337`) and swap at tick
+  end (`:627`), so a tick's arena storage survives until the next tick's
+  collect finishes (double-buffer lifetime).
+- `ArenaHashMap<K,V>` (`arena.hpp:100-185`): open-addressing linear probe
+  (`:131-166`), Fibonacci hashing `(key * 0x9e3779b97f4a7c15) >> shift`
+  (`:176-179`, git `852f42c` CITED "2.6× faster, shorter probes" — not
+  re-measured here). Persistent instances: `process_ticks`, `process_uids`
+  (`snapshot.hpp:300-304`); per-tick instances `ticks_now`, `uids_now`,
+  `seen_details` (`collect_processes.cpp:332-337`).
+- Escape hatch: everything not in the arena still hits glibc —
+  `ProcessSample` strings/vectors, `unordered_map` details/users/pool,
+  `make_shared<Snapshot>` per tick, `make_shared<ProcessSummary>` per
+  process tick. The arena removes the per-tick *scratch table* churn, not
+  the snapshot payload churn (see §3.2 peak consumers).
+
+### 2.7 Perf work already landed (git log, CITED messages + Source-confirmed where noted)
+
+| Commit | Change | Status |
+|---|---|---|
+| `cb4cf9a` | Phase 3: 16 B Cell, single sampler thread, `pread` FD cache, retire queue, `-O3 -flto` | Source-confirmed (§2.1, §2.4, §2.5); numbers C6/C8/C11 |
+| `3eb758d` | Phase 4: periodic `readlinkat` suppression, tier-drift slack, ProcessSample repack, hwmon topology cache | Source-confirmed gates (§2.2, §2.3); numbers C12/C13 |
+| `4552b18`, `3906743` | Bump arena + arena hash maps for per-tick scratch | Source-confirmed (§2.6) |
+| `852f42c` | Fibonacci hashing for ArenaHashMap ("2.6× faster") | Source-confirmed hash (`arena.hpp:176-179`); factor CITED only |
+| `7722d19` | Demand-gate per-process IO reads (Sensors view skips ~1,700 opens/tick on Fedora host) | Source-confirmed (`monitor.cpp:185-186`, `collect_processes.cpp:377`) |
+| `1e1c4b8`, `e5c2b66`, `ec3d95a` | Sort group indices not ProcRows; group members as slices; port lists as arena string_views | CITED (messages); slice/index style visible `cockpit_models.cpp:493-550` |
+| `a2f8d75`, `e73062e`, `c4e7671`* | Padded fields without materializing strings; per-row numerics via `to_chars`; workload rows built once per tick | `to_chars` Source-confirmed (§2.4); `c4e7671` is the once-per-tick build (model cache §2.4 is stronger) |
+| `d5e604d` | Intern cgroup/container/service strings across snapshots | Source-confirmed (`snapshot.hpp:437-445`) |
+| `95750ea` | Single-pass ASCII fast path in `Frame::put_text` | Source-confirmed (`frame.cpp:59-78`) |
+| `33bfdc7`, `1f0a588`, `b6ce1cd`, `3965b5a`, `62bca33` | Zero-allocation / fixed-span parsers; single LineRange scanner | CITED (messages); parser shape §2.5 |
+| `29ebecf` | Dedupe socket-row parsing; unify tier-due guards | CITED; shared summary §2.2 |
+| `dd36747` | CI heap stage: `measure.sh heap` must yield parseable recording | Source-confirmed (§1.4) |
+
+\* `c4e7671` per `git log` ("Build workload rows once per tick, not twice").
+
+### 2.8 Top-5 cost suspects (INFERRED ranking; Phase 2 to confirm by measurement)
+
+Ranked by source complexity × cadence × §3.2 allocation evidence. These are
+hypotheses, not measured attributions — no per-stage timing exists today (§4).
+
+1. **Per-process `/proc/<pid>/stat` scan + parse every 2 s** —
+   `sources_proc.cpp:126-179` + `linux_proc.cpp:24`, driven from
+   `collect_processes.cpp:221`. Scales linearly with process count; heaptrack's
+   top allocation stack (§3.2). On a 430-process desktop this is ~430
+   openat/read/close + parses per process tick.
+2. **Per-process `/proc/<pid>/io` reads when IO demanded** —
+   `collect_processes.cpp:382` → `sources_proc.cpp:258-299`. Same O(nproc)
+   shape as #1, paid on Overview/Workloads every process tick; the Sensors
+   gate (`7722d19`) proves the cost is material where it was removed.
+3. **Render row model rebuild + per-row formatting each tick** —
+   `cockpit_models.cpp:332,785-817` (rebuild on every new snapshot; cache
+   only helps redraws without a new snapshot), sorts, `widget_workloads.cpp`
+   `std::format` sites, `clip_text` temporaries. MEASURED heap evidence:
+   216 temporary allocations from `render_processes` in 6 s (§3.2).
+4. **Staggered FD-refresh bursts** — `collect_processes.cpp:416-463` +
+   `sources_proc.cpp:335-385`. Steady state spreads ~1/7 of processes per
+   tick, but a refresh against a multi-thousand-FD process (browser/IDE)
+   still pays full `readdir` (+`readlinkat` when sockets demanded) in one
+   tick — tail-latency suspect, not average-cost suspect (CITED C12 history).
+5. **Socket-summary floor cost on non-port workspaces** —
+   `collect.cpp:316-317` reads all four `/proc/net/*` tables every process
+   tick even when `collect_ports` will early-return (`collect_ports.cpp:87-93`).
+   Fixed cost independent of nproc; the lightweight summary parser
+   (`linux_net.cpp:277`) already minimized it, so this ranks last.
+
+---
+
+## 3. New bounded baseline on THIS host (MEASURED)
+
+Protocol (§13.7): same binary/hash (§0), same PTY size, default workspace,
+NVML disabled, 10 s windows, **two repeats retained individually** (no
+best-run selection). Known protocol weakness, stated honestly: `measure.sh
+stat` attaches `<1 s` after launch with no warm-up skip, so each window
+includes cold start (first-tick full FD scan, snapshot-ring fill). Results
+below are therefore *cold-start-inclusive*, not steady-state. CPU frequency
+on this shared hypervisor is not observable/controllable; task-clock spread
+between repeats is the visible symptom.
+
+### 3.1 `perf stat` — 2 × 10 s (`build/perf/perf-stat-20261215T115835Z.txt`, `…115847Z.txt`)
+
+| Counter (10 s, `:u`) | Run 1 | Run 2 | Derived |
+|---|---|---|---|
+| `task-clock:u` | 36.60 ms | 19.10 ms | 0.37% / 0.19% of one core. **1.9× spread between repeats — EC2 neighbour noise dominates this counter.** Do not quote either as "the" CPU% |
+| `instructions:u` | 22,842,346 | 22,360,389 | 2.284M/s / 2.236M/s; median (n=2) 22.60M/10 s. **Only 2.1% spread** — most repeatable counter here |
+| `cycles:u` | 21,109,952 | 21,490,333 | IPC 1.08 / 1.06 (derived). cycles/s ≈2.1M/s is a guest-visible rate, **not** a GHz clock reading on this hypervisor; do not convert to frequency |
+| `branches:u` / `branch-misses:u` | 4,923,893 / 107,676 | 4,810,201 / 109,168 | Miss rate 2.19% / 2.27% (derived) |
+| `L1-dcache-load-misses:u` | 65,530 | 76,621 | 6.6k–7.7k/s. No denominator: miss *rate* uncomputable here (refs=0) |
+| `cache-references:u` / `cache-misses:u` | 0 / 0 | 0 / 0 | **Unavailable on this hypervisor.** Fedora LLC-miss claims (C6/C11/C15) cannot be reproduced or refuted here |
+| `context-switches:u` | 0 | 0 | **Event unusable under `:u` here.** Pre-window `/proc/<pid>/status` snapshot showed `voluntary_ctxt_switches: 6`, `nonvoluntary: 0` at attach in both runs — a point sample, not a window delta; no rate can be derived |
+| `minor-faults:u` | 208 | 206 | Includes startup + ring fill (see protocol caveat). CITED Fedora steady-state was 44/20 s after >300 s uptime (C15) — not comparable to this cold window |
+| `VmRSS` at attach | 6,976 kB | 6,984 kB | Early-life RSS, NVML disabled. Not a steady-state smaps attribution (no `smaps` taken; §4) |
+| `/proc/<pid>/schedstat` at attach | run 2,433,053 ns, 6 slices | run 2,320,511 ns, 6 slices | Consistent with task-clock order of magnitude pre-window |
+
+**Comparison discipline:** the CITED Fedora Phase-4 figure is
+4.12M–4.22M insns/s (C16/V1) on a ~430-process workstation; this host shows
+2.24–2.28M insns/s with ~191 processes. The ratio is explained by workload
+size (process scan scales with nproc, §2.8#1) and host differences, and must
+**not** be read as a regression or an improvement. The honest Phase-0
+headline is the *repeatability picture*: instructions/cycles/branches are
+stable to ~2% across repeats; task-clock (wall-sensitive) varies 1.9×.
+Phase 2 comparisons on this host should therefore privilege instruction
+counts and use simultaneous A/B (`measure.sh ab`) for any CPU-time claim.
+
+### 3.2 `heaptrack` — 6 s, cold-start-inclusive (single run; `build/perf/heaptrack-20261215T115902Z/`)
+
+Optional in Phase 0; run once because it was cheap. Heaptrack interposes on
+allocators, so counts are indicative, not production-exact, and timing is
+perturbed. Headlines from `heaptrack_print`:
+
+- **Most calls:** `std::string` ctor clone — **741 calls** in 6 s, 3.24K peak.
+  Top resolved stack: `parse_proc_pid_stat` ← `linux_sources::processes()` ←
+  `collect_processes` — **236 calls**. Next stacks: `process_cgroup` path
+  (65 calls). This independently corroborates suspect #1 (§2.8).
+- **Peak consumers:** `collect_processes` — **323.98K peak over 98 calls**;
+  `collect()` (Snapshot construction) — **287.28K over 4 calls**. The arena
+  blocks themselves do not appear as heap consumers (they are large rare
+  allocations, consistent with §2.6), but snapshot payload churn does.
+- **Temporary allocations:** `render_processes` — **216 temporary allocations
+  (100%)** in 6 s via `build_cockpit_into` ← `run_monitor`; `clip_text`
+  (35) ← `Pen::add` ← `render_processes`. Corroborates suspect #3. Per-tick
+  division is **not** asserted: redraws in 6 s include startup frames, so
+  an exact allocs/tick figure requires a warm-up-skipped steady window (§4).
+- CI-gate compatibility: output contains a line matching
+  `calls to allocation functions: [1-9]` (§1.4) — the `ci_matrix.sh heap`
+  parse gate would pass on this recording shape.
+
+### 3.3 What was NOT measured (explicit gaps, not invented numbers)
+
+- No steady-state (post-30 s ring-fill) window; no `smaps` attribution run;
+  no `strace` syscall breakdown (sudo constraint, §1.3); no `uprof`/`perf
+  record` attribution; no per-workspace comparison (Overview only);
+  no resize/filter/full-redraw costs; no LLC/cache-miss rates (counters
+  read 0); no context-switch *rate* (event reads 0; only attach snapshots).
+
+---
+
+## 4. Baseline gaps — what Phase 2 must measure
+
+Ordered by decision value. Each item names the missing evidence, why current
+data cannot answer it, and the cheapest adequate method.
+
+1. **Per-stage collect cost breakdown (per tick, by tier).**
+   `collect()` calls 9 stages (`collect.cpp:310-327`) with no timing
+   instrumentation anywhere. Neither CITED Fedora profiles (pre-Phase-1
+   code, C3) nor §3 aggregate counters can attribute current cost to
+   `collect_processes` vs `collect_ports` vs sensors/GPU. Phase 2:
+   `perf record -g` (paranoid=1 here) or `measure.sh uprof` on a `-g`
+   build, ≥60 s steady window, per-workspace. If counters prove blind,
+   propose minimal timing instrumentation as a Phase-2 source change
+   (needs approval; out of Phase 0 scope).
+2. **Steady-state CPU% and instructions/s (warm-up separated, §13.7).**
+   §3 windows are cold-start-inclusive and `task-clock` spread 1.9×.
+   Phase 2: attach after ≥30 s uptime (ring filled, FD stagger steady),
+   ≥3 repeats, report median+spread per counter, interleave A/B runs
+   (`measure.sh ab`) for any before/after claim. Prefer instructions as
+   primary metric on this host (§3.1).
+3. **Allocations per tick in steady state.**
+   §3.2 is a 6 s cold window with heaptrack perturbation. Phase 2:
+   ≥60 s heaptrack with warm-up excluded (record-only start after settle,
+   or subtract startup segment), report allocs/tick distributions split by
+   sampler vs UI thread, and arena block growth (`BumpArena::capacity()`,
+   `arena.hpp:53-57` — currently unobserved at runtime).
+4. **Render cost split per tick: model-build vs fill vs diff vs emit.**
+   Suspect #3 rests on allocation counts, not time. Phase 2: profile
+   attribution (`build_process_rows` vs `Frame::fill` vs
+   `render_frame_into`), plus model-cache hit rate instrumentation or
+   inference from redraw causes (snapshot tick vs input vs resize).
+   Include a filter-active and a resize/full-redraw case — all excluded
+   from §3.
+5. **Cache behaviour on a host that exposes it.**
+   LLC/L1 *rates* are unmeasurable here (`cache-references:u` = 0, §3.1).
+   The Fedora cache narrative (C6/C11) currently has no EC2-checkable
+   counterpart. Phase 2: either accept L1-miss counts only (with the
+   missing denominator stated), or run the cache-miss experiments on
+   bare metal. Do not fabricate miss rates from this VM.
+6. **Syscall counts per tick on this host (openat/readlinkat/statfs/brk/mprotect).**
+   Blocked in Phase 0 by the no-sudo constraint and Ubuntu ptrace_scope
+   (`perf-toolkit.md:64-66`). Phase 2 first step: test whether
+   `measure.sh strace` works own-descendant (pty_hold child) without root;
+   if not, use `bpftrace` userspace-safe probes or accept the gap
+   explicitly. This is the only way to re-check C4/C5/C9/C12-class claims.
+7. **Context-switch and futex behaviour.**
+   `context-switches:u` reads 0 here (§3.1). Phase 2: delta
+   `/proc/<pid>/status` voluntary/nonvoluntary + `schedstat` slices over a
+   defined window (the attach-snapshot method in `measure.sh stat` is
+   insufficient — record before/after values).
+8. **Per-workspace and demand-matrix costs.**
+   §3 measured Overview only. Ports-live (workspace 4), Sensors
+   (IO-gated, GPU-processes on), and Workloads paths have materially
+   different collect/render mixes (§2.1 demand matrix, §2.8#5). Phase 2:
+   one `perf stat` + heaptrack set per workspace, same protocol, so the
+   demand gates' savings are *measured* rather than CITED from commit
+   messages (`7722d19`).
+9. **Tick tail latency / overrun behaviour.**
+   Sampler already counts `completed`/`skipped` ticks and deadline stalls
+   (`sampler.cpp:179-192,225-240`) but nothing surfaces collect-duration
+   percentiles; CITED Fedora history had 1 s spikes from tier collisions
+   (C13). Phase 2: collect-duration histogram per tier (instrumentation or
+   external sampling), worst-case tick under FD-refresh bursts (#4 §2.8).
+10. **Scaling vs process count.**
+    §3's ~191-process host cannot validate behaviour at 430 (Fedora) or
+    1,000+ processes. Phase 2: synthetic process load (spawn N sleepers)
+    or quota'd namespace, measure insns/tick vs N to confirm the linear
+    model in §2.8#1/#2 and find knees (arena growth, hash probe lengths).
+
+## 5. Risks and noise notes for Phase 2
+
+- **EC2 neighbours:** `task-clock` varied 1.9× across back-to-back identical
+  10 s runs (§3.1) while instructions varied 2.1%. Any Phase-2 CPU-time
+  claim from sequential (non-simultaneous) runs on this host is noise-grade.
+  Simultaneous A/B is mandatory for comparisons; instructions primary.
+- **Counter blindness:** cache-references/misses and `context-switches:u`
+  silently read 0 — a Phase-2 run that "shows 0 cache misses" would be a
+  measurement artifact, not a result. L1-dcache-load-misses is present but
+  denominator-less.
+- **Cold-start contamination:** `measure.sh stat` has no warm-up skip;
+  first-tick full FD scan + 30 s ring fill inflate faults, RSS growth, and
+  early-tick costs. Steady-state claims need the §4.2 protocol.
+- **NVML asymmetry:** Fedora numbers carry ~19.5 MiB NVIDIA RSS and its
+  query costs (C14/V2); this host has neither. RSS/CPU comparisons across
+  hosts must state NVML on/off (`TRIAGE_DISABLE_NVML=1` was set in §3).
+- **Heaptrack perturbation:** §3.2 counts come from an interposing tracer;
+  use for *where/how many* questions, never for timing, and re-baseline in
+  Phase 2 with warm-up excluded.
+- **CITED deltas are not regression baselines:** Phase 1–4 factors
+  (C5/C11/C15) were measured on pre-refactor binaries that no longer exist
+  in-tree. Phase 2 must re-derive its own A/B baselines from `HEAD` builds
+  (e.g. `measure.sh ab` old-vs-new release builds) rather than comparing
+  against Fedora absolutes.
+
+## 6. Phase 2 steady-state baseline (MEASURED, 2026-12-15)
+
+Conditions: commit `6621032`, release binary (2,002,112 B, sha256
+`06eb4c9a…`), PTY 180×54, Overview, 1000 ms cadence,
+`TRIAGE_DISABLE_NVML=1`, `05` protocol (warm-up ≥30 s). Caveat: the three
+Phase-2 agents ran concurrently on this 4-vCPU host; per-process counters
+(instructions, allocations, syscalls, RSS) are unaffected in kind, but
+wall-clock/task-clock carry a concurrent-activity asterisk — instructions
+remain primary. Raw artifacts under `build/perf/phase2{ a,b}-*` (gitignored).
+
+### 6.1 CPU (30 s windows ×2 after 35 s warm-up; `perf record` 60 s)
+
+| Counter | Mean | Spread |
+|---|---|---|
+| instructions | 69.58M (2.32M/s) | 0.71% |
+| cycles | 63.96M | 0.17% |
+| task-clock | 77.5 ms (0.26% of 1 core) | 4.10% |
+| branches / branch-misses | 15.00M / 332k (2.22%) | ≤0.93% |
+| L1-dcache-load-misses | 216,918 (7,230/s, no denominator) | 0.04% |
+| minor-faults | 395 (declining across windows) | 38.5% |
+| context-switches (plain) | 62.5 (≈2.1/s; `/proc` voluntary = 1.00/s exactly) | 1.6% |
+
+IPC ≈1.09. Steal ≈ +2 ticks over ~155 s (negligible). `perf record
+cycles:u`: n=437 samples, 0 lost — coarse clusters only (±1.4 pp at
+p≈10%): render (`build_cockpit_into` 9.8%, `Frame::fill_rect` 8.6%) and
+parse (`parse_proc_pid_stat` most samples, 46) dominate; ordering within
+≤3 samples is noise. Consistent with §2.8 suspects #1/#3 at hypothesis grade.
+
+### 6.2 Heap (heaptrack 80 s, cold-start-inclusive; marginal-rate estimator)
+
+No time filter exists in `heaptrack_print` — rates below subtract the
+§3.2 6 s cold run (same startup burst assumed; INFERRED):
+**≈287 alloc calls, 53 temporaries, 363 kB gross per 1 s tick.**
+Peak heap 2.57 MB (live-set maximum, not a rate). Top stack remains
+`parse_proc_pid_stat ← processes ← collect_processes` (marginal
+31.5/s ≈ 63 per 2 s process-tick — suspect #1 confirmed at steady rate).
+Render temporaries 2,511/80 s are 100% of `render_processes` allocations
+(marginal ≈31/tick — suspect #3, half the cold-window rate). String
+ctor/assign dominate call sites. Leaked-at-exit identical at 6 s and 80 s.
+
+### 6.3 RSS (180 s plain run, 5 s samples, n=37) — PLATEAU, no leak evidence
+
+VmRSS 6,944 kB → 9,352 kB peak at ~75 s → flat 55 s → **step-down 328 kB
+at ~132 s** → dead flat 9,024 kB to 180 s. All growth is RssAnon during
+warm-up (ring fill); RssFile constant 6,036 kB. Post-75 s slope ≈ 0 with
+a downward step — incompatible with monotonic leak retention. Caveat:
+180 s bounds detection to kB/min-class drift; slower leaks need longer
+trends (extend this sampler). End smaps_rollup: Rss 9,024 kB, Pss
+5,535 kB, Anonymous 2,988 kB, Private_Dirty 2,988 kB, Swap 0.
+
+### 6.4 Syscalls (47 s launch-under-strace `-c -f`, cold-inclusive)
+
+Attach to a running instance denied (`ptrace_scope=1`); fallback used —
+rates are 47 s averages incl. cold start, stated bias. 23,857 calls:
+`poll` 59% of time (1/s, the idle main loop, expected); `read` 150/s,
+`openat` 145/s, `close` 141/s (≈580/s combined — the per-pid `/proc`
+open/read/close shape, ×2 per 2 s process-tick); `pread64` 25/s
+(cached-FD path working); `getdents64` 4.2/s; `readlinkat` 13/s
+(staggered FD refresh); `write` ≈2/s (frame emission). `brk` 5 total —
+arena/retire discipline holding.
+
+### 6.5 Tracing with sudo (user-approved one-shots, ≤20 s each)
+
+`bpftrace` PASS (BTF/CO-RE loads and runs); `trace-cmd` PASS
+(record/report proven — always filter `-F <pid>`, unfiltered capture
+includes host processes); **BCC FAIL** — 0.35 cannot compile against
+7.0 kernel headers (`fs.h` static_assert; not a privilege issue, zero
+Phase-3 budget, use bpftrace equivalents); **drgn FAIL live** — missing
+kernel debuginfo (needs official ddebs pocket + matching dbgsym;
+sudo alone insufficient). These supersede the no-sudo DEGRADED rows
+for bpftrace/trace-cmd in `08`.
+
+Exact elevated commands executed (Phase 2C; every `sudo` wrapped in
+`timeout` ≤20 s; outputs only under `/tmp/opencode/phase2c/`, cleaned
+afterward — scratch verified empty in Phase 5 review):
+
+```sh
+sudo timeout 15 bpftrace --info 2>&1 | head -30
+sudo timeout 10 bpftrace -e 'BEGIN { printf("probe-ok\n"); exit(); }'
+sudo timeout 15 trace-cmd list -F > /tmp/opencode/phase2c/trace-cmd-list.txt 2>&1
+sudo timeout 15 trace-cmd record -e sched:sched_process_exec \
+  -o /tmp/opencode/phase2c/trace.dat sleep 2
+sudo timeout 10 trace-cmd report -i /tmp/opencode/phase2c/trace.dat 2>&1 | head -30
+sudo timeout 10 rm -f /tmp/opencode/phase2c/trace.dat
+sudo timeout 20 /usr/sbin/profile-bpfcc 5
+sudo timeout 20 /usr/sbin/runqlat-bpfcc 1 3
+sudo timeout 15 drgn -k -e "print('probe-ok')"
+sudo timeout 15 python3 -c "import drgn; prog = drgn.program_from_kernel(); prog['init_task']"
+```
+
+State-change affirmation: **no `sysctl`, governor, power, or SELinux
+changes were made at any point in Phase 2**;
+`/proc/sys/kernel/perf_event_paranoid` remained 1 throughout
+(independently re-verified in Phase 5). The `trace-cmd record` above
+was unfiltered (captured unrelated host processes in its 2 s window —
+hence the `-F` requirement for future runs); the resulting `trace.dat`
+(2,269,514 B) was deleted after reporting.
+
+### 6.6 §4 gap closure status
+
+Rate-truth note (Phase 5 independent re-measurement): §6.1's 2.32M/s
+was authentic for its own run (raw files match to the digit) but three
+later independent 25 s windows (E1 A/B legs, E2 glibc leg, validator
+re-run) band at ≈53.4M/25 s ≈ 2.14M/s. Quote the later band as the
+current steady-state rate; §6.1 remains the spread/method reference.
+Plausible cause: §6.1 ran concurrently with the other Phase-2 agents
+and host process-count drift (192 processes at validator run).
+
+Closed: steady CPU/instructions (item 2, via §6.1), steady alloc rates
+(item 3, marginal estimator), RSS trend (leak verdict §6.3), syscall
+profile (launch-under-strace method). Still open: precise per-stage
+timing (record is coarse at n=437; needs instrumentation or longer
+higher-freq records), per-workspace costs, tail tick latency,
+nproc scaling, raw LLC events, drgn symbols, BCC headers.
+
+---
+*Phase 0 + Phase 2 baseline. Companion context:
+`docs/performance-engineering.md` (case study, CITED),
+`docs/perf-toolkit.md` (tooling), `docs/verification.md` (gates).
+Raw artifacts: `build/perf/` (gitignored).*
