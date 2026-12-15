@@ -43,6 +43,7 @@ struct Pen {
 
   Pen(Frame& f, int x0, int y0, int width, bool ascii_mode);
   void add(std::string_view text, Style style);
+  void add_padded(std::string_view text, int width, Style style);
   void right(std::string_view text, Style style);
 };
 
@@ -78,6 +79,7 @@ std::string cpu_state_text(char state, bool ascii);
 std::string fmt_ratio(int used, int limit, bool ascii);
 std::string fmt_fd_ratio(std::optional<int> fds, std::optional<int> limit, bool ascii);
 std::string pad_field(std::string_view text, int width, bool ascii);
+void append_padded(std::string& out, std::string_view text, int width, bool ascii);
 
 struct ProcColumnLayout {
   bool show_io{false};

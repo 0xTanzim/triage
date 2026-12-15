@@ -158,6 +158,30 @@ void Pen::add(std::string_view text, Style style) {
   col += display_width(clipped);
 }
 
+void Pen::add_padded(std::string_view text, int width, Style style) {
+  if (width <= 0) return;
+  const int room = end - col;
+  if (room <= 0) return;
+  const int field = std::min(width, room);
+  if (plain_ascii(text) && static_cast<int>(text.size()) <= field) {
+    const int n = static_cast<int>(text.size());
+    if (n > 0) {
+      frame.put_text(col, y, text, style);
+      col += n;
+    }
+    int pad = field - n;
+    static constexpr std::string_view kSpaces = "                                ";
+    while (pad > 0) {
+      const int chunk = std::min(pad, static_cast<int>(kSpaces.size()));
+      frame.put_text(col, y, kSpaces.substr(0, static_cast<std::size_t>(chunk)), style);
+      col += chunk;
+      pad -= chunk;
+    }
+    return;
+  }
+  add(pad_field(text, width, ascii), style);
+}
+
 void Pen::right(std::string_view text, Style style) {
   const std::string clipped = clip_text(text, end - col, ascii);
   const int w = display_width(clipped);
@@ -443,6 +467,16 @@ std::string fmt_fd_ratio(std::optional<int> fds, std::optional<int> limit, bool 
     cap = std::to_string(*limit);
   }
   return std::to_string(*fds) + "/" + cap;
+}
+
+void append_padded(std::string& out, std::string_view text, int width, bool ascii) {
+  if (width <= 0) return;
+  if (plain_ascii(text) && static_cast<int>(text.size()) <= width) {
+    out.append(text);
+    out.append(static_cast<std::size_t>(width - static_cast<int>(text.size())), ' ');
+    return;
+  }
+  out.append(pad_field(text, width, ascii));
 }
 
 std::string pad_field(std::string_view text, int width, bool ascii) {

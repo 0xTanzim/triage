@@ -45,7 +45,8 @@ void render_storage_detail(Frame& frame, const PanelContent& area, const Snapsho
   const int model_width = show_smart ? 18 : 12;
   if (y < bottom) {
     std::string header = std::format("{:<10}", "DEVICE");
-    if (show_model) header += " " + pad_field("MODEL", model_width, ascii);
+    if (show_model) header += " ";
+    append_padded(header, "MODEL", model_width, ascii);
     header += std::format(" {:>6} {:>8} {:>8} {:>5} {:>5} {:>4}", "SIZE", "READ", "WRITE",
                           "IOPS", "LAT", "UTIL");
     if (show_smart) header += std::format(" {:>4}", "TEMP");
@@ -105,11 +106,9 @@ void render_storage_detail(Frame& frame, const PanelContent& area, const Snapsho
       if (row.device != nullptr) {
         const auto& device = *row.device;
         Pen line(frame, area.x, y++, area.w, ascii);
-        line.add(pad_field(device.name, 10, ascii),
-                 make_style(ColorRole::Bright));
+        line.add_padded(device.name, 10, make_style(ColorRole::Bright));
         if (show_model) {
-          line.add(" " + pad_field(device.model, model_width, ascii),
-                   make_style(ColorRole::Dim));
+          line.add(" ", make_style(ColorRole::Dim)); line.add_padded(device.model, model_width, make_style(ColorRole::Dim));
         }
         line.add(std::format(" {:>6}", fmt_compact_bytes(device.size.v)),
                  make_style(ColorRole::Default));
@@ -131,19 +130,17 @@ void render_storage_detail(Frame& frame, const PanelContent& area, const Snapsho
           const std::string smart = device.temp_celsius.has_value()
                                         ? std::format("{:.0f}C", *device.temp_celsius)
                                         : device.smart;
-          line.add(" " + pad_field(smart.empty() ? std::string(dot(ascii)) : smart, 4, ascii),
-                   make_style(device.temp_celsius.value_or(0.0) >= 70.0 ? ColorRole::Warn
+          line.add(" ", make_style(device.temp_celsius.value_or(0.0) >= 70.0 ? ColorRole::Warn
+                                                                        : ColorRole::Dim)); line.add_padded(smart.empty() ? std::string(dot(ascii)) : smart, 4, make_style(device.temp_celsius.value_or(0.0) >= 70.0 ? ColorRole::Warn
                                                                         : ColorRole::Dim));
         }
       } else if (row.mount != nullptr) {
 
         const auto& mount = *row.mount;
         Pen line(frame, area.x, y++, area.w, ascii);
-        line.add(pad_field(device_short(mount.device), 10, ascii),
-                 make_style(ColorRole::Bright));
-        line.add(" " + pad_field(mounts_text(mount), 22, ascii),
-                 make_style(ColorRole::Default));
-        line.add(" " + pad_field(mount.fstype, 7, ascii), make_style(ColorRole::Dim));
+        line.add_padded(device_short(mount.device), 10, make_style(ColorRole::Bright));
+        line.add(" ", make_style(ColorRole::Default)); line.add_padded(mounts_text(mount), 22, make_style(ColorRole::Default));
+        line.add(" ", make_style(ColorRole::Dim)); line.add_padded(mount.fstype, 7, make_style(ColorRole::Dim));
         line.add(std::format(" {:>4.0f}%", mount.use_percent),
                  make_style(severity_role(mount.use_percent)));
       }
@@ -152,12 +149,11 @@ void render_storage_detail(Frame& frame, const PanelContent& area, const Snapsho
       Pen line(frame, area.x, y++, area.w, ascii);
       line.add(row.last ? (ascii ? "`- " : "\u2514\u2500 ") : (ascii ? "|- " : "\u251c\u2500 "),
                make_style(ColorRole::Border));
-      line.add(pad_field(part.name, 10, ascii), make_style(ColorRole::Dim));
+      line.add_padded(part.name, 10, make_style(ColorRole::Dim));
       if (row.mount != nullptr) {
         const int mount_w = area.w >= 78 ? 16 : 12;
-        line.add(" " + pad_field(mounts_text(*row.mount), mount_w, ascii),
-                 make_style(ColorRole::Default));
-        line.add(" " + pad_field(row.mount->fstype, 6, ascii), make_style(ColorRole::Dim));
+        line.add(" ", make_style(ColorRole::Default)); line.add_padded(mounts_text(*row.mount), mount_w, make_style(ColorRole::Default));
+        line.add(" ", make_style(ColorRole::Dim)); line.add_padded(row.mount->fstype, 6, make_style(ColorRole::Dim));
         if (area.w >= 72 && row.mount->total.v > 0) {
           const std::string cap = std::format("{}/{}", fmt_compact_bytes(row.mount->used.v),
                                               fmt_compact_bytes(row.mount->total.v));
@@ -221,8 +217,7 @@ void render_storage_detail(Frame& frame, const PanelContent& area, const Snapsho
       const ColorRole bg = selected ? ColorRole::Selected : ColorRole::Panel;
       line.add(std::format("{:>7}", process.pid.v),
                make_style(selected ? ColorRole::Bright : ColorRole::Dim, bg));
-      line.add(" " + pad_field(process.name, 16, ascii),
-               make_style(ColorRole::Default, bg, selected));
+      line.add(" ", make_style(ColorRole::Default, bg, selected)); line.add_padded(process.name, 16, make_style(ColorRole::Default, bg, selected));
       line.add(std::format(" {:>2}", process.state_char == 'D' ? "D" : "·"),
                make_style(process.state_char == 'D' ? ColorRole::Critical : ColorRole::Dim, bg));
       line.add(std::format(" {:>8}", fmt_rate(process.io_read_bps, ascii)),
@@ -523,7 +518,7 @@ void render_port_table(Frame& frame, const PanelContent& area, const std::vector
   std::string header;
   const auto field = [&header](std::string_view text, int width, bool ascii_fold) {
     if (!header.empty()) header.push_back(' ');
-    header += pad_field(text, width, ascii_fold);
+    append_padded(header, text, width, ascii_fold);
   };
   if (show_proto) field("PROTO", 5, ascii);
   field("PORT", 7, ascii);
@@ -570,7 +565,7 @@ void render_port_table(Frame& frame, const PanelContent& area, const std::vector
     const auto add_field = [&line, row_bg, ascii](std::string_view text, int width,
                                                   ColorRole role, bool bold = false) {
       if (line.col > line.x) line.add(" ", make_style(role, row_bg));
-      line.add(pad_field(text, width, ascii), make_style(role, row_bg, bold));
+      line.add_padded(text, width, make_style(role, row_bg, bold));
     };
     if (show_proto) {
       add_field(row.udp ? "udp" : "tcp", 5, ColorRole::Dim);
@@ -633,7 +628,7 @@ void render_ifaces(Frame& frame, const PanelContent& area, const Snapshot& snaps
   std::string header;
   const auto field = [&header](std::string_view text, int width) {
     if (!header.empty()) header.push_back(' ');
-    header += pad_field(text, width, true);
+    append_padded(header, text, width, true);
   };
   field("IFACE", iface_width);
   field("STATE", 5);
@@ -674,7 +669,7 @@ void render_ifaces(Frame& frame, const PanelContent& area, const Snapshot& snaps
     }
     const auto add = [&](std::string_view text, int width, ColorRole role, bool bold = false) {
       if (line.col > line.x) line.add(" ", make_style(role, row_bg));
-      line.add(pad_field(text, width, ascii), make_style(role, row_bg, bold));
+      line.add_padded(text, width, make_style(role, row_bg, bold));
     };
     const bool up = net.state == "up";
     add(net.name, iface_width, up ? ColorRole::Default : ColorRole::Dim, focused);
@@ -765,12 +760,10 @@ void render_connections(Frame& frame, const PanelContent& area, const Snapshot& 
             ? ColorRole::Warn
             : (c.state == SocketState::Established ? ColorRole::Good : ColorRole::Dim);
     Pen row(frame, area.x, y++, area.w, ascii);
-    row.add(pad_field(c.udp ? "udp" : "tcp", 5, ascii) + " ", make_style(ColorRole::Dim));
-    row.add(pad_field(state_label(c.state), 9, ascii) + " ", make_style(st_role));
-    row.add(pad_field(clip_text(c.process, app_w, ascii), app_w, ascii) + " ",
-            make_style(ColorRole::Default));
-    row.add(pad_field(clip_text(remote, rem_w, ascii), rem_w, ascii) + " ",
-            make_style(ColorRole::Dim));
+    row.add_padded(c.udp ? "udp" : "tcp", 5, make_style(ColorRole::Dim));
+    row.add_padded(state_label(c.state), 9, make_style(st_role));
+    row.add_padded(clip_text(c.process, app_w, ascii), app_w, make_style(ColorRole::Default));
+    row.add_padded(clip_text(remote, rem_w, ascii), rem_w, make_style(ColorRole::Dim));
     row.add(std::format("{:>5}", c.count > 1 ? std::format("x{}", c.count) : "1"),
             make_style(ColorRole::Accent));
   }

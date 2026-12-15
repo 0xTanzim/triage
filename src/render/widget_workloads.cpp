@@ -280,7 +280,7 @@ void render_processes(Frame& frame, const Box& box, const Snapshot& snapshot,
     Pen hdr(frame, area.x, area.y, area.w, ascii);
     add_right_col(hdr, 7, sort_label("PID", SortColumn::Pid), dim, false);
     hdr.add("  ", dim);
-    hdr.add(pad_field(sort_label(name_header, SortColumn::Name), name_width, ascii), dim);
+    hdr.add_padded(sort_label(name_header, SortColumn::Name), name_width, dim);
     hdr.add("  ", dim);
     add_right_col(hdr, 2, sort_label("ST", SortColumn::State), dim, false);
     add_right_col(hdr, 7, sort_label("CPU%", SortColumn::Cpu), dim);
@@ -381,14 +381,14 @@ void render_processes(Frame& frame, const Box& box, const Snapshot& snapshot,
     } else if ((base_name_w + badge_width <= name_width) ||
                (badge_width > 0 && badge_width < name_width)) {
 
-      line.add(pad_field(base_name, name_width - badge_width, ascii), name_style);
+      line.add_padded(base_name, name_width - badge_width, name_style);
       line.add(container_badge, make_style(badge_role, row_bg, selected));
     } else if (base_name_w + port_width <= name_width) {
-      line.add(pad_field(base_name, name_width - port_width, ascii), name_style);
+      line.add_padded(base_name, name_width - port_width, name_style);
       line.add(" ", make_style(ColorRole::Default, row_bg));
       line.add(port_tag, make_style(ColorRole::Accent, row_bg, selected));
     } else {
-      line.add(pad_field(base_name, name_width, ascii), name_style);
+      line.add_padded(base_name, name_width, name_style);
     }
     line.add("  ", make_style(state_color(row.state), row_bg));
     add_right_col(line, 2, cpu_state_text(row.state, ascii),

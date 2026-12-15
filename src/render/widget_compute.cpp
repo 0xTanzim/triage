@@ -232,9 +232,8 @@ void draw_cpu_table(Frame& frame, const PanelContent& area, const CpuSample& cpu
     const auto* core = sorted[static_cast<std::size_t>(i)];
     const double pct = core->percent.value_or(0.0);
     Pen row(frame, area.x, area.y + 1 + i, area.w, ascii);
-    row.add(pad_field(pad_core(core->index, n), 4, ascii), make_style(ColorRole::Default));
-    row.add(pad_field("  N" + std::to_string(core->numa_node.value_or(0)), 5, ascii),
-            make_style(ColorRole::Dim));
+    row.add_padded(pad_core(core->index, n), 4, make_style(ColorRole::Default));
+    row.add_padded("  N" + std::to_string(core->numa_node.value_or(0)), 5, make_style(ColorRole::Dim));
     const std::string total_text = fmt_percent(core->percent, ascii);
     const int total_pad = std::max(0, 5 - display_width(total_text));
     std::string total_field(static_cast<std::size_t>(total_pad), ' ');
@@ -583,12 +582,9 @@ void render_gpu(Frame& frame, const Box& box, const Snapshot& snapshot, const Co
     }
     Pen line(frame, area.x, y++, area.w, ascii);
     line.add(std::format("{:>7} ", proc.pid.v), make_style(ColorRole::Dim, bg));
-    line.add(pad_field(proc.name.empty() ? "?" : proc.name, proc_w, ascii) + " ",
-             make_style(ColorRole::Default, bg, selected));
-    line.add(pad_field(proc.type.empty() ? "-" : proc.type, 6, ascii) + " ",
-             make_style(ColorRole::Dim, bg));
-    line.add(pad_field(proc.gpu_name.empty() ? "-" : proc.gpu_name, 4, ascii) + " ",
-             make_style(ColorRole::Dim, bg));
+    line.add_padded(proc.name.empty() ? "?" : proc.name, proc_w, make_style(ColorRole::Default, bg, selected));
+    line.add_padded(proc.type.empty() ? "-" : proc.type, 6, make_style(ColorRole::Dim, bg));
+    line.add_padded(proc.gpu_name.empty() ? "-" : proc.gpu_name, 4, make_style(ColorRole::Dim, bg));
     line.add(std::format("{:>6} ", fmt_percent(proc.engine_percent, ascii)),
              make_style(ColorRole::Default, bg));
     line.add(std::format("{:>7}", proc.vram_bytes.has_value()
@@ -642,7 +638,7 @@ void render_memory(Frame& frame, const Box& box, const Snapshot& snapshot,
     auto mem_row = [&](int y, std::string_view label, double frac, ColorRole fill,
                        bool split, std::string_view right_text) {
       Pen row(frame, area.x, y, area.w, ascii);
-      row.add(pad_field(label, 6, ascii), make_style(ColorRole::Dim));
+      row.add_padded(label, 6, make_style(ColorRole::Dim));
       if (split) {
         draw_split_meter(frame, row.col, row.y, bar_w, used_frac, cache_frac, ascii);
       } else {
