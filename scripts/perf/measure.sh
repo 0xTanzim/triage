@@ -227,12 +227,13 @@ cd $(printf '%q' "$out")
 heaptrack --record-only -- $(printf '%q' "$bin") "\$@" 0<&0 &
 HT=\$!
 APP_EXE=$(printf '%q' "$app_exe")
+APP_BASE=$(printf '%q' "$(basename "$bin")")
 stop_app() {
   tries=0
   while [ "\$tries" -lt 20 ]; do
     for c in \$(pgrep -P "\$HT" 2>/dev/null); do
       exe=\$(readlink "/proc/\$c/exe" 2>/dev/null || true)
-      if [ "\$exe" = "\$APP_EXE" ]; then
+      if [ "\$exe" = "\$APP_EXE" ] || [ "\${exe##*/}" = "\$APP_BASE" ]; then
         kill -TERM "\$c" 2>/dev/null
         return 0
       fi
