@@ -111,7 +111,6 @@ bool probe_remote_statfs(const std::string& path, struct statfs& out_st,
 
 std::vector<DiskSample> build_disk_usage(const MountTable& table, bool show_hidden_mounts) {
 
-
   struct MountStat {
     std::string mount;
     std::string device;
@@ -317,9 +316,6 @@ void collect_cpu(Snapshot& s, Baselines& baselines) {
                                     baselines.cpuset ? &*baselines.cpuset : nullptr,
                                     sample.cpuset_known);
 
-
-
-
   if (!baselines.frequency_probed) {
     const auto probe = linux_sources::probe_cpu_frequency();
     bool cpuinfo_mhz = false;
@@ -375,8 +371,6 @@ void collect_cpu(Snapshot& s, Baselines& baselines) {
   }
   sample.frequency_why = baselines.frequency_why;
 
-
-
   bool all_mapped = !sample.cores.empty();
 #if TRIAGE_HAS_FLAT_MAP
   std::flat_set<int> nodes;
@@ -426,7 +420,6 @@ void collect_memory(Snapshot& s, Baselines& baselines, const CollectOptions& opt
   if (const auto pct = Percent::of(sample.used.v, sample.total.v)) {
     sample.used_percent = pct->value();
   }
-
 
   const auto now = std::chrono::steady_clock::now();
   const bool due =
@@ -492,8 +485,6 @@ void collect_disks(Snapshot& s, Baselines& baselines, const CollectOptions& opti
     return;
   }
 
-
-
   const bool usage_due =
       !baselines.disk_usage || baselines.disk_usage_hidden != baselines.show_hidden_mounts ||
       tier_due(options.disk_usage_period, baselines.disk_usage_at, now);
@@ -521,7 +512,6 @@ void collect_disks(Snapshot& s, Baselines& baselines, const CollectOptions& opti
     std::vector<DiskSample> out = *baselines.disk_usage;
     for (auto& d : out) {
       std::string name = device_basename(d.device);
-
 
       if (!has_disk_stat(name) && baselines.block_devices) {
         for (const auto& info : *baselines.block_devices) {
@@ -568,7 +558,6 @@ void collect_disks(Snapshot& s, Baselines& baselines, const CollectOptions& opti
     s.disks = Metric<std::vector<DiskSample>>::ok(std::move(out),
                                                  SourceId{"/proc/self/mountinfo"});
   }
-
 
   if (baselines.block_devices) {
     std::vector<DeviceSample> devices;
@@ -626,8 +615,6 @@ void collect_network(Snapshot& s, Baselines& baselines, const CollectOptions& op
     baselines.net.reset();
     return;
   }
-
-
 
   const bool identity_due =
       tier_due(options.net_identity_period, baselines.net_identity_at, now);
@@ -735,7 +722,6 @@ void collect_network(Snapshot& s, Baselines& baselines, const CollectOptions& op
   }
   s.net = Metric<std::vector<NetSample>>::ok(std::move(out), net.source());
   baselines.net = *net;
-
 
   const auto now_net = std::chrono::steady_clock::now();
   if (!baselines.tcp_snmp || now_net - baselines.tcp_snmp_at >= std::chrono::seconds{2}) {

@@ -1,7 +1,5 @@
 #pragma once
 
-
-
 #include <optional>
 #include <string>
 
@@ -19,7 +17,6 @@ struct Diagnosis {
   std::string action;
   std::optional<Pid> culprit;
 };
-
 
 inline constexpr double kMemoryPressureThreshold = 25.0;
 inline constexpr double kSwapInThresholdBps = 20.0 * 1024.0 * 1024.0;

@@ -1,7 +1,5 @@
 #pragma once
 
-
-
 #include <cstdint>
 #include <optional>
 #include <span>
@@ -35,11 +33,8 @@ enum class PanelId : std::uint8_t {
 enum class Breakpoint : std::uint8_t { XL, MD, SM, XS };
 enum class Lens : std::uint8_t { Apps, Services, Containers, Ports, Tree };
 
-
 enum class PortLens : std::uint8_t { Dev, Exposed, All, Conns, Ifaces };
 enum class CpuView : std::uint8_t { Heatmap, Grid, Table };
-
-
 
 struct ProcTarget {
   Pid pid{};
@@ -48,8 +43,6 @@ struct ProcTarget {
 };
 enum class Drawer : std::uint8_t { None, Explain, Inspect };
 enum class GlyphMode : std::uint8_t { Unicode, Ascii };
-
-
 
 enum class SortColumn : std::uint8_t { Cpu, Memory, Pid, Name, State, Io, Fds };
 
@@ -62,7 +55,6 @@ struct CockpitState {
   int selected_core{0};
   Pid selected_pid{};
   Pid saved_proc_pid{};
-
 
   std::uint16_t selected_port{0};
   bool selected_udp{false};
@@ -92,7 +84,6 @@ struct CockpitState {
   bool baseline{false};
   bool order_locked{false};
 
-
   std::vector<Pid> locked_order;
   bool show_kernel{false};
   bool show_hidden{false};
@@ -102,12 +93,9 @@ struct CockpitState {
   std::string toast;
   std::string signal_target;
 
-
-
   Pid signal_pid{};
   std::uint64_t signal_starttime{0};
   bool signal_critical{false};
-
 
   bool signal_free_port{false};
   bool signal_managed{false};
@@ -121,10 +109,8 @@ struct CockpitState {
   std::string signal_stop_command;
   int signal_children{0};
 
-
   std::uint16_t signal_port{0};
   bool signal_udp{false};
-
 
   std::uint16_t pending_free_port{0};
   bool pending_free_udp{false};
@@ -161,8 +147,6 @@ struct CockpitPlan {
   std::vector<PanelRegion> regions;
 };
 
-
-
 struct ProcRow {
   Pid pid{};
   std::string name;
@@ -193,7 +177,6 @@ struct ProcRow {
   std::shared_ptr<const std::string> container;
   int count{1};
   int depth{0};
-
 
   bool has_children{false};
   bool expanded{false};
@@ -246,12 +229,8 @@ void build_cockpit_into(Frame& target, int width, int height, const Snapshot& sn
 void patch_cockpit_topbar(Frame& frame, const CockpitPlan& plan, const Snapshot& snapshot,
                           const CockpitState& state, GlyphMode glyphs);
 
-
-
 [[nodiscard]] std::vector<ProcRow> build_process_rows(const Snapshot& snapshot,
                                                       const CockpitState& state);
-
-
 
 [[nodiscard]] std::vector<ProcRow> build_port_rows(const Snapshot& snapshot,
                                                    const CockpitState& state);
@@ -260,14 +239,10 @@ void patch_cockpit_topbar(Frame& frame, const CockpitPlan& plan, const Snapshot&
                                                                bool ports_panel,
                                                                CockpitModelCache& cache);
 
-
-
 [[nodiscard]] std::vector<const NetSample*> visible_interfaces(const Snapshot& snapshot,
                                                                const CockpitState& state);
 [[nodiscard]] std::vector<const ProcessSample*> build_io_culprits(
     const Snapshot& snapshot, const CockpitState& state);
-
-
 
 struct ProcViewport {
   int first{0};
@@ -280,15 +255,10 @@ struct ProcViewport {
 [[nodiscard]] std::optional<SortColumn> process_sort_column_at(int area_width, int offset,
                                                                     bool with_delta = false);
 
-
-
 [[nodiscard]] std::vector<PanelId> focus_order(const CockpitPlan& plan);
 [[nodiscard]] bool panel_focusable(PanelId panel);
 
-
 [[nodiscard]] const PanelRegion* region_at(const CockpitPlan& plan, int row, int column);
-
-
 
 [[nodiscard]] std::string cockpit_help_text();
 
@@ -311,10 +281,7 @@ struct PaletteCommand {
 };
 [[nodiscard]] std::span<const PaletteCommand> palette_commands();
 
-
 [[nodiscard]] std::string cockpit_explain_text(const Snapshot& snapshot, bool ascii);
-
-
 
 inline constexpr int kMinCockpitWidth = 50;
 inline constexpr int kMinCockpitHeight = 10;

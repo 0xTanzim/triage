@@ -22,8 +22,6 @@ std::string format_clock(std::chrono::system_clock::time_point tp) {
   const std::time_t t = std::chrono::system_clock::to_time_t(tp);
   std::tm tm{};
 
-
-
   if (localtime_r(&t, &tm) != nullptr) {
     return std::format("{:02}:{:02}:{:02}", tm.tm_hour, tm.tm_min, tm.tm_sec);
   }

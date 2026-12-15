@@ -1,6 +1,5 @@
 #pragma once
 
-
 #include <chrono>
 #include <cstdint>
 #include <map>
@@ -25,8 +24,6 @@ namespace vt::linux_sources {
 
 [[nodiscard]] Metric<std::set<int>> cpu_cpuset_from(std::string_view cgroup_root,
                                                     std::string_view self_cgroup);
-
-
 
 struct FrequencyProbe {
   bool present{false};
@@ -63,7 +60,6 @@ Metric<CpuPolicyInfo> cpu_policy();
 Metric<CpuPolicyInfo> cpu_policy_at(std::string_view sys_root);
 Metric<std::vector<DrmFdInfo>> process_drm_fdinfo(Pid pid, std::span<const int> drm_fds);
 
-
 Metric<PressureReading> pressure();
 Metric<VmStat> vmstat();
 Metric<ProcessIo> process_io(Pid pid);
@@ -73,19 +69,14 @@ Metric<CgroupPath> process_cgroup(Pid pid);
 Metric<ProcessFds> process_fds(Pid pid, bool collect_drm = true, bool collect_sockets = true);
 Metric<std::vector<TcpSocket>> listening_sockets();
 
-
-
 [[nodiscard]] Metric<SocketSummary> socket_summary(bool include_active);
 Metric<TcpSnmpStats> tcp_snmp();
 Metric<DefaultRoute> default_route();
 Metric<std::vector<std::string>> resolv_conf();
 
-
 Metric<std::uint64_t> cgroup_memory_max(std::string_view cgroup_path);
 
-
 Metric<std::uint64_t> cgroup_memory_current(std::string_view cgroup_path);
-
 
 Metric<double> cgroup_cpu_throttle_percent(std::string_view cgroup_path);
 struct CgroupCpuStat {
@@ -95,15 +86,12 @@ struct CgroupCpuStat {
 Metric<CgroupCpuStat> cgroup_cpu_stat(std::string_view cgroup_path);
 Metric<std::string> process_cmdline(Pid pid);
 
-
 Metric<std::string> process_cwd(Pid pid);
-
 
 Metric<int> net_speed_mbps(std::string_view iface);
 
 Metric<std::vector<BlockDeviceInfo>> block_devices();
 Metric<std::vector<BlockDeviceInfo>> block_devices_at(std::string_view sys_root);
-
 
 Metric<SensorSet> sensors_at(std::string_view sys_root);
 Metric<std::vector<GpuInfo>> gpus_at(std::string_view sys_root);

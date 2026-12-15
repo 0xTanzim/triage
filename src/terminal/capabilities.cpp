@@ -66,8 +66,6 @@ Capabilities detect_capabilities(const EnvView& env, bool is_tty, int width, int
                                         .value_or(env_value(env, "LANG").value_or("")));
   caps.utf8 = contains_ci(locale, "utf-8") || contains_ci(locale, "utf8");
 
-
-
   caps.mouse = false;
   caps.bracketed_paste = is_tty;
   caps.alternate_screen = is_tty;

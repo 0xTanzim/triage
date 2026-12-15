@@ -32,8 +32,6 @@ Result<ProcStat> parse_proc_pid_stat(Pid pid, std::string_view text) {
   out.pid = pid;
   out.comm = std::string(text.substr(open + 1, close - open - 1));
 
-
-
   std::string_view rest = text.substr(close + 1);
   std::string_view state_token;
   std::string_view ppid_token;

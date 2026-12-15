@@ -56,11 +56,6 @@ void Frame::fill_rect(int x, int y, int width, int height, Style style) {
 void Frame::put_text(int x, int y, std::string_view text, Style style) {
   if (y < 0 || y >= height_) return;
 
-
-
-
-
-
   bool plain = true;
   int cursor = x;
   for (const char raw : text) {
@@ -70,8 +65,6 @@ void Frame::put_text(int x, int y, std::string_view text, Style style) {
       break;
     }
     if (cursor >= 0 && cursor < width_) {
-
-
 
       const char c = byte < 0x20 || byte == 0x7f ? '?' : raw;
       Cell& cell = at(cursor, y);
@@ -128,9 +121,6 @@ void Frame::put_text(int x, int y, std::string_view text, Style style) {
     i += bytes;
   }
 }
-
-
-
 
 void Frame::sparkline(int x, int y, int length, std::span<const double> values, Style style,
                       bool ascii) {

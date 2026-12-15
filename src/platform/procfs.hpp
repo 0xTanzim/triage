@@ -1,6 +1,5 @@
 #pragma once
 
-
 #include <dirent.h>
 
 #include <memory>
@@ -12,7 +11,6 @@
 #include "domain/samples.hpp"
 #include "platform/fd.hpp"
 
-
 namespace vt::platform {
 
 struct DirCloser {
@@ -23,7 +21,5 @@ struct DirCloser {
 using UniqueDir = std::unique_ptr<DIR, DirCloser>;
 
 [[nodiscard]] UniqueFd open_proc_dir();
-
-
 
 }

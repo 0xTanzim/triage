@@ -42,8 +42,6 @@ const PortSample* selected_port_sample(const Snapshot& snapshot, const CockpitSt
   return nullptr;
 }
 
-
-
 std::vector<ProcTarget> build_tree_targets(const Snapshot& snapshot, Pid owner_pid,
                                            std::uint64_t owner_starttime, int& child_count) {
   child_count = 0;
@@ -92,8 +90,6 @@ std::vector<ProcTarget> build_tree_targets(const Snapshot& snapshot, Pid owner_p
     for (const auto* child : children_it->second) stack.push_back(child->pid.v);
   }
 
-
-
   child_count = 0;
   std::unordered_set<int> counted;
   std::vector<int> count_stack{owner_pid.v};
@@ -139,7 +135,6 @@ void open_signal_confirm(CockpitState& state, const Snapshot* shown) {
     set_toast(state, "Interfaces are not signal targets; choose a port lens");
     return;
   }
-
 
   const bool disk_context = state.focus == PanelId::Disk;
   const bool gpu_context = state.focus == PanelId::Gpu;
@@ -265,9 +260,6 @@ void open_signal_confirm(CockpitState& state, const Snapshot* shown) {
   }
 }
 
-
-
-
 bool signal_target_present(const CockpitState& state, const Snapshot* shown) {
   if (shown == nullptr || !shown->processes.available() || state.signal_tree.empty()) {
     return false;
@@ -299,7 +291,6 @@ void focus_culprit(CockpitState& state, const Snapshot* shown) {
   state.selected_udp = false;
   state.filter.clear();
   Pid target = *diagnosis.culprit;
-
 
   const auto rows = build_process_rows(*shown, state);
   const bool visible_direct = std::any_of(rows.begin(), rows.end(),

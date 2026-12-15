@@ -73,18 +73,12 @@ static void cycle_lens(CockpitState& state, int direction) {
   state.lens = static_cast<Lens>(value);
 }
 
-
-
-
 const ProcRow* default_port_row(const std::vector<ProcRow>& rows) {
   for (const auto& row : rows) {
     if (row.pid.v > 0) return &row;
   }
   return rows.empty() ? nullptr : &rows.front();
 }
-
-
-
 
 void switch_lens(CockpitState& state, const Snapshot* shown, int direction) {
   const Lens prev = state.lens;
@@ -124,7 +118,6 @@ void cycle_port_lens(CockpitState& state, const Snapshot* shown, int direction) 
   value = ((value + direction) % count + count) % count;
   state.port_lens = static_cast<PortLens>(value);
   state.selected_iface = 0;
-
 
   if (state.drawer == Drawer::Inspect) state.drawer = Drawer::None;
   if (shown == nullptr) return;
@@ -208,9 +201,6 @@ void move_port_selection(CockpitState& state, const Snapshot* shown, int delta) 
   select_row(state, rows[static_cast<std::size_t>(index)], true);
 }
 
-
-
-
 void toggle_app_expansion(CockpitState& state, const Snapshot* shown, int mode) {
   if (shown == nullptr || state.lens != Lens::Apps) return;
   const auto rows = build_process_rows(*shown, state);
@@ -258,7 +248,6 @@ void move_core_selection(CockpitState& state, const Snapshot* shown, int delta) 
   position = ((position + delta) % n + n) % n;
   state.selected_core = shown->cpu->cores[static_cast<std::size_t>(position)].index;
 }
-
 
 void move_disk_io_selection(CockpitState& state, const Snapshot* shown, int delta) {
   if (shown == nullptr) return;
@@ -344,7 +333,6 @@ void choose_sort(CockpitState& state, SortColumn column) {
     state.sort_descending = !(column == SortColumn::Pid || column == SortColumn::Name ||
                               column == SortColumn::State);
   }
-
 
   unlock_order(state);
 }

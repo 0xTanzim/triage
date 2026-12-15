@@ -1,6 +1,5 @@
 #pragma once
 
-
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -44,7 +43,6 @@ class Sampler {
   [[nodiscard]] std::shared_ptr<const Snapshot> latest() const;
   void retire(std::shared_ptr<const Snapshot> old);
 
-
   [[nodiscard]] int notify_fd() const noexcept;
   [[nodiscard]] bool stale() const;
   [[nodiscard]] std::uint64_t completed_ticks() const;
@@ -58,7 +56,6 @@ class Sampler {
   SamplerOptions options_;
   std::shared_ptr<Shared> shared_;
   bool started_{false};
-
 
   std::jthread worker_;
 };

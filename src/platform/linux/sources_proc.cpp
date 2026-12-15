@@ -109,7 +109,6 @@ Metric<double> uptime_seconds() {
   return parse_cached("/proc/uptime", kUptime, parsers::parse_uptime_seconds);
 }
 
-
 Metric<MountTable> mounts() {
   const auto text = platform::read_file("/proc/self/mountinfo", kMountInfo);
   if (!text.has_value()) return Metric<MountTable>::absent(text.error().why, text.error().source);
@@ -135,7 +134,6 @@ Metric<ProcessScan> processes() {
     return Metric<ProcessScan>::absent(Availability::NotExposed, SourceId{"/proc"});
   }
   const int proc_fd = ::dirfd(dir.get());
-
 
   std::array<char, 4096> buffer;
   while (const dirent* ent = ::readdir(dir.get())) {
@@ -209,8 +207,6 @@ Metric<PressureReading> pressure() {
     any = true;
   }
   if (const auto mem = read_one("/proc/pressure/memory"); mem) {
-
-
 
     if (mem->full_avg10) {
       out.memory_full_avg10 = mem->full_avg10;
@@ -413,7 +409,6 @@ Metric<std::vector<DrmFdInfo>> process_drm_fdinfo(Pid pid, std::span<const int> 
   return Metric<std::vector<DrmFdInfo>>::ok(std::move(out), kFdinfo);
 }
 
-
 Metric<SocketSummary> socket_summary(bool include_active) {
   return read_socket_table_summary(include_active);
 }
@@ -438,7 +433,6 @@ Metric<std::string> process_cmdline(Pid pid) {
   }
   std::string out(*text);
 
-
   for (char& c : out) {
     if (c == '\0') c = ' ';
   }
@@ -451,7 +445,6 @@ Metric<std::string> process_cmdline(Pid pid) {
 Metric<std::string> process_cwd(Pid pid) {
   constexpr SourceId kPidCwd{"/proc/<pid>/cwd"};
   const std::string path = std::format("/proc/{}/cwd", pid.v);
-
 
   std::array<char, 4096> buffer{};
   ssize_t length = 0;

@@ -13,8 +13,6 @@ struct Pid {
   std::int32_t v{};
 };
 
-
-
 class Percent {
  public:
   static std::optional<Percent> of(std::uint64_t part, std::uint64_t total) {
@@ -23,7 +21,6 @@ class Percent {
     if (p > 100.0) p = 100.0;
     return Percent(p);
   }
-
 
   [[nodiscard]] double value() const { return value_; }
 

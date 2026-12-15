@@ -114,7 +114,6 @@ void build_cockpit_into(Frame& target, int width, int height, const Snapshot& sn
   }
   draw_footer(frame, plan.footer, state, ascii);
 
-
   if (state.help) {
     draw_help(frame, plan.workspace, state, ascii);
   } else if (state.palette) {

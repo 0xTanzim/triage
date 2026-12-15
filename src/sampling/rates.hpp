@@ -4,7 +4,6 @@
 
 namespace vt {
 
-
 inline std::optional<double> compute_rate(std::uint64_t previous, std::uint64_t current,
                                           double seconds) {
   if (seconds <= 0.0) return std::nullopt;

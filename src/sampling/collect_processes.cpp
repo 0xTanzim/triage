@@ -36,17 +36,12 @@ namespace vt {
 namespace collect_internal {
 std::string container_name(std::string_view cgroup) {
 
-
-
-
   std::string_view scope;
   std::size_t pos = 0;
   while (pos <= cgroup.size()) {
     const auto slash = cgroup.find('/', pos);
     const auto segment = cgroup.substr(
         pos, slash == std::string_view::npos ? cgroup.size() - pos : slash - pos);
-
-
 
     if (segment.find(".service") != std::string_view::npos) {
       if (slash == std::string_view::npos) break;
@@ -87,8 +82,6 @@ std::string container_name(std::string_view cgroup) {
     }
   }
 
-
-
   if (leaf.size() < 6 || leaf.find("pause") != std::string::npos) return {};
   if (leaf.size() > 16) leaf.resize(16);
   return leaf;
@@ -98,8 +91,6 @@ static std::string base_name(std::string_view path) {
   const auto slash = path.rfind('/');
   return std::string(slash == std::string_view::npos ? path : path.substr(slash + 1));
 }
-
-
 
 std::string app_name_from(std::string_view cmdline, std::string_view comm) {
   while (!cmdline.empty() && cmdline.front() == ' ') cmdline.remove_prefix(1);
@@ -120,7 +111,6 @@ std::string home_shortened(std::string_view path) {
   }
   return std::string(path);
 }
-
 
 std::string service_from_cgroup(std::string_view cgroup) {
   std::string_view service;
@@ -204,7 +194,6 @@ long effective_clock_ticks(const CollectOptions& options) {
 void apply_last_tasks(Snapshot& s, const Baselines& baselines) {
   if (!s.cpu.available()) return;
 
-
   const SourceId source = s.cpu.source();
   CpuSample cpu = *s.cpu;
   for (auto& core : cpu.cores) {
@@ -240,13 +229,9 @@ void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& 
   const long hz = effective_clock_ticks(options);
   const long page_size = effective_page_size(options);
 
-
   const double seconds = baselines.processes_at == std::chrono::steady_clock::time_point{}
                              ? 0.0
                              : std::chrono::duration<double>(proc_now - baselines.processes_at).count();
-
-
-
 
   baselines.scratch.reset();
   struct PortTagEntry {
@@ -305,7 +290,6 @@ void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& 
       }
     }
   }
-
 
   struct CgroupInfo {
     std::optional<std::uint64_t> current;
@@ -371,8 +355,6 @@ void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& 
     sample.ppid = record.stat.ppid;
     sample.state_char = record.stat.state;
 
-
-
     sample.kernel_thread = record.stat.ppid == 2 || record.stat.pid.v == 2;
 
     const std::int32_t* uid_prev = baselines.process_uids.find(key);
@@ -386,13 +368,11 @@ void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& 
     if (!sample.kernel_thread) {
       seen_details.insert_or_assign(key, std::uint8_t{1});
 
-
       Baselines::ProcessDetail& detail = baselines.process_details[key];
       detail.pid = sample.pid;
       detail.starttime = sample.starttime;
       if (detail.name != sample.name) detail.name = sample.name;
       if (detail.user != sample.user) detail.user = sample.user;
-
 
       if (!detail.io_denied && baselines.collect_io) {
         if (detail.io_at != std::chrono::steady_clock::time_point{} &&
@@ -432,8 +412,6 @@ void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& 
           detail.io_write_bps.reset();
         }
       }
-
-
 
       const bool first_detail = detail.fds_at == std::chrono::steady_clock::time_point{};
       const bool fd_due =
@@ -533,14 +511,12 @@ void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& 
           detail.cgroup_throttle_percent = cached->throttle_percent;
         } else {
 
-
           detail.cgroup_mem_current.reset();
           detail.cgroup_mem_limit.reset();
           detail.cgroup_throttle_percent.reset();
         }
         ports_dirty = true;
       }
-
 
       if (!shared_str(detail.container).empty() && !shared_str(detail.cgroup).empty()) {
         const CgroupInfo* cached = cgroup_cache.find(shared_str(detail.cgroup));
@@ -580,8 +556,6 @@ void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& 
         detail.cgroup_mem_limit = cached->limit;
         detail.cgroup_throttle_percent = cached->throttle_percent;
       }
-
-
 
       if (!detail.socket_inodes.empty() &&
           (detail.context_at == std::chrono::steady_clock::time_point{} ||
@@ -623,8 +597,6 @@ void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& 
       sample.cgroup_throttle_percent = detail.cgroup_throttle_percent;
     }
 
-
-
     if (record.stat.processor >= 0) {
       const auto cpu_idx = static_cast<std::size_t>(record.stat.processor);
       if (cpu_idx < 4096) {
@@ -647,10 +619,7 @@ void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& 
   baselines.processes = s.processes;
   baselines.processes_at = proc_now;
 
-
-
   if (ports_dirty) baselines.ports_at = {};
-
 
   baselines.processes_primed = seconds > 0.0;
   baselines.process_ticks.swap(ticks_now);
@@ -682,7 +651,6 @@ std::vector<CoreSample> build_core_samples(const CpuStat& current, const CpuStat
                                            const std::set<int>* cpuset, bool cpuset_known) {
   std::vector<CoreSample> out;
   out.reserve(current.cores.size());
-
 
   std::size_t prev_index = 0;
   std::size_t info_index = 0;

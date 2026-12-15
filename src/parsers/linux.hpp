@@ -1,6 +1,5 @@
 #pragma once
 
-
 #include <string_view>
 #include <vector>
 
@@ -20,8 +19,6 @@ namespace vt::parsers {
 [[nodiscard]] Result<ProcStat> parse_proc_pid_stat(Pid pid, std::string_view text);
 [[nodiscard]] Result<CpuInfo> parse_cpuinfo(std::string_view text);
 
-
-
 [[nodiscard]] Result<PressureFile> parse_pressure(std::string_view text);
 [[nodiscard]] Result<VmStat> parse_vmstat(std::string_view text);
 [[nodiscard]] Result<ProcessIo> parse_proc_pid_io(std::string_view text);
@@ -36,11 +33,7 @@ namespace vt::parsers {
 [[nodiscard]] Result<std::vector<std::string>> parse_resolv_conf(std::string_view text);
 [[nodiscard]] Result<DrmFdInfo> parse_drm_fdinfo(std::string_view text);
 
-
-
-
 [[nodiscard]] Result<std::vector<int>> parse_cpu_list(std::string_view text);
-
 
 [[nodiscard]] std::string unescape_octal(std::string_view s);
 

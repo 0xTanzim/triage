@@ -36,7 +36,6 @@ bool parse_cpu_fields(std::span<const std::string_view> tokens, std::size_t from
   return true;
 }
 
-
 }
 
 std::string unescape_octal(std::string_view s) {
@@ -66,7 +65,6 @@ Result<CpuStat> parse_proc_stat(std::string_view text) {
   CpuStat out;
   bool saw_total = false;
   for (const auto line : lines_of(text)) {
-
 
     if (!line.starts_with("cpu") && !line.starts_with("ctxt") &&
         !line.starts_with("processes") && !line.starts_with("procs_")) {

@@ -21,8 +21,6 @@ void attach_core_temps(Snapshot& s) {
   const SourceId source = s.cpu.source();
   CpuSample cpu = *s.cpu;
 
-
-
   for (const auto& temp : s.sensors->temps) {
     if (temp.category != "CPU") continue;
     const auto pos = temp.label.find("Core ");
@@ -275,8 +273,6 @@ Snapshot collect(const CollectOptions& options, Baselines& baselines) {
                         : std::chrono::milliseconds{0};
   double seconds =
       baselines.valid ? std::chrono::duration<double>(now - baselines.at).count() : 0.0;
-
-
 
   if (baselines.valid && seconds > kRateGapSeconds) {
     baselines.cpu.reset();

@@ -39,7 +39,6 @@ int draw_core_grid(Frame& frame, const PanelContent& area, const CpuSample& cpu,
                            return c.temp_celsius.has_value();
                          });
 
-
   const int temp_reserve = show_temp ? 5 : 0;
   const int bar_w = cell_w - (n >= 100 ? 13 : 12) - temp_reserve;
   int drawn_rows = 0;
@@ -99,8 +98,6 @@ void draw_heatmap(Frame& frame, const PanelContent& area, const CpuSample& cpu,
   const int left_w = std::max(24, area.w * 62 / 100);
   const int right_x = area.x + left_w + 2;
   const int right_w = std::max(0, area.x + area.w - right_x);
-
-
 
   const int label_w = 8;
   const int max_per_row = std::max(8, ((left_w - label_w - 2) / 2 / 8) * 8);
@@ -172,7 +169,6 @@ void draw_heatmap(Frame& frame, const PanelContent& area, const CpuSample& cpu,
     }
     ++y;
   }
-
 
   int right_y = area.y;
   int pinned = 0;
@@ -301,7 +297,6 @@ void render_cpu(Frame& frame, const Box& box, const Snapshot& snapshot, const Co
   }
   const auto& cpu = *snapshot.cpu;
   if (area.h <= 0) return;
-
 
   Pen row(frame, area.x, area.y, area.w, ascii);
   row.add(std::format("{:.1f}%", cpu.total_percent.value_or(0.0)),
@@ -481,7 +476,6 @@ void render_gpu(Frame& frame, const Box& box, const Snapshot& snapshot, const Co
       util.col += bar_w + 1;
       util.add(fmt_percent(gpu.util_percent, ascii), make_style(ColorRole::Default));
     } else if (gpu.freq_mhz.has_value()) {
-
 
       util.add("FREQ ", make_style(ColorRole::Dim));
       if (workbench && gpu.min_freq_mhz.has_value() && gpu.max_freq_mhz.has_value()) {

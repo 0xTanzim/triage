@@ -192,7 +192,6 @@ void handle_char(CockpitState& state, char key, const Snapshot* shown, const Coc
     return;
   }
 
-
   if (byte == 6) {
     state.filter_prompt = true;
     result.redraw = true;
@@ -264,7 +263,6 @@ void handle_char(CockpitState& state, char key, const Snapshot* shown, const Coc
     case '\n':
       if (state.focus == PanelId::Processes) {
 
-
         if (state.lens == Lens::Apps && shown != nullptr) {
           const auto rows = build_process_rows(*shown, state);
           const auto selected = std::find_if(rows.begin(), rows.end(), [&state](const ProcRow& row) {
@@ -329,7 +327,6 @@ void handle_char(CockpitState& state, char key, const Snapshot* shown, const Coc
       return;
     case 's':
 
-
       if (state.focus == PanelId::Processes && state.lens != Lens::Ports &&
           state.lens != Lens::Tree) {
         const int count = 7;
@@ -359,7 +356,6 @@ void handle_char(CockpitState& state, char key, const Snapshot* shown, const Coc
     case 'H':
     case 'L':
 
-
       if (state.focus == PanelId::Processes) {
         switch_lens(state, shown, key == 'L' ? 1 : -1);
       } else if (state.focus == PanelId::Ports) {
@@ -368,8 +364,6 @@ void handle_char(CockpitState& state, char key, const Snapshot* shown, const Coc
       result.redraw = true;
       return;
     case 'a':
-
-
 
       if (state.focus == PanelId::Disk || state.focus == PanelId::Ports ||
           state.focus == PanelId::Network ||
@@ -444,7 +438,6 @@ void handle_arrow(CockpitState& state, const Snapshot* shown, char code, InputOu
       if (state.focus == PanelId::Cpu) {
         move_core_selection(state, shown, 1);
       } else if (state.focus == PanelId::Processes) {
-
 
         switch_lens(state, shown, 1);
       } else if (state.focus == PanelId::Ports) {
@@ -665,8 +658,6 @@ InputOutcome process_cockpit_escape(CockpitState& state, std::string& buffer,
     return result;
   }
 
-
-
   buffer.clear();
   handle_escape(state, result);
   return result;
@@ -748,9 +739,6 @@ void ensure_selection(CockpitState& state, const Snapshot& snapshot, CockpitMode
     return;
   }
   if (!snapshot.processes.available()) return;
-
-
-
 
   if (state.filter.empty() && state.lens == Lens::Tree) {
     for (const auto& process : (*snapshot.processes)->all) {

@@ -23,8 +23,6 @@ struct SystemInfo {
   std::optional<double> uptime_seconds;
 };
 
-
-
 struct CoreSample {
   int index{0};
   std::optional<double> percent;
@@ -36,7 +34,6 @@ struct CoreSample {
   std::optional<double> mhz;
   std::optional<double> temp_celsius;
 
-
   std::optional<Pid> last_pid;
   std::string last_name;
   std::optional<int> package_id;
@@ -46,9 +43,6 @@ struct CoreSample {
 };
 
 enum class FrequencySource : std::uint8_t { None, Sysfs, CpuInfo };
-
-
-
 
 inline constexpr double kFrequencyProbeBudgetMicros = 500.0;
 
@@ -75,9 +69,7 @@ struct CpuSample {
   std::optional<int> numa_nodes;
   bool cpuset_known{false};
 
-
   std::optional<Availability> frequency_why;
-
 
   std::optional<double> load1;
 };
@@ -101,8 +93,6 @@ struct MemSample {
 
 struct DiskSample {
 
-
-
   std::string mount_point;
   std::vector<std::string> mounts;
   std::string device;
@@ -114,7 +104,6 @@ struct DiskSample {
   double use_percent{0};
   std::optional<double> inode_percent;
   bool read_only{false};
-
 
   bool hidden_default{false};
   std::optional<double> read_bps;
@@ -139,7 +128,6 @@ struct NetSample {
   std::uint64_t rx_errs{0};
   std::uint64_t tx_errs{0};
 
-
   bool is_virtual{false};
 };
 
@@ -153,14 +141,12 @@ struct ProcessSample {
   std::optional<double> cpu_percent;
   std::optional<double> io_bps;
 
-
   std::optional<double> io_read_bps;
   std::optional<double> io_write_bps;
   Bytes rss{};
   std::uint64_t starttime{0};
   std::optional<std::uint64_t> session_io_read;
   std::optional<std::uint64_t> session_io_write;
-
 
   std::optional<Bytes> cgroup_memory_current;
   std::optional<Bytes> cgroup_mem_limit;
@@ -174,21 +160,12 @@ struct ProcessSample {
   std::string name;
   std::string user;
 
-
-
-
-
-
   std::vector<std::string> ports;
   std::shared_ptr<const std::string> cgroup;
   std::shared_ptr<const std::string> container;
   std::shared_ptr<const std::string> service;
   std::string stop_command;
 };
-
-
-
-
 
 struct PortSample {
   std::uint16_t port{0};
@@ -200,7 +177,6 @@ struct PortSample {
   std::string container;
   bool mapped{false};
   bool udp{false};
-
 
   std::string bind_address;
   bool bind_any{false};
@@ -221,8 +197,6 @@ struct PortSample {
   bool system_service{false};
 };
 
-
-
 struct DeviceSample {
   std::string name;
   std::string model;
@@ -236,7 +210,6 @@ struct DeviceSample {
   std::optional<double> latency_ms;
   std::optional<double> util_percent;
 
-
   std::optional<double> temp_celsius;
   std::string smart;
 };
@@ -247,8 +220,6 @@ struct ProcessSummary {
 
   std::vector<ProcessSample> all;
 };
-
-
 
 struct FailingSection {
   std::string name;
@@ -301,21 +272,16 @@ struct Snapshot {
   Metric<std::vector<GpuProcessSample>> gpu_processes;
   Metric<EnvironmentInfo> environment;
 
-
   Metric<PressureReading> pressure;
 
-
   std::vector<FailingSection> failing;
-
 
   std::chrono::milliseconds processes_age{0};
   std::chrono::milliseconds sensors_age{0};
   std::chrono::milliseconds ports_age{0};
 };
 
-
 inline constexpr int kFailureThreshold = 3;
-
 
 struct Baselines {
   bool valid{false};
@@ -333,21 +299,12 @@ struct Baselines {
   std::optional<NetDev> net;
   ArenaHashMap<std::uint64_t, std::uint64_t> process_ticks;
 
-
-
   std::unordered_map<std::int32_t, std::string> users;
-
 
   ArenaHashMap<std::uint64_t, std::int32_t> process_uids;
 
-
-
-
   BumpArena scratch;
   BumpArena scratch_prev;
-
-
-
 
   struct ProcessDetail {
     std::uint64_t read_bytes{0};
@@ -366,7 +323,6 @@ struct Baselines {
     std::vector<int> drm_fds;
     std::shared_ptr<const std::string> cgroup;
     std::shared_ptr<const std::string> container;
-
 
     Pid pid{};
     std::uint64_t starttime{0};
@@ -390,22 +346,15 @@ struct Baselines {
   std::unordered_map<std::uint64_t, ProcessDetail> process_details;
   std::chrono::steady_clock::time_point process_details_at{};
 
-
-
   std::optional<Metric<std::vector<PortSample>>> ports;
   std::chrono::steady_clock::time_point ports_at{};
   bool ports_built_live{false};
   std::optional<TcpHealthStats> tcp_health;
 
-
-
   std::unordered_map<std::uint64_t, std::chrono::steady_clock::time_point>
       socket_owner_misses;
 
-
-
   std::unordered_map<int, std::pair<Pid, std::string>> last_task_by_cpu;
-
 
   std::optional<VmStat> vmstat;
   std::chrono::steady_clock::time_point vmstat_at{};
@@ -418,23 +367,17 @@ struct Baselines {
   std::vector<std::string> dns_servers;
   std::chrono::steady_clock::time_point net_route_at{};
 
-
-
   std::optional<std::vector<DiskSample>> disk_usage;
   std::chrono::steady_clock::time_point disk_usage_at{};
 
-
   std::optional<std::vector<BlockDeviceInfo>> block_devices;
   std::chrono::steady_clock::time_point block_devices_at{};
-
 
   std::optional<Metric<std::shared_ptr<const ProcessSummary>>> processes;
   std::optional<Metric<SensorSet>> sensors;
   std::chrono::steady_clock::time_point processes_at{};
   bool processes_primed{false};
   std::chrono::steady_clock::time_point sensors_at{};
-
-
 
   struct NetIdentity {
     std::string ipv4;
@@ -446,19 +389,15 @@ struct Baselines {
   std::map<std::string, int> net_speeds;
   std::chrono::steady_clock::time_point net_identity_at{};
 
-
-
   std::optional<MountTable> mounts;
   std::chrono::steady_clock::time_point mounts_at{};
   std::optional<CpuInfo> cpu_info;
   std::chrono::steady_clock::time_point cpu_info_at{};
 
-
   std::optional<std::map<int, int>> numa;
   std::chrono::steady_clock::time_point numa_at{};
   std::optional<std::set<int>> cpuset;
   std::chrono::steady_clock::time_point cpuset_at{};
-
 
   std::optional<std::map<int, double>> frequencies;
   std::chrono::steady_clock::time_point freq_at{};
@@ -474,7 +413,6 @@ struct Baselines {
   std::chrono::steady_clock::time_point drm_at{};
   std::optional<EnvironmentInfo> environment;
   std::chrono::steady_clock::time_point environment_at{};
-
 
   struct Health {
     int failures{0};
@@ -525,7 +463,6 @@ struct Baselines {
   };
   std::unordered_map<std::string, CgroupCpuBaseline, StringHash, StringEqual> cgroup_cpu_prev;
 
-
   std::unordered_map<std::string, Health, StringHash, StringEqual> health;
   std::unordered_set<std::string, StringHash, StringEqual> unsupported_net_speeds;
 
@@ -554,11 +491,7 @@ struct CollectOptions {
   std::chrono::milliseconds vmstat_period{2000};
   std::chrono::milliseconds disk_usage_period{2000};
 
-
   std::chrono::milliseconds process_detail_period{30000};
-
-
-
 
   std::chrono::milliseconds port_period{1000};
   std::chrono::milliseconds context_period{10000};
@@ -568,19 +501,12 @@ struct CollectOptions {
   long page_size{0};
   long clock_ticks{0};
 
-
   bool include_sensors{true};
 };
-
-
 
 ProcessSample make_process_sample(const ProcessRecord& record,
                                   std::optional<std::uint64_t> previous_ticks, double seconds,
                                   long clock_ticks, long page_size);
-
-
-
-
 
 std::vector<CoreSample> build_core_samples(const CpuStat& current, const CpuStat* previous,
                                            const CpuInfo* info,

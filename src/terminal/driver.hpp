@@ -1,6 +1,5 @@
 #pragma once
 
-
 #include <string>
 #include <string_view>
 
@@ -16,16 +15,9 @@ std::string render_frame(const Frame& frame, const Frame* previous, const Capabi
 void render_frame_into(const Frame& frame, const Frame* previous, const Capabilities& caps,
                        const Theme& theme, std::string& out);
 
-
-
-
 void synchronized_output_into(std::string_view frame_bytes, std::string& out);
 
-
-
 bool write_all(int fd, std::string_view data);
-
-
 
 bool copy_to_clipboard(int fd, std::string_view text);
 

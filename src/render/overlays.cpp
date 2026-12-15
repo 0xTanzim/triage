@@ -39,8 +39,6 @@ void draw_help(Frame& frame, const Box& area, const CockpitState& state, bool as
       draw_panel(frame, box, "UNIFIED KEYMAP", "j/k scroll", true, ascii);
   const std::string help = cockpit_help_text();
 
-
-
   int row = content.y;
   int line_no = 0;
   std::size_t pos = 0;
@@ -447,7 +445,6 @@ void draw_inspect(Frame& frame, const Box& box, const Snapshot& snapshot,
     ++y;
     put(frame, content.x, y++, content.w, "COMMAND", make_style(ColorRole::Accent), ascii);
     std::string command;
-
 
     if (selected != nullptr && state.inspect_pid.v == selected->pid.v &&
         (state.inspect_starttime == 0 ||

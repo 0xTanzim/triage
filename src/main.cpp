@@ -52,7 +52,6 @@ void print_version(bool as_json) {
   write_line(stdout, std::format("target: {}", target));
   write_line(stdout, std::format("compiler: {}", __VERSION__));
 
-
   write_line(stdout, std::format("standard: C++{} (__cplusplus={})", TRIAGE_CXX_STANDARD,
                                  __cplusplus));
   std::string feats = "features:";
@@ -100,8 +99,6 @@ void write_stderr_noexcept(std::string_view msg) noexcept {
 }
 
 int main(int argc, char** argv) {
-
-
 
   struct sigaction pipe_action {};
   pipe_action.sa_handler = SIG_IGN;

@@ -1,6 +1,5 @@
 #pragma once
 
-
 #include <array>
 #include <cstddef>
 #include <string>
@@ -23,9 +22,6 @@ class TerminalGuard {
 
   [[nodiscard]] bool active() const { return active_; }
   [[nodiscard]] int out_fd() const { return out_fd_; }
-
-
-
 
   void enable_mouse();
 

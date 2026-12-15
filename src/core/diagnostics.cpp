@@ -54,7 +54,6 @@ Diagnosis nominal(const Snapshot& snapshot) {
 
 Diagnosis diagnose(const Snapshot& snapshot) {
 
-
   const bool any_health_evidence =
       snapshot.cpu.available() || snapshot.mem.available() || snapshot.pressure.available() ||
       snapshot.processes.available() || snapshot.sensors.available();

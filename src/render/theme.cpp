@@ -49,7 +49,6 @@ void set(Theme& t, ColorRole role, Rgb rgb) {
 
 Rgb rgb(std::uint8_t r, std::uint8_t g, std::uint8_t b) { return Rgb{r, g, b}; }
 
-
 Theme make_dark() {
   Theme t;
   t.name = "dark";
@@ -81,8 +80,6 @@ Theme make_dark() {
   return t;
 }
 
-
-
 Theme make_light() {
   Theme t;
   t.name = "light";
@@ -113,8 +110,6 @@ Theme make_light() {
   set(t, ColorRole::Heat5, rgb(0xc4, 0x2d, 0x2d));
   return t;
 }
-
-
 
 Theme make_tty16() {
   Theme t;

@@ -1,6 +1,5 @@
 #pragma once
 
-
 #include <algorithm>
 #include <cstddef>
 #include <deque>
@@ -49,10 +48,6 @@ class History {
   std::size_t head_{0};
   std::size_t size_{0};
 };
-
-
-
-
 
 template <class T>
 class SnapshotRing {

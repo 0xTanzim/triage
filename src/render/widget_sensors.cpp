@@ -82,8 +82,6 @@ void render_thermals(Frame& frame, const Box& box, const Snapshot& snapshot,
     }
   }
 
-
-
   if (snapshot.gpus.available()) {
     for (const auto& gpu : *snapshot.gpus) {
       if (!gpu.temp_celsius.has_value()) continue;

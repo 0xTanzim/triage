@@ -20,9 +20,6 @@
 namespace vt::linux_sources {
 namespace {
 
-
-
-
 using NvmlDevice = void*;
 using NvmlReturn = int;
 
@@ -71,11 +68,6 @@ T symbol(void* library, const char* name) {
   return std::bit_cast<T>(::dlsym(library, name));  // NOLINT(bugprone-bitwise-pointer-cast)
 }
 
-
-
-
-
-
 struct CachedDevice {
   NvmlDevice handle{nullptr};
   std::string model;
@@ -121,8 +113,6 @@ Session& session() {
   static Session loaded = [] {
     Session s;
     if (std::getenv("TRIAGE_DISABLE_NVML") != nullptr) return s;
-
-
 
     if (::access("/dev/nvidiactl", F_OK) != 0) return s;
     for (const char* name : {"libnvidia-ml.so.1", "libnvidia-ml.so"}) {
@@ -235,7 +225,6 @@ Session& session() {
         s.devices.push_back(std::move(cd));
       }
     }
-
 
     return s;
   }();

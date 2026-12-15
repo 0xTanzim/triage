@@ -10,13 +10,10 @@
 namespace vt::platform {
 namespace {
 
-
 }
 
 UniqueFd open_proc_dir() {
   return UniqueFd(::open("/proc", O_RDONLY | O_DIRECTORY | O_CLOEXEC));
 }
-
-
 
 }

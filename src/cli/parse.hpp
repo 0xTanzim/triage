@@ -1,6 +1,5 @@
 #pragma once
 
-
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -29,8 +28,6 @@ struct Parsed {
 };
 
 [[nodiscard]] Parsed parse_args(int argc, char** argv, bool stdout_is_tty);
-
-
 
 [[nodiscard]] std::optional<std::int64_t> parse_interval_ms(std::string_view text);
 

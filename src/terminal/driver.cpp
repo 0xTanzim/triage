@@ -16,9 +16,6 @@
 namespace vt {
 namespace {
 
-
-
-
 std::string base64_encode(std::string_view text) {
   static constexpr std::string_view kAlphabet =
       "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -68,10 +65,6 @@ void append_cup(std::string& out, int x, int y) {
 
 void append_color(std::string& out, const Theme& theme, const Capabilities& caps,
                   ColorRole role, bool foreground) {
-
-
-
-
 
   if (!foreground && role == ColorRole::Default) role = ColorRole::Canvas;
   switch (caps.color) {
@@ -124,7 +117,6 @@ void synchronized_output_into(std::string_view frame_bytes, std::string& out) {
   out.append(frame_bytes);
   out.append("\x1b[?2026l");
 }
-
 
 void render_frame_into(const Frame& frame, const Frame* previous, const Capabilities& caps,
                        const Theme& theme, std::string& out) {

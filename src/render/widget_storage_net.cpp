@@ -182,7 +182,6 @@ void render_storage_detail(Frame& frame, const PanelContent& area, const Snapsho
         make_style(ColorRole::Dim), ascii);
   }
 
-
   if (y + 2 < bottom) {
     ++y;
     draw_rule(frame, area.x, y++, area.w, ascii, "ACTIVE DISK I/O");
@@ -264,8 +263,6 @@ void render_disk(Frame& frame, const Box& box, const Snapshot& snapshot,
       if (detail && real_block && disk_matches(disk)) {
         detail_mounts.push_back(&disk);
       }
-
-
 
       if (!state.show_hidden && disk.hidden_default) {
         ++hidden;
@@ -501,7 +498,6 @@ void render_port_table(Frame& frame, const PanelContent& area, const std::vector
   const bool show_owner = area.w >= 72;
   const bool show_conns = area.w >= 84;
 
-
   const int cue_width = show_conns ? 10 : 0;
   const int owner_width = area.w >= 150 ? 24 : 18;
   int fixed = 0;
@@ -511,7 +507,6 @@ void render_port_table(Frame& frame, const PanelContent& area, const std::vector
   if (show_owner) fixed += owner_width + 1;
   if (show_conns) fixed += 8;
   fixed += cue_width;
-
 
   const int app_width = std::clamp(area.w - fixed, 8, 52);
 
@@ -526,7 +521,6 @@ void render_port_table(Frame& frame, const PanelContent& area, const std::vector
   field("APP / PROJECT", app_width, ascii);
   if (show_owner) field("OWNER / PARENT", owner_width, ascii);
   if (show_conns) field("CONNS", 7, ascii);
-
 
   put(frame, area.x, area.y, area.w, header, make_style(ColorRole::Dim), ascii);
 
@@ -607,7 +601,6 @@ void render_port_table(Frame& frame, const PanelContent& area, const std::vector
       add_field(conns, 7, role);
     }
     if (cue_width > 0) {
-
 
       const bool actionable = focused && row.pid.v > 0;
       line.add(actionable ? "  [x] free"

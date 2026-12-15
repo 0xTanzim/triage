@@ -58,7 +58,6 @@ void draw_workload_title(Frame& frame, const Box& box, const CockpitState& state
   };
   add(" WORKLOADS ", title);
 
-
   const bool roomy = limit - x >= 44;
   if (focused) add(" [", bracket);
   if (focused && roomy) add(ascii ? "< " : "\u25c0 ", bracket);
@@ -174,7 +173,6 @@ void render_processes(Frame& frame, const Box& box, const Snapshot& snapshot,
     } else if (state.port_lens == PortLens::Dev) {
       meta = std::format("{} dev", rows.size());
 
-
       if (hidden_ports > 0 && !state.show_hidden && state.filter.empty()) {
         meta += std::format(" \u00b7 +{} sys/ipc (:all)", hidden_ports);
       }
@@ -214,9 +212,7 @@ void render_processes(Frame& frame, const Box& box, const Snapshot& snapshot,
     draw_port_title(frame, box, state, ascii, meta_start);
   } else {
 
-
     const std::string panel_meta = box.w >= 56 ? meta : std::string{};
-
 
     area = draw_panel(frame, box, "", panel_meta, focused, ascii);
     int meta_start = box.x + box.w - 1;
@@ -255,9 +251,6 @@ void render_processes(Frame& frame, const Box& box, const Snapshot& snapshot,
         make_style(ColorRole::Dim), ascii);
     return;
   }
-
-
-
 
   const ProcColumnLayout columns =
       proc_columns(area.w, baseline != nullptr && baseline->processes.available());
@@ -326,8 +319,6 @@ void render_processes(Frame& frame, const Box& box, const Snapshot& snapshot,
         state.lens == Lens::Tree || row.child ||
         (state.lens == Lens::Apps && row.has_children);
 
-
-
     if (selected && !structural) name_prefix = ascii ? "> " : "\u25b8 ";
     if (state.lens == Lens::Tree) {
       name_prefix += tree_prefix(row, ascii);
@@ -363,7 +354,6 @@ void render_processes(Frame& frame, const Box& box, const Snapshot& snapshot,
         make_style(row.state == 'D' ? ColorRole::Critical : ColorRole::Default, row_bg, selected);
     const int base_name_w = display_width(base_name);
     if (base_name_w + badge_width + port_width <= name_width) {
-
 
       line.add(base_name, name_style);
       if (port_width > 0) {

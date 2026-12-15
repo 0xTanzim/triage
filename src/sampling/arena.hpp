@@ -10,9 +10,6 @@
 
 namespace vt {
 
-
-
-
 class BumpArena {
  public:
   void* allocate(std::size_t bytes, std::size_t alignment) {

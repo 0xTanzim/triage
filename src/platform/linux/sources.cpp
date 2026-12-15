@@ -100,10 +100,6 @@ static std::string lower_hex(std::string_view text) {
   return out;
 }
 
-
-
-
-
 std::string pci_device_name(std::string_view vendor_id, std::string_view device_id) {
   const std::string vendor = lower_hex(vendor_id.starts_with("0x") ? vendor_id.substr(2)
                                                                   : vendor_id);
@@ -231,7 +227,6 @@ BatteryReading read_battery(std::string_view base, std::string_view name) {
   const auto charge = read_u64(join_path(base, "charge_now"));
   const auto current = read_u64(join_path(base, "current_now"));
 
-
   if (!b.power_watts.has_value()) {
     if (current && voltage && *current > 0 && *voltage > 0) {
       b.power_watts =
@@ -247,8 +242,6 @@ BatteryReading read_battery(std::string_view base, std::string_view name) {
   }
   return b;
 }
-
-
 
 Metric<std::vector<TcpSocket>> read_socket_table() {
   constexpr std::size_t kMaxSocketBytes = 32U << 20;
@@ -310,7 +303,6 @@ bool should_skip_nvml_for_d3cold(const std::vector<GpuInfo>& drm_gpus, bool deta
 
 Metric<std::vector<GpuInfo>> gpus(bool detailed) {
 
-
   auto drm = gpus_at("/sys");
   if (drm.available() && should_skip_nvml_for_d3cold(*drm, detailed)) {
     return drm;
@@ -368,7 +360,6 @@ Metric<EnvironmentInfo> environment_at(std::string_view proc_root,
     if (!info.container) scan_cgroup_markers(*self_cgroup);
   }
   if (!info.container) {
-
 
     if (const auto mountinfo = read_text(join_path(proc_root, "/1/mountinfo"))) {
       saw_evidence = true;
@@ -435,8 +426,6 @@ Metric<EnvironmentInfo> environment_at(std::string_view proc_root,
     }
   }
 
-
-
   std::string self_v2_subpath;
   if (self_cgroup) {
     for (const auto line : lines_of(*self_cgroup)) {
@@ -492,8 +481,6 @@ Metric<EnvironmentInfo> environment_at(std::string_view proc_root,
   } else if (auto root_cpu_lim = read_cg_cpu_limit(cg_base)) {
     info.cgroup_cpu_limit = root_cpu_lim;
   }
-
-
 
   if (!saw_evidence) {
     return Metric<EnvironmentInfo>::absent(Availability::TransientFailure, kEnvironment);

@@ -14,7 +14,6 @@ namespace vt {
 
 void begin_mouse_probe(int out_fd) { (void)write_all(out_fd, "\x1b[?1006$p"); }
 
-
 bool await_mouse_probe(int in_fd, int timeout_ms, std::string* leftover) {
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds{timeout_ms};
   const std::string_view marker = "\x1b[?1006;";

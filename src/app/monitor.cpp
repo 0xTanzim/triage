@@ -41,9 +41,6 @@
 namespace vt {
 namespace {
 
-
-
-
 class SignalFdGuard {
  public:
   SignalFdGuard() {
@@ -136,16 +133,12 @@ int run_monitor(const MonitorOptions& options) {
 
   SignalFdGuard signal_guard;
 
-
-
-
   TerminalGuard guard(STDIN_FILENO, STDOUT_FILENO, caps, false);
   bool mouse_probe_pending = options.mouse && guard.active();
   if (mouse_probe_pending) begin_mouse_probe(STDOUT_FILENO);
   caps.mouse = false;
 
 #ifdef TRIAGE_DEBUG_FAULTS
-
 
   if (std::getenv("TRIAGE_TEST_FAIL_AFTER_INIT") != nullptr) {
     throw std::runtime_error("injected startup failure");
@@ -180,8 +173,6 @@ int run_monitor(const MonitorOptions& options) {
   std::string last_toast;
   auto toast_at = std::chrono::steady_clock::now();
 
-
-
   std::optional<std::chrono::steady_clock::time_point> free_watch;
   const GlyphMode glyphs = caps.ascii() ? GlyphMode::Ascii : GlyphMode::Unicode;
   const Snapshot empty_snapshot;
@@ -214,8 +205,6 @@ int run_monitor(const MonitorOptions& options) {
   std::int64_t last_clock_sec = -1;
   while (!quit_requested) {
 
-
-
     const int timeout_ms = pending.empty() ? (state.paused ? 1000 : 1100) : 25;
     const int ready = ::poll(fds.data(), fds.size(), timeout_ms);
     if (ready > 0 && (fds[2].revents & POLLIN) != 0) {
@@ -237,8 +226,6 @@ int run_monitor(const MonitorOptions& options) {
       (void)ignored;
     }
     if (ready > 0 && (fds[0].revents & (POLLERR | POLLNVAL)) != 0) break;
-
-
 
     if (ready > 0 && (fds[0].revents & (POLLIN | POLLHUP)) != 0 && !mouse_probe_pending) {
       std::array<char, 256> buffer{};
@@ -270,7 +257,6 @@ int run_monitor(const MonitorOptions& options) {
         break;
       }
     }
-
 
     if (!pending.empty() && std::chrono::steady_clock::now() - last_input >
                                 std::chrono::milliseconds{25}) {
@@ -376,7 +362,6 @@ int run_monitor(const MonitorOptions& options) {
       full_redraw = true;
     }
 
-
     if (state.replay && !history.empty()) {
       shown = history.from_back(static_cast<std::size_t>(state.replay_ago));
     } else if (!state.paused) {
@@ -390,12 +375,7 @@ int run_monitor(const MonitorOptions& options) {
       state.replay_age_seconds = 0.0;
     }
 
-
-
-
     if (state.drawer == Drawer::Inspect && shown) {
-
-
 
       const Pid inspect_target = state.focus == PanelId::Disk
                                    ? state.selected_io_pid

@@ -1,7 +1,5 @@
 #pragma once
 
-
-
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -12,8 +10,6 @@
 #include "domain/samples.hpp"
 
 namespace vt {
-
-
 
 struct ProcessRecord {
   ProcStat stat;
@@ -28,8 +24,6 @@ struct ProcessScan {
 struct TempReading {
   std::string label;
   double celsius{0};
-
-
 
   std::string category;
   std::string key;
@@ -94,14 +88,12 @@ struct GpuInfo {
   std::string pci_slot;
   std::string power_state;
 
-
   std::optional<double> util_percent;
   std::optional<double> mem_util_percent;
   std::optional<double> enc_util_percent;
   std::optional<double> dec_util_percent;
   std::optional<double> vram_used_mb;
   std::optional<double> vram_total_mb;
-
 
   std::string memory_label{"VRAM"};
 
@@ -129,8 +121,6 @@ struct GpuProcessSample {
   std::optional<double> engine_percent;
 };
 
-
-
 struct BlockDeviceInfo {
   std::string name;
   std::string model;
@@ -139,13 +129,8 @@ struct BlockDeviceInfo {
   std::uint64_t sectors{0};
   bool rotational{false};
 
-
   std::optional<double> temp_celsius;
 };
-
-
-
-
 
 struct PressureReading {
   std::optional<double> cpu_some_avg10;
@@ -167,8 +152,6 @@ struct PortSocketCounts {
   int time_wait{0};
   int close_wait{0};
 };
-
-
 
 struct SocketSummary {
   std::vector<TcpSocket> sockets;

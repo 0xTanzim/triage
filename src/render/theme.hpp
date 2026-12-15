@@ -1,11 +1,5 @@
 #pragma once
 
-
-
-
-
-
-
 #include <array>
 #include <cstdint>
 #include <string_view>
@@ -43,7 +37,6 @@ struct Rgb {
   std::uint8_t r{0}, g{0}, b{0};
 };
 
-
 enum class ColorDepth : std::uint8_t { None, Ansi16, Ansi256, TrueColor };
 
 struct Theme {
@@ -57,8 +50,6 @@ struct Theme {
   [[nodiscard]] int ansi16(ColorRole role) const;
 };
 
-
-
 const Theme& dark_theme();
 const Theme& light_theme();
 const Theme& tty16_theme();
@@ -67,8 +58,6 @@ inline constexpr int kThemeCount = 3;
 inline constexpr std::string_view kThemeNames[kThemeCount] = {"dark", "light", "tty-16"};
 const Theme& theme_at_index(int index);
 int theme_index_by_name(std::string_view name);
-
-
 
 [[nodiscard]] int heat_bucket(double percent);
 

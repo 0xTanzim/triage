@@ -98,10 +98,6 @@ void collect_ports(Snapshot& s, Baselines& baselines, const CollectOptions& opti
     if (socket.listening) listening.emplace(socket.inode, &socket);
   }
 
-
-
-
-
   std::unordered_set<std::uint64_t> known_inodes;
   for (const auto& [key, detail] : baselines.process_details) {
     (void)key;
@@ -121,8 +117,6 @@ void collect_ports(Snapshot& s, Baselines& baselines, const CollectOptions& opti
   for (const auto& [inode, socket] : listening) {
     if (known_inodes.contains(inode)) continue;
 
-
-
     if (socket->uid != self_uid) continue;
     const auto miss = baselines.socket_owner_misses.find(inode);
     if (miss != baselines.socket_owner_misses.end() && now - miss->second < kOwnerRetry) {
@@ -133,10 +127,6 @@ void collect_ports(Snapshot& s, Baselines& baselines, const CollectOptions& opti
   const ProcessSummary* processes =
       s.processes.available() ? (*s.processes).get() : nullptr;
   if (!missing.empty() && processes != nullptr) {
-
-
-
-
 
     std::unordered_set<int> known_servers;
     for (const auto& [key, detail] : baselines.process_details) {
@@ -180,7 +170,6 @@ void collect_ports(Snapshot& s, Baselines& baselines, const CollectOptions& opti
     (void)key;
     for (const auto inode : detail.socket_inodes) {
       if (!listening.contains(inode)) continue;
-
 
       const auto it = owner_by_inode.find(inode);
       if (it == owner_by_inode.end() || detail.pid.v < it->second->pid.v) {
@@ -283,8 +272,6 @@ void collect_ports(Snapshot& s, Baselines& baselines, const CollectOptions& opti
       row.mapped = true;
       row.child_count = descendant_count(row.pid.v);
 
-
-
       int cursor = row.pid.v;
       for (int level = 0; level < 6; ++level) {
         const auto* proc = find_proc(cursor);
@@ -306,7 +293,6 @@ void collect_ports(Snapshot& s, Baselines& baselines, const CollectOptions& opti
         } else if (!shared_str(detail.service).empty()) {
           row.parent = "systemd (" + shared_str(detail.service) + ")";
         } else {
-
 
           int anc = row.pid.v;
           for (int hop = 0; hop < 6; ++hop) {
@@ -356,7 +342,6 @@ void collect_ports(Snapshot& s, Baselines& baselines, const CollectOptions& opti
       row.time_wait = count_it->second.time_wait;
       row.close_wait = count_it->second.close_wait;
     }
-
 
     const PortMergeKey key{
         row.port,

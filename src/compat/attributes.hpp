@@ -1,6 +1,5 @@
 #pragma once
 
-
 #if defined(__clang__)
   #define TRIAGE_LIFETIMEBOUND [[clang::lifetimebound]]
 #elif defined(_MSC_VER)

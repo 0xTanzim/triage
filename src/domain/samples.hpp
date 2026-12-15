@@ -13,7 +13,6 @@
 
 namespace vt {
 
-
 inline constexpr std::string_view kSectionCpu = "cpu";
 inline constexpr std::string_view kSectionMemory = "memory";
 inline constexpr std::string_view kSectionDisks = "disks";
@@ -69,8 +68,6 @@ struct LoadAvg {
   std::uint64_t running{0}, total{0};
 };
 
-
-
 struct MountEntry {
   std::uint64_t mount_id{0};
   std::string device;
@@ -120,10 +117,8 @@ struct ProcStat {
   std::uint64_t starttime{0};
   std::int64_t rss_pages{0};
 
-
   int processor{-1};
 };
-
 
 struct PressureFile {
   std::optional<double> some_avg10;
@@ -136,7 +131,6 @@ struct VmStat {
   std::uint64_t oom_kill{0};
 };
 
-
 struct ProcessIo {
   std::uint64_t read_bytes{0};
   std::uint64_t write_bytes{0};
@@ -145,8 +139,6 @@ struct ProcessIo {
 struct ProcessLimits {
   std::optional<std::uint64_t> open_files;
 };
-
-
 
 struct ProcessFds {
   int count{0};
@@ -172,19 +164,14 @@ enum class SocketState : std::uint8_t {
   Other,
 };
 
-
 struct TcpSocket {
   std::string local_address;
-
-
 
   std::string local_ip;
   std::uint16_t local_port{0};
   std::string remote_ip;
   std::uint16_t remote_port{0};
   std::uint64_t inode{0};
-
-
 
   std::uint32_t uid{0};
   SocketState state{SocketState::Other};
@@ -204,13 +191,9 @@ struct DefaultRoute {
   std::string gateway;
 };
 
-
 struct CgroupPath {
   std::string path;
 };
-
-
-
 
 struct CpuInfoCore {
   int index{0};
@@ -224,13 +207,10 @@ struct CpuInfo {
   std::string vendor;
   int logical_cores{0};
 
-
   std::optional<int> physical_cores;
   std::optional<int> sockets;
   std::vector<CpuInfoCore> cores;
 };
-
-
 
 [[nodiscard]] inline constexpr bool is_hidden_default_port(std::uint16_t port) {
   return port >= 32768 || port == 53 || port == 68 || port == 123 || port == 323 ||

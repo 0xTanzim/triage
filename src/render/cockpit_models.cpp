@@ -51,7 +51,6 @@ namespace {
 bool process_matches(const ProcessSample& process, std::string_view query) {
   if (query.empty()) return true;
 
-
   const auto port_matches_query = [query](std::string_view port) {
     return contains_icase(port, query);
   };
@@ -115,8 +114,6 @@ static bool multicast_bind(std::string_view address) {
 }
 
 static bool port_is_exposed(const PortSample& port) {
-
-
 
   return port.bind_any ||
          (!port.bind_loopback && !port.bind_address.empty() &&
@@ -208,13 +205,11 @@ std::vector<ProcRow> build_port_rows(const Snapshot& snapshot, const CockpitStat
       if (lens == PortLens::Exposed) {
         if (!port_is_exposed(port)) continue;
 
-
         if (!search && !reveal && port.hidden_default) continue;
       }
       append(port);
     }
   } else if (processes != nullptr) {
-
 
     for (const auto& process : processes->all) {
       if (process.kernel_thread && !state.show_kernel) continue;
@@ -249,7 +244,6 @@ std::vector<ProcRow> build_port_rows(const Snapshot& snapshot, const CockpitStat
       }
     }
   }
-
 
   if (lens == PortLens::All || (!workspace4 && state.show_hidden)) {
     std::vector<ProcRow> grouped;
@@ -516,8 +510,6 @@ std::vector<ProcRow> build_process_rows(const Snapshot& snapshot, const CockpitS
         auto& row = group.row;
         if (process.cpu_percent.has_value()) {
 
-
-
           row.cpu = row.cpu.value_or(0.0) + *process.cpu_percent;
         }
         row.mem.v += process.rss.v;
@@ -527,7 +519,6 @@ std::vector<ProcRow> build_process_rows(const Snapshot& snapshot, const CockpitS
         if (process.fds.has_value()) {
           row.fds = row.fds.value_or(0) + *process.fds;
         }
-
 
         const double ratio = fd_ratio_of(process);
         if (ratio > group.worst_fd_ratio) {
@@ -564,8 +555,6 @@ std::vector<ProcRow> build_process_rows(const Snapshot& snapshot, const CockpitS
       }
       group.row.port = visible_port_badge(group.all_ports.span());
     }
-
-
 
     for (auto& group : groups) {
       if (state.lens != Lens::Containers) continue;
@@ -668,8 +657,6 @@ std::vector<ProcRow> build_process_rows(const Snapshot& snapshot, const CockpitS
     return rows;
   }
 
-
-
   std::vector<int> ppids;
   ppids.reserve(processes.all.size());
   for (const auto& process : processes.all) {
@@ -698,9 +685,6 @@ std::vector<ProcRow> build_process_rows(const Snapshot& snapshot, const CockpitS
       roots.push_back(i);
     }
   }
-
-
-
 
   std::vector<double> subtree_cpu(rows.size(), 0.0);
   std::vector<std::uint8_t> subtree_active(rows.size(), 0);
@@ -764,7 +748,6 @@ std::vector<ProcRow> build_process_rows(const Snapshot& snapshot, const CockpitS
     }
   }
   if (ordered.size() == rows.size()) return ordered;
-
 
   std::sort(rows.begin(), rows.end(), [](const ProcRow& a, const ProcRow& b) {
     return a.pid.v < b.pid.v;

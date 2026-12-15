@@ -85,9 +85,6 @@ std::string clip_text(std::string_view text, int width, bool ascii) {
   return truncate_to_width(folded, width, ascii ? ".." : "\u2026");
 }
 
-
-
-
 std::string clip_middle(std::string_view text, int width, bool ascii) {
   if (width <= 0) return {};
   if (display_width(text) <= width) return std::string(text);
@@ -114,7 +111,6 @@ bool plain_ascii(std::string_view text) {
 void put(Frame& frame, int x, int y, int max_width, std::string_view text, Style style,
          bool ascii) {
   if (max_width <= 0 || y < 0 || y >= frame.height() || x < 0 || x >= frame.width()) return;
-
 
   if (std::any_of(text.begin(), text.end(), [](char raw) {
         const auto byte = static_cast<unsigned char>(raw);
@@ -199,8 +195,6 @@ PanelContent draw_panel(Frame& frame, const Box& box, std::string_view title,
   const Style title_style = make_style(title_role, ColorRole::Panel, focused);
   const Style meta_style = make_style(ColorRole::Dim, ColorRole::Panel);
 
-
-
   const auto border_cell = [&](int x, int y, std::string_view glyph) {
     if (x < 0 || y < 0 || x >= frame.width() || y >= frame.height()) return;
     Cell& cell = frame.at(x, y);
@@ -221,7 +215,6 @@ PanelContent draw_panel(Frame& frame, const Box& box, std::string_view title,
     border_cell(box.x, y, line_v(ascii));
     border_cell(box.x + box.w - 1, y, line_v(ascii));
   }
-
 
   int meta_start = box.x + box.w - 1;
   if (!meta.empty()) {
@@ -452,7 +445,6 @@ std::string fmt_ratio(int used, int limit, bool ascii) {
 }
 
 std::string fmt_fd_ratio(std::optional<int> fds, std::optional<int> limit, bool ascii) {
-
 
   if (!fds.has_value()) return std::string(dot(ascii));
   if (!limit.has_value() || *limit <= 0) return std::string(dash(ascii));

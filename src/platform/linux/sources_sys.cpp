@@ -99,7 +99,6 @@ Metric<std::set<int>> cpu_cpuset_from(std::string_view cgroup_root,
                                      std::string_view self_cgroup) {
   constexpr SourceId kCpuset{"/sys/fs/cgroup/cpuset.cpus.effective"};
 
-
   std::string v2_path;
   std::string v1_path;
   for (const auto line : lines_of(self_cgroup)) {
@@ -140,7 +139,6 @@ Metric<std::set<int>> cpu_cpuset_from(std::string_view cgroup_root,
         under(std::string{"/cpuset"} + (v1_path == "/" ? std::string{} : v1_path),
               "cpuset.cpus"));
   }
-
 
   candidates.push_back(under("", "cpuset.cpus.effective"));
   candidates.push_back(under("/cpuset", "cpuset.cpus.effective"));
@@ -786,7 +784,6 @@ Metric<std::vector<BlockDeviceInfo>> block_devices_at(std::string_view sys_root)
     disk.model = read_trimmed(join_path(base, "device/model"));
     if (disk.model.empty()) disk.model = read_trimmed(join_path(base, "dm/name"));
 
-
     for (const auto& hw : list_dir(join_path(base, "device"))) {
       if (!hw.starts_with("hwmon")) continue;
       const auto temp = read_u64(
@@ -819,7 +816,6 @@ Metric<std::vector<BlockDeviceInfo>> block_devices_at(std::string_view sys_root)
 
 Metric<int> net_speed_mbps(std::string_view iface) {
   constexpr SourceId kNetSpeed{"/sys/class/net/<iface>/speed"};
-
 
   if (iface.empty() || iface == "." || iface == ".." ||
       iface.find('/') != std::string_view::npos ||

@@ -46,7 +46,6 @@ void draw_topbar(Frame& frame, const Box& box, const Snapshot& snapshot,
   left.add(diagnosis.label, health_style);
   if (diagnosis.level == HealthLevel::Nominal) {
 
-
     if (box.w >= 100) {
       left.add("  ", muted);
       if (snapshot.cpu.available()) {
@@ -57,8 +56,6 @@ void draw_topbar(Frame& frame, const Box& box, const Snapshot& snapshot,
       }
     }
   }
-
-
 
   struct Segment {
     std::string text;
@@ -232,7 +229,6 @@ void draw_footer(Frame& frame, const Box& box, const CockpitState& state, bool a
       break;
     case PanelId::Disk:
 
-
       hints = {{"Tab", "panel"}, {"j/k", "I/O proc"}, {"x", "signal"}, {"i", "inspect"},
                {"a", "all"}, {"z", "zoom"}, {"e", "explain"}, {"/", "filter"}};
       break;
@@ -271,7 +267,6 @@ void draw_footer(Frame& frame, const Box& box, const CockpitState& state, bool a
       hints.push_back({"/", "filter"});
       break;
   }
-
 
   if (box.w < 60) return;
   const int region_x = box.x + (compact_tabs ? 38 : 64);
@@ -347,7 +342,6 @@ Breakpoint breakpoint_for(int width, int height) {
 }
 
 bool panel_focusable(PanelId panel) { return panel_focus_index(panel) >= 0; }
-
 
 std::vector<PanelId> focus_order(const CockpitPlan& plan) {
   std::vector<PanelId> order;
@@ -449,7 +443,6 @@ CockpitPlan plan_cockpit(int width, int height, const Snapshot& snapshot,
     }
     return plan;
   }
-
 
   const auto overview_three_rows = [&] {
     const int cpu_w = (plan.show_gpu && ws.w >= 70) ? (ws.w - 1) * 66 / 100 : ws.w;

@@ -1,7 +1,5 @@
 #pragma once
 
-
-
 #include <chrono>
 #include <cstdint>
 #include <expected>
@@ -13,13 +11,8 @@
 
 namespace vt {
 
-
-
 [[nodiscard]] std::expected<void, std::string> send_process_signal(
     Pid pid, std::uint64_t expected_starttime, SignalKind kind);
-
-
-
 
 [[nodiscard]] std::expected<void, std::string> send_process_signals(
     const std::vector<ProcTarget>& targets, SignalKind kind);

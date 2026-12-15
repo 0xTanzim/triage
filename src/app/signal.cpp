@@ -81,8 +81,6 @@ std::expected<void, std::string> send_process_signal(Pid pid,
   }
   const int sig = signal_number(kind);
 
-
-
   const int fd = pidfd_open_syscall(pid.v);
   if (fd < 0) return std::unexpected(reason_from_errno(errno));
 
@@ -107,10 +105,6 @@ std::expected<void, std::string> send_process_signals(const std::vector<ProcTarg
                                                       SignalKind kind) {
   if (targets.empty()) return std::unexpected(std::string("no signal targets"));
 
-
-
-
-
 #if TRIAGE_HAS_FLAT_MAP
   std::flat_set<std::pair<std::int32_t, std::uint64_t>> seen;
 #else
@@ -119,7 +113,6 @@ std::expected<void, std::string> send_process_signals(const std::vector<ProcTarg
   std::string failures;
   for (const ProcTarget& target : targets) {
     if (!seen.emplace(target.pid.v, target.starttime).second) continue;
-
 
     const auto result = send_process_signal(target.pid, target.starttime, kind);
     if (result.has_value()) continue;
