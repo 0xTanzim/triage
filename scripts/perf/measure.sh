@@ -54,8 +54,9 @@ find_descendent_by_exe() {
     local kids=""
     kids="$(pgrep -P "$cur" 2>/dev/null || true)"
     if [ -n "$kids" ]; then
-      # shellcheck disable=SC2086
-      queue+=($kids)
+      local -a new_kids=()
+      read -ra new_kids <<< "$kids"
+      queue+=("${new_kids[@]}")
     fi
   done
   return 1
