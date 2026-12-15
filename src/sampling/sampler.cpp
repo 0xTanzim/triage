@@ -3,6 +3,9 @@
 #include <sys/eventfd.h>
 #include <unistd.h>
 #if defined(__linux__)
+#include <malloc.h>
+#endif
+#if defined(__linux__)
 #include <pthread.h>
 #endif
 
@@ -140,6 +143,7 @@ void Sampler::work(std::shared_ptr<Shared> shared, SamplerOptions options, std::
 #endif
   std::unique_lock lock(shared->mutex);
   bool first = true;
+  std::uint64_t tick_count = 0;
   auto next_tick = std::chrono::steady_clock::now();
   while (!shared->stop && !stop.stop_requested()) {
     if (!first) {
@@ -164,6 +168,11 @@ void Sampler::work(std::shared_ptr<Shared> shared, SamplerOptions options, std::
     lock.unlock();
 
     to_free.clear();
+#if defined(__linux__)
+    if (++tick_count % 60 == 0) {
+      ::malloc_trim(0);
+    }
+#endif
 
     Snapshot snapshot;
     bool ok = true;
