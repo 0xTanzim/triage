@@ -7,14 +7,18 @@ release: `v1.0.0` (`main`). No macOS host or aarch64 runner available locally.
 **Re-verification (2026-12-15):** Re-verified on Ubuntu 26.04.1 LTS x86_64
 (GCC 16.0.1 experimental trunk, Clang 21.1.8, CMake 4.2.3, Ninja) after the
 purification pass: `dev`/`strict`/`fallbacks` presets (326 passed each),
-Clang ASan/UBSan/TSan via `./tests/ci_matrix.sh sanitizers` (326 passed,
-0 findings each), `scripts/cpp26_anti_pattern_gate.py --json` (0 findings),
+ASan/UBSan/TSan via `./tests/ci_matrix.sh sanitizers` (GCC presets on this
+host; 326 passed, 0 findings each — the `clang-*` presets were not re-run:
+clang++ 21 + libstdc++ 16 consteval `<format>` incompatibility on this host,
+pre-existing and unrelated to the purification pass),
+`scripts/cpp26_anti_pattern_gate.py --json` (0 findings),
 pty smoke (100 checks on dev/strict, 97 on release — all passed), and the
 release binary size / `--version` rows. Rows not re-run retain their
 2026-12-02 results, marked below.
 
-Every row below comes from running the listed command on this host.
-Where something could not run here, the gap is stated explicitly.
+Rows marked re-run (2026-12-15) come from running the listed command on the
+Ubuntu host above; other rows retain the 2026-12-02 Fedora results and are
+marked as such. Where something could not run, the gap is stated explicitly.
 
 ## How to re-run
 
@@ -26,7 +30,7 @@ Where something could not run here, the gap is stated explicitly.
 Each stage records PASS, SKIP(reason) or FAIL; `all` exits non-zero only on
 FAIL. When host GCC sanitizer runtimes are not installed (no root) and
 `TRIAGE_SANITIZER_LIB_DIR` is unset, `ci_matrix.sh sanitizers` falls back to the
-`clang-asan`, `clang-ubsan` and `clang-tsan` presets (`Clang 22.1.8`). The
+`clang-asan`, `clang-ubsan` and `clang-tsan` presets. The
 desktop smoke stays outside the matrix because it needs a graphical session.
 
 ## Results
@@ -36,9 +40,9 @@ desktop smoke stays outside the matrix because it needs a graphical session.
 | `cmake --preset dev`, build, `triage_tests` | **326 passed, 0 failed** |
 | `cmake --preset strict` (`-Werror`, full warning matrix), tests | **326 passed, 0 failed** |
 | `cmake --preset fallbacks` (no optional C++ features), tests | **326 passed, 0 failed** |
-| Clang ASan (`clang-asan`), tests | **326 passed, 0 findings** |
-| Clang UBSan (`clang-ubsan`, `halt_on_error=1`), tests | **326 passed, 0 findings** |
-| Clang TSan (`clang-tsan`, `halt_on_error=1`), tests | **326 passed, 0 findings** |
+| ASan (`asan` preset via `ci_matrix.sh sanitizers`), tests | **326 passed, 0 findings** (GCC preset, 2026-12-15; `clang-asan` not re-run) |
+| UBSan (`ubsan` preset via `ci_matrix.sh sanitizers`), tests | **326 passed, 0 findings** (GCC preset, 2026-12-15; `clang-ubsan` not re-run) |
+| TSan (`tsan` preset via `ci_matrix.sh sanitizers`), tests | **326 passed, 0 findings** (GCC preset, 2026-12-15; `clang-tsan` not re-run) |
 | ASan live cockpit: full pty smoke with `detect_leaks=1` | verified on pre-optimization v2 suite (100 checks, zero ASan/LSan findings) (2026-12-02 result; not re-run 2026-12-15) |
 | TSan live cockpit through a pty: all four workspaces, `a`, port lenses, quit | verified on pre-optimization v2 suite (exit 0, zero TSan findings) (2026-12-02 result; not re-run 2026-12-15) |
 | pty smoke `tests/monitor_smoke.py` | **all passed** (100 checks on dev/strict; 97 checks on `build/release/triage`) |
@@ -46,7 +50,7 @@ desktop smoke stays outside the matrix because it needs a graphical session.
 | musl static (Alpine edge, GCC 15.2, `-static-pie`) | **294 passed, 0 failed** (`tests/musl_static_smoke.sh`), `static-pie linked`, `--version` reports `C++26` (2026-12-02 result; not re-run 2026-12-15) |
 | Installer (`install.sh` via `tests/test_install_sh.sh`) | **all passed**: installs tarball, verifies `SHA256SUMS`, rejects corrupt SHA-256, rejects non-loopback `http://` (2026-12-02 result; not re-run 2026-12-15) |
 | Release binary (`-O3 -flto=auto`, unstripped) | 2,002,112 bytes (`~1.91 MiB`) |
-| No terminal (redirected stdout) | refused with exit 2 and a message, no escapes |
+| No terminal (redirected stdout) | refused with exit 2 and a message, no escapes (verified 2026-12-15, also covered by the pty smoke no-tty check) |
 | `--version` | `triage 1.0.0`, `standard: C++26 (__cplusplus=202400)` |
 | Guardrails (`tests/test_guardrails.cpp` & `scripts/cpp26_anti_pattern_gate.py`) | pass; `scripts/cpp26_anti_pattern_gate.py --json` 0 findings (re-run 2026-12-15); planted violations fail as intended (2026-12-02 result; not re-run 2026-12-15) |
 
@@ -117,7 +121,7 @@ simultaneous Phase 3 vs Phase 4 A/B numbers live in
   `task-clock:u` and `84.44M` instructions over 20 s in simultaneous A/B
   `perf stat`, down from `13.89M` instructions/s baseline).
 - **Memory attribution (`/proc/<pid>/smaps`):** `triage` itself uses `~4.7 MiB`
-  dirty RSS plus its `~1.71 MiB` binary. On this NVIDIA host, loading
+  dirty RSS plus its `~1.91 MiB` binary. On this NVIDIA host, loading
   `libnvidia-ml.so` / `libcuda.so` once adds `~19.5 MiB` shared/driver mappings
   (`~29.9 MiB` total RSS); setting `TRIAGE_DISABLE_NVML=1` omits the vendor
   library and keeps total RSS well under 15 MiB.
@@ -223,8 +227,8 @@ a reproduced before/after.
     parser/`ProcStatus`, layout/decorator helpers, top-process JSON lists,
     formatter surface, theme/CLI aliases, `VITALS_*` names, unused process
     state/threads fields and counters, OS-release/uname reads, IPv6/MAC/error
-    fields. Tests dropped from 376 (v1) to 222 in that cleanup; the current
-    suite is 263 after the port/workbench coverage.
+    fields. Tests dropped from 376 (v1) to 222 in that cleanup; the suite
+    stood at 263 after the port/workbench coverage (326 measured 2026-12-15).
 
 ## Not verified / residual risk
 
