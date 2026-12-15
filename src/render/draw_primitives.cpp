@@ -301,15 +301,15 @@ namespace {
 
 std::string format_fixed_suffix(double value, int precision, std::string_view suffix,
                                 const char* format) {
-  char buf[64];
-  const auto res = std::to_chars(buf, buf + sizeof(buf), value, std::chars_format::fixed,
-                                 precision);
+  std::array<char, 64> buf{};
+  const auto res =
+      std::to_chars(buf.data(), buf.data() + buf.size(), value, std::chars_format::fixed, precision);
   if (res.ec != std::errc{}) {
     std::string out = std::vformat(format, std::make_format_args(value));
     out.append(suffix);
     return out;
   }
-  std::string out(buf, res.ptr);
+  std::string out(buf.data(), res.ptr);
   out.append(suffix);
   return out;
 }
