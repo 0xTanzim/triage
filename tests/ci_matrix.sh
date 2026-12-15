@@ -3,6 +3,7 @@
 #
 #   tests/ci_matrix.sh all          # everything, in order (the default)
 #   tests/ci_matrix.sh strict       # one stage
+#   tests/ci_matrix.sh heap         # heaptrack recording regression check
 #
 # Every stage records PASS, SKIP(<reason>) or FAIL. `all` prints a summary
 # table and exits non-zero only when a stage FAILED; a SKIP is an honest
@@ -149,6 +150,29 @@ stage_sanitizers() {
   [ "$attempted" -gt 0 ] || return 2
 }
 
+stage_heap() {
+  note "== heap: heaptrack recording regression (measure.sh heap)"
+  if ! command -v heaptrack >/dev/null 2>&1 || ! command -v heaptrack_print >/dev/null 2>&1; then
+    note "SKIP: heaptrack/heaptrack_print unreachable"
+    return 2
+  fi
+  cmake --preset release >/dev/null || return 1
+  cmake --build --preset release >/dev/null || return 1
+  attempt=0
+  while [ "$attempt" -lt 2 ]; do
+    attempt=$((attempt + 1))
+    ./scripts/perf/measure.sh heap --bin build/release/triage --seconds 6 >/dev/null 2>&1 || return 1
+    latest=$(ls -td build/perf/heaptrack-* 2>/dev/null | head -n 1)
+    rec=$(ls -t "$latest"/heaptrack.triage.*.zst 2>/dev/null | head -n 1)
+    if [ -n "$rec" ] && [ -s "$rec" ]; then
+      break
+    fi
+    rec=""
+  done
+  [ -n "$rec" ] || return 1
+  heaptrack_print "$rec" 2>/dev/null | grep -q "calls to allocation functions: [1-9]" || return 1
+}
+
 stage_containers() {
   note "== containers: musl static build + tests inside Alpine edge"
   if ! docker info >/dev/null 2>&1; then
@@ -167,8 +191,9 @@ run_stage() {
     fallbacks)  stage_fallbacks;  ;;
     smoke)      stage_smoke;      ;;
     sanitizers) stage_sanitizers; ;;
+    heap)       stage_heap;       ;;
     containers) stage_containers; ;;
-    *) note "unknown stage: $1 (use strict|fallbacks|smoke|sanitizers|containers|all)"; return 3 ;;
+    *) note "unknown stage: $1 (use strict|fallbacks|smoke|sanitizers|heap|containers|all)"; return 3 ;;
   esac
 }
 
@@ -192,7 +217,7 @@ summary() {
 }
 
 if [ $# -eq 0 ] || [ "$1" = "all" ]; then
-  for stage in gate strict fallbacks smoke sanitizers containers; do
+  for stage in gate strict fallbacks smoke sanitizers heap containers; do
     run_stage "$stage"
     finish "$stage" $?
   done
