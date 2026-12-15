@@ -212,10 +212,15 @@ Result<ProcessIo> parse_proc_pid_io(std::string_view text) {
 
 Result<ProcessLimits> parse_proc_pid_limits(std::string_view text) {
   if (too_large(text)) return fail(Availability::ParseFailure, SourceId{"/proc/<pid>/limits"}, "input too large");
-  for (const auto line : split_lines(text)) {
+  std::size_t start = 0;
+  while (start < text.size()) {
+    const std::size_t nl = text.find('\n', start);
+    const std::string_view line =
+        nl == std::string_view::npos ? text.substr(start) : text.substr(start, nl - start);
+    start = nl == std::string_view::npos ? text.size() : nl + 1;
     if (!line.starts_with("Max open files")) continue;
-    const auto t = split_ws(line);
-    if (t.size() < 4) break;
+    std::array<std::string_view, 6> t{};
+    if (split_ws_fixed(line, t) < 4) break;
     if (t[3] == "unlimited") return ProcessLimits{};
     const auto soft = parse_u64(t[3]);
     if (!soft) return fail(Availability::ParseFailure, SourceId{"/proc/<pid>/limits"}, "bad soft limit");
@@ -227,7 +232,12 @@ Result<ProcessLimits> parse_proc_pid_limits(std::string_view text) {
 Result<CgroupPath> parse_proc_pid_cgroup(std::string_view text) {
   if (too_large(text)) return fail(Availability::ParseFailure, SourceId{"/proc/<pid>/cgroup"}, "input too large");
   std::string fallback;
-  for (const auto line : split_lines(text)) {
+  std::size_t start = 0;
+  while (start < text.size()) {
+    const std::size_t nl = text.find('\n', start);
+    const std::string_view line =
+        nl == std::string_view::npos ? text.substr(start) : text.substr(start, nl - start);
+    start = nl == std::string_view::npos ? text.size() : nl + 1;
     const auto first = line.find(':');
     if (first == std::string_view::npos) continue;
     const auto second = line.find(':', first + 1);
