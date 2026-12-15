@@ -5,6 +5,9 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   linux:
     strategy:
@@ -12,9 +15,9 @@ jobs:
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.runner }}
-    container: gcc:16
+    container: gcc:16@sha256:ddbf0b2335b96f448abc6cbeec972da9b02a6ea9015b81445596d86bde4dcea2
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
       - name: install build tools
         run: apt-get update && apt-get install -y --no-install-recommends cmake ninja-build python3
       - name: C++26 anti-pattern gate
@@ -30,9 +33,9 @@ jobs:
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.runner }}
-    container: gcc:16
+    container: gcc:16@sha256:ddbf0b2335b96f448abc6cbeec972da9b02a6ea9015b81445596d86bde4dcea2
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
       - name: install build tools
         run: apt-get update && apt-get install -y --no-install-recommends cmake ninja-build python3
       - name: build with every optional feature disabled + suite
@@ -40,9 +43,9 @@ jobs:
 
   sanitizers:
     runs-on: ubuntu-24.04
-    container: gcc:16
+    container: gcc:16@sha256:ddbf0b2335b96f448abc6cbeec972da9b02a6ea9015b81445596d86bde4dcea2
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
       - name: install build tools
         run: apt-get update && apt-get install -y --no-install-recommends cmake ninja-build python3
       - name: ASan, UBSan and TSan builds + suites
@@ -55,6 +58,6 @@ jobs:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
       - name: musl static build + tests inside Alpine edge
         run: tests/ci_matrix.sh containers

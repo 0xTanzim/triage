@@ -16,7 +16,7 @@ esac
 
 docker run --rm --platform "$docker_platform" --security-opt label=disable \
   -v "$PWD":/src:ro -v "$out":/out:rw \
-  alpine:edge sh -c '
+  alpine@sha256:2dea97a48e36f00d50cb2bb9dda99384da355affd1e2041e85dcf20321d9cc83 sh -c '
   set -e
   apk add --no-cache build-base cmake ninja linux-headers >/dev/null
   mkdir -p /tmp/src
