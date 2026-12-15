@@ -6,7 +6,19 @@ OUT_DIR="${TRIAGE_PERF_OUT:-$ROOT/build/perf}"
 PTY_HOLD="$ROOT/scripts/perf/pty_hold.py"
 
 usage() {
-  sed -n '2,12p' "$0"
+  cat >&2 <<'EOF'
+usage: measure.sh <mode> [options]
+modes:
+  stat   --bin B --seconds N [--skip S]     perf stat window (skip = warm-up)
+  ab     --bin-a A --bin-b B --seconds N    simultaneous dual perf stat
+  strace --bin B --seconds N [--skip S]     strace -c attach, post-warm-up
+  heap   --bin B --seconds N                heaptrack recording
+  uprof  --bin B --seconds N                SIGPROF flat-PC sampler (uprof.c)
+  smaps  --pid P                            status + smaps_rollup + top regions
+  rss    --bin B --seconds N [--interval S] RSS/PSS trend CSV (status+smaps_rollup)
+common: TRIAGE_DISABLE_NVML=1 to disable NVML (state it in reports)
+output: ${TRIAGE_PERF_OUT:-build/perf}/
+EOF
   exit 2
 }
 
@@ -89,11 +101,12 @@ mkdir -p "$OUT_DIR"
 OUT_DIR="$(cd "$OUT_DIR" && pwd)"
 
 cmd_stat() {
-  local bin="" seconds=10
+  local bin="" seconds=10 skip=0
   while [ $# -gt 0 ]; do
     case "$1" in
       --bin) bin=$2; shift 2 ;;
       --seconds) seconds=$2; shift 2 ;;
+      --skip) skip=$2; shift 2 ;;
       *) usage ;;
     esac
   done
@@ -105,14 +118,18 @@ cmd_stat() {
   out="$OUT_DIR/perf-stat-$stamp.txt"
   pid_file="$OUT_DIR/perf-stat-$stamp.pid"
   echo "writing $out"
-  start_hold "$bin" "$((seconds + 3))" "$pid_file"
+  start_hold "$bin" "$((seconds + skip + 3))" "$pid_file"
   holder=$HOLD_PID
   target="$(wait_target_pid "$pid_file" "$(basename "$bin")" "$holder")" || {
     kill "$holder" 2>/dev/null || true
     exit 1
   }
+  if [ "$skip" -gt 0 ]; then
+    echo "warm-up skip: ${skip}s before window"
+    sleep "$skip"
+  fi
   {
-    echo "# pid=$target seconds=$seconds exe=$(readlink -f "/proc/$target/exe" 2>/dev/null || true)"
+    echo "# pid=$target seconds=$seconds skip=$skip exe=$(readlink -f "/proc/$target/exe" 2>/dev/null || true)"
     grep -E '^(Name|Pid|voluntary_ctxt_switches|nonvoluntary_ctxt_switches|VmRSS)' "/proc/$target/status" || true
     echo "# /proc/$target/schedstat (run_time wait_time timeslices)"
     cat "/proc/$target/schedstat" 2>/dev/null || true
@@ -318,6 +335,57 @@ EOF
   fi
 }
 
+cmd_rss() {
+  local bin="" seconds=120 interval=5
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --bin) bin=$2; shift 2 ;;
+      --seconds) seconds=$2; shift 2 ;;
+      --interval) interval=$2; shift 2 ;;
+      *) usage ;;
+    esac
+  done
+  [ -n "$bin" ] || usage
+  bin="$(abspath "$bin")"
+  local stamp out holder pid_file target
+  stamp="$(date -u +%Y%m%dT%H%M%SZ)"
+  out="$OUT_DIR/rss-$stamp.csv"
+  pid_file="$OUT_DIR/rss-$stamp.pid"
+  echo "writing $out (every ${interval}s for ${seconds}s)"
+  start_hold "$bin" "$((seconds + 3))" "$pid_file"
+  holder=$HOLD_PID
+  target="$(wait_target_pid "$pid_file" "$(basename "$bin")" "$holder")" || {
+    kill "$holder" 2>/dev/null || true
+    exit 1
+  }
+  echo "t_sec,VmRSS_kB,VmHWM_kB,RssAnon_kB,RssFile_kB,Pss_kB,Private_Dirty_kB,Shared_Clean_kB,voluntary,nonvoluntary" >"$out"
+  local t=0
+  while [ "$t" -le "$seconds" ]; do
+    if [ -d "/proc/$target" ]; then
+      local vmrss vmhwm anon file pss privdirty sharedc volg nvolg
+      vmrss="$(awk '$1=="VmRSS:"{print $2}' "/proc/$target/status" 2>/dev/null || true)"
+      vmhwm="$(awk '$1=="VmHWM:"{print $2}' "/proc/$target/status" 2>/dev/null || true)"
+      anon="$(awk '$1=="RssAnon:"{print $2}' "/proc/$target/status" 2>/dev/null || true)"
+      file="$(awk '$1=="RssFile:"{print $2}' "/proc/$target/status" 2>/dev/null || true)"
+      volg="$(awk '$1=="voluntary_ctxt_switches:"{print $2}' "/proc/$target/status" 2>/dev/null || true)"
+      nvolg="$(awk '$1=="nonvoluntary_ctxt_switches:"{print $2}' "/proc/$target/status" 2>/dev/null || true)"
+      pss="$(awk '$1=="Pss:"{print $2}' "/proc/$target/smaps_rollup" 2>/dev/null || true)"
+      privdirty="$(awk '$1=="Private_Dirty:"{print $2}' "/proc/$target/smaps_rollup" 2>/dev/null || true)"
+      sharedc="$(awk '$1=="Shared_Clean:"{print $2}' "/proc/$target/smaps_rollup" 2>/dev/null || true)"
+      echo "$t,${vmrss:-},${vmhwm:-},${anon:-},${file:-},${pss:-},${privdirty:-},${sharedc:-},${volg:-},${nvolg:-}" >>"$out"
+    fi
+    t=$((t + interval))
+    [ "$t" -gt "$seconds" ] || sleep "$interval"
+  done
+  kill "$holder" 2>/dev/null || true
+  wait "$holder" 2>/dev/null || true
+  rm -f "$pid_file"
+  echo "summary (first/last/min/max per column):"
+  awk -F, 'NR>1 { for (i=2;i<=6;i++) { if (!(i in mn) || $i<mn[i]) mn[i]=$i; if (!(i in mx) || $i>mx[i]) mx[i]=$i; last[i]=$i; if (NR==2) first[i]=$i } }
+    END { split("VmRSS,VmHWM,RssAnon,RssFile,Pss", names, ",");
+      for (i=2;i<=6;i++) printf "  %-10s first=%s last=%s min=%s max=%s\n", names[i-1], first[i], last[i], mn[i], mx[i] }' "$out"
+}
+
 cmd_smaps() {
   local pid=""
   while [ $# -gt 0 ]; do
@@ -364,6 +432,7 @@ case "$cmd" in
   strace) cmd_strace "$@" ;;
   heap) cmd_heap "$@" ;;
   uprof) cmd_uprof "$@" ;;
+  rss) cmd_rss "$@" ;;
   smaps) cmd_smaps "$@" ;;
   *) usage ;;
 esac
