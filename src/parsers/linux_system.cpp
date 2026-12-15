@@ -21,7 +21,7 @@ constexpr SourceId kDiskStats{"/proc/diskstats"};
 
 bool is_octal(char c) noexcept { return c >= '0' && c <= '7'; }
 
-bool parse_cpu_fields(const std::vector<std::string_view>& tokens, std::size_t from,
+bool parse_cpu_fields(std::span<const std::string_view> tokens, std::size_t from,
                       CpuTimes& out) {
   if (tokens.size() < from + 4) return false;
   const std::array<std::uint64_t*, 10> fields{
@@ -71,15 +71,22 @@ Result<CpuStat> parse_proc_stat(std::string_view text) {
   if (too_large(text)) return fail(Availability::ParseFailure, kProcStat, "input too large");
   CpuStat out;
   bool saw_total = false;
-  for (const auto line : split_lines(text)) {
+  std::size_t start = 0;
+  while (start < text.size()) {
+    const std::size_t nl = text.find('\n', start);
+    const std::string_view line =
+        nl == std::string_view::npos ? text.substr(start) : text.substr(start, nl - start);
+    start = nl == std::string_view::npos ? text.size() : nl + 1;
     // Cheap prefix gate before tokenising: /proc/stat carries very long lines
     // this parser never reads (the intr line alone has ~2,000 tokens).
     if (!line.starts_with("cpu") && !line.starts_with("ctxt") &&
         !line.starts_with("processes") && !line.starts_with("procs_")) {
       continue;
     }
-    const auto t = split_ws(line);
-    if (t.empty()) continue;
+    std::array<std::string_view, 11> storage{};
+    const std::size_t nt = split_ws_fixed(line, storage);
+    if (nt == 0) continue;
+    const std::span<const std::string_view> t(storage.data(), nt);
     const std::string_view key = t[0];
     if (key == "cpu") {
       if (!parse_cpu_fields(t, 1, out.total)) {
@@ -100,13 +107,13 @@ Result<CpuStat> parse_proc_stat(std::string_view text) {
         return fail(Availability::ParseFailure, kProcStat, "bad per-core cpu line");
       }
       out.cores.push_back(core);
-    } else if (key == "ctxt" && t.size() > 1) {
+    } else if (key == "ctxt" && nt > 1) {
       out.ctxt = parse_u64(t[1]).value_or(0);
-    } else if (key == "processes" && t.size() > 1) {
+    } else if (key == "processes" && nt > 1) {
       out.processes = parse_u64(t[1]).value_or(0);
-    } else if (key == "procs_running" && t.size() > 1) {
+    } else if (key == "procs_running" && nt > 1) {
       out.procs_running = parse_u64(t[1]).value_or(0);
-    } else if (key == "procs_blocked" && t.size() > 1) {
+    } else if (key == "procs_blocked" && nt > 1) {
       out.procs_blocked = parse_u64(t[1]).value_or(0);
     }
   }

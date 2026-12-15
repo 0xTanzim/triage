@@ -740,16 +740,25 @@ Metric<std::uint64_t> cgroup_memory_current(std::string_view cgroup_path) {
 
 Metric<CgroupCpuStat> cgroup_cpu_stat(std::string_view cgroup_path) {
   constexpr SourceId kCgroupCpuStat{"/sys/fs/cgroup<path>/cpu.stat"};
-  std::string path = "/sys/fs/cgroup";
+  thread_local std::string path;
+  path.assign("/sys/fs/cgroup");
   if (cgroup_path != "/" && !cgroup_path.empty()) path.append(cgroup_path);
   path.append("/cpu.stat");
-  const auto text = read_text(path);
-  if (!text) return Metric<CgroupCpuStat>::absent(Availability::TransientFailure, kCgroupCpuStat);
+  auto& text = sys_scratch();
+  if (!platform::read_cached_into(path, text, kMaxSourceBytes, SourceId{path}).has_value()) {
+    return Metric<CgroupCpuStat>::absent(Availability::TransientFailure, kCgroupCpuStat);
+  }
   std::optional<std::uint64_t> periods;
   std::optional<std::uint64_t> throttled;
-  for (const auto line : split_lines(*text)) {
-    const auto fields = split_ws(line);
-    if (fields.size() != 2) continue;
+  std::size_t start = 0;
+  while (start < text.size()) {
+    const std::size_t nl = text.find('\n', start);
+    const std::string_view line =
+        nl == std::string_view::npos ? std::string_view(text).substr(start)
+                                     : std::string_view(text).substr(start, nl - start);
+    start = nl == std::string_view::npos ? text.size() : nl + 1;
+    std::array<std::string_view, 3> fields{};
+    if (split_ws_fixed(line, fields) != 2) continue;
     if (fields[0] == "nr_periods") periods = parse_u64(fields[1]);
     if (fields[0] == "nr_throttled") throttled = parse_u64(fields[1]);
   }
