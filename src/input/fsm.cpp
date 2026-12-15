@@ -674,7 +674,7 @@ InputOutcome process_cockpit_escape(CockpitState& state, std::string& buffer,
   return result;
 }
 
-void ensure_selection(CockpitState& state, const Snapshot& snapshot) {
+void ensure_selection(CockpitState& state, const Snapshot& snapshot, CockpitModelCache* cache) {
   if (snapshot.processes.available()) {
     const auto& all = (*snapshot.processes)->all;
     if (!state.expanded_apps.empty()) {
@@ -736,7 +736,10 @@ void ensure_selection(CockpitState& state, const Snapshot& snapshot) {
       (state.focus == PanelId::Processes && state.lens == Lens::Ports);
   if (port_context) {
     if (!snapshot.ports.available() && !snapshot.processes.available()) return;
-    const auto rows = build_port_rows(snapshot, state);
+    std::vector<ProcRow> owned;
+    const std::vector<ProcRow>& rows =
+        cache != nullptr ? cached_workload_rows(snapshot, state, true, *cache)
+                         : (owned = build_port_rows(snapshot, state), owned);
     if (rows.empty()) return;
     for (const auto& row : rows) {
       if (row_selected(row, state, true)) return;
@@ -759,7 +762,10 @@ void ensure_selection(CockpitState& state, const Snapshot& snapshot) {
       }
     }
   }
-  const auto rows = build_process_rows(snapshot, state);
+  std::vector<ProcRow> owned;
+  const std::vector<ProcRow>& rows =
+      cache != nullptr ? cached_workload_rows(snapshot, state, false, *cache)
+                       : (owned = build_process_rows(snapshot, state), owned);
   if (rows.empty()) return;
   for (const auto& row : rows) {
     if (row.pid.v == state.selected_pid.v) {

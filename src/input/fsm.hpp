@@ -48,7 +48,8 @@ InputOutcome process_cockpit_escape(CockpitState& state, std::string& buffer,
 
 // Keeps the selected PID valid as processes come and go. Called by the monitor
 // after a new snapshot; it never steals a valid selection.
-void ensure_selection(CockpitState& state, const Snapshot& snapshot);
+void ensure_selection(CockpitState& state, const Snapshot& snapshot,
+                      CockpitModelCache* cache = nullptr);
 void ensure_core_selection(CockpitState& state, const Snapshot& snapshot);
 
 }  // namespace vt

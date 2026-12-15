@@ -593,10 +593,14 @@ std::vector<ProcRow> build_process_rows(const Snapshot& snapshot, const CockpitS
     apply_order_lock(parents);
     // Flatten in the same order; children stay adjacent to their group.
     std::unordered_map<std::string_view, std::size_t> parent_index;
-    parent_index.reserve(parents.size());
-    for (std::size_t i = 0; i < parents.size(); ++i) parent_index.emplace(parents[i].name, i);
     std::vector<std::vector<ProcRow>> children(parents.size());
     if (state.lens == Lens::Apps || state.lens == Lens::Services) {
+      bool any_expanded = false;
+      for (const auto& meta : group_meta) any_expanded = any_expanded || meta.second;
+      if (any_expanded) {
+        parent_index.reserve(parents.size());
+        for (std::size_t i = 0; i < parents.size(); ++i) parent_index.emplace(parents[i].name, i);
+      }
       for (std::size_t g = 0; g < groups.size(); ++g) {
         const auto parent = parent_index.find(group_meta[g].first);
         if (parent == parent_index.end() || !group_meta[g].second) continue;

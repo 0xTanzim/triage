@@ -380,7 +380,7 @@ int run_monitor(const MonitorOptions& options) {
     } else if (!state.paused) {
       shown = live;
     }
-    if (shown) ensure_selection(state, *shown);
+    if (shown) ensure_selection(state, *shown, &model_cache);
     if (state.replay && shown && live) {
       state.replay_age_seconds =
           std::chrono::duration<double>(live->at - shown->at).count();
