@@ -414,7 +414,7 @@ void render_processes(Frame& frame, const Box& box, const Snapshot& snapshot,
           long long sum = 0;
           bool found = false;
           for (const auto& process : (*baseline->processes)->all) {
-            if (process.container != row.name) continue;
+            if (shared_str(process.container) != row.name) continue;
             sum += static_cast<long long>(process.rss.v);
             found = true;
           }

@@ -239,8 +239,8 @@ VT_TEST(cockpit_rows_filter_by_name_pid_user_port_and_container) {
 VT_TEST(cockpit_rows_lenses_containers_ports_tree) {
   Snapshot s = fake_snapshot();
   std::vector<ProcessSample> all = (*s.processes)->all;
-  all[0].container = "alpha";
-  all[1].container = "alpha";
+  all[0].container = std::make_shared<const std::string>("alpha");
+  all[1].container = std::make_shared<const std::string>("alpha");
   all[1].ppid = 101;
   all[2].ppid = 101;
   auto summary = std::make_shared<ProcessSummary>();
@@ -454,7 +454,7 @@ VT_TEST(cockpit_filter_tokens_match_port_and_container_semantics) {
   Snapshot s = fake_snapshot();
   std::vector<ProcessSample> all = (*s.processes)->all;
   all[0].ports = {":8080"};
-  all[0].container = "/docker/alpha";
+  all[0].container = std::make_shared<const std::string>("/docker/alpha");
   auto summary = std::make_shared<ProcessSummary>();
   summary->total = all.size();
   summary->all = std::move(all);
@@ -908,7 +908,7 @@ VT_TEST(cockpit_tree_orders_the_active_subtree_first) {
 VT_TEST(cockpit_container_badge_survives_a_narrow_panel) {
   Snapshot s = fake_snapshot();
   std::vector<ProcessSample> all = (*s.processes)->all;
-  all[0].container = "very-long-container-name";
+  all[0].container = std::make_shared<const std::string>("very-long-container-name");
   all[0].cgroup_mem_limit = Bytes{400ULL * 1024 * 1024};
   all[0].cgroup_memory_current = Bytes{380ULL * 1024 * 1024};
   all[0].cgroup_throttle_percent = 12.0;

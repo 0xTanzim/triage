@@ -377,9 +377,10 @@ void draw_inspect(Frame& frame, const Box& box, const Snapshot& snapshot,
          state.inspect_starttime == selected->starttime)) {
       kv("cwd", state.inspect_cwd);
     }
-    kv("cgroup", selected->container.empty()
-                     ? (selected->cgroup.empty() ? std::string(dash(ascii)) : selected->cgroup)
-                     : selected->container);
+    kv("cgroup", shared_str(selected->container).empty()
+                     ? (shared_str(selected->cgroup).empty() ? std::string(dash(ascii))
+                                                               : shared_str(selected->cgroup))
+                     : shared_str(selected->container));
     if (selected->cgroup_memory_current.has_value() ||
         selected->cgroup_mem_limit.has_value()) {
       const std::string used = selected->cgroup_memory_current.has_value()

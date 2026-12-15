@@ -182,7 +182,7 @@ struct ProcRow {
   std::string bind;
   std::string cwd;
   std::string parent;
-  std::string service;
+  std::shared_ptr<const std::string> service;
   int sockets{1};
   int established{0};
   int time_wait{0};
@@ -190,7 +190,7 @@ struct ProcRow {
   bool bind_any{false};
   bool hidden_default{false};
   std::uint64_t starttime{0};
-  std::string container;
+  std::shared_ptr<const std::string> container;
   int count{1};
   int depth{0};
 

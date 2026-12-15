@@ -678,7 +678,7 @@ void ensure_selection(CockpitState& state, const Snapshot& snapshot, CockpitMode
     if (!state.expanded_apps.empty()) {
       std::erase_if(state.expanded_apps, [&](const std::string& app) {
         for (const auto& p : all) {
-          if (p.name == app || p.service == app || p.container == app) return false;
+          if (p.name == app || shared_str(p.service) == app || shared_str(p.container) == app) return false;
         }
         return true;
       });

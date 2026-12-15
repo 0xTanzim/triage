@@ -491,37 +491,37 @@ void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& 
             detail.fd_limit.reset();
           }
           if (const auto cg = linux_sources::process_cgroup(record.stat.pid); cg.available()) {
-            detail.cgroup = cg->path;
-            detail.container = container_name(cg->path);
-            detail.service = service_from_cgroup(cg->path);
+            detail.cgroup = baselines.intern_string(cg->path);
+            detail.container = baselines.intern_string(container_name(cg->path));
+            detail.service = baselines.intern_string(service_from_cgroup(cg->path));
             detail.stop_command =
-                stop_command_for(cg->path, detail.service, detail.container);
+                stop_command_for(cg->path, shared_str(detail.service), shared_str(detail.container));
           } else {
-            detail.cgroup.clear();
-            detail.container.clear();
-            detail.service.clear();
+            detail.cgroup.reset();
+            detail.container.reset();
+            detail.service.reset();
             detail.stop_command.clear();
           }
           detail.limits_cgroup_at = now;
         }
-        if (!detail.container.empty() && !detail.cgroup.empty()) {
-          const CgroupInfo* cached = cgroup_cache.find(detail.cgroup);
+        if (!shared_str(detail.container).empty() && !shared_str(detail.cgroup).empty()) {
+          const CgroupInfo* cached = cgroup_cache.find(shared_str(detail.cgroup));
           if (cached == nullptr) {
             CgroupInfo info;
-            if (const auto read = linux_sources::cgroup_memory_max(detail.cgroup);
+            if (const auto read = linux_sources::cgroup_memory_max(shared_str(detail.cgroup));
                 read.available()) {
               info.limit = *read;
             }
-            if (const auto read = linux_sources::cgroup_memory_current(detail.cgroup);
+            if (const auto read = linux_sources::cgroup_memory_current(shared_str(detail.cgroup));
                 read.available()) {
               info.current = *read;
             }
-            if (const auto read = linux_sources::cgroup_cpu_throttle_percent(detail.cgroup);
+            if (const auto read = linux_sources::cgroup_cpu_throttle_percent(shared_str(detail.cgroup));
                 read.available()) {
               info.throttle_percent = *read;
             }
-            cgroup_cache.add(detail.cgroup, info);
-            cached = cgroup_cache.find(detail.cgroup);
+            cgroup_cache.add(shared_str(detail.cgroup), info);
+            cached = cgroup_cache.find(shared_str(detail.cgroup));
           }
           detail.cgroup_mem_current = cached->current;
           detail.cgroup_mem_limit = cached->limit;
@@ -537,20 +537,20 @@ void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& 
       }
 
 
-      if (!detail.container.empty() && !detail.cgroup.empty()) {
-        const CgroupInfo* cached = cgroup_cache.find(detail.cgroup);
+      if (!shared_str(detail.container).empty() && !shared_str(detail.cgroup).empty()) {
+        const CgroupInfo* cached = cgroup_cache.find(shared_str(detail.cgroup));
         if (cached == nullptr) {
           CgroupInfo info;
-          if (const auto read = linux_sources::cgroup_memory_max(detail.cgroup);
+          if (const auto read = linux_sources::cgroup_memory_max(shared_str(detail.cgroup));
               read.available()) {
             info.limit = *read;
           }
-          if (const auto read = linux_sources::cgroup_memory_current(detail.cgroup);
+          if (const auto read = linux_sources::cgroup_memory_current(shared_str(detail.cgroup));
               read.available()) {
             info.current = *read;
           }
-          if (const auto stat = linux_sources::cgroup_cpu_stat(detail.cgroup); stat.available()) {
-            const auto prev = baselines.cgroup_cpu_prev.find(detail.cgroup);
+          if (const auto stat = linux_sources::cgroup_cpu_stat(shared_str(detail.cgroup)); stat.available()) {
+            const auto prev = baselines.cgroup_cpu_prev.find(shared_str(detail.cgroup));
             if (prev != baselines.cgroup_cpu_prev.end() &&
                 stat->nr_periods > prev->second.nr_periods &&
                 stat->nr_throttled >= prev->second.nr_throttled) {
@@ -565,11 +565,11 @@ void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& 
                       static_cast<double>(stat->nr_periods),
                   0.0, 100.0);
             }
-            baselines.cgroup_cpu_prev[detail.cgroup] =
+            baselines.cgroup_cpu_prev[shared_str(detail.cgroup)] =
                 Baselines::CgroupCpuBaseline{stat->nr_periods, stat->nr_throttled};
           }
-          cgroup_cache.add(detail.cgroup, info);
-          cached = cgroup_cache.find(detail.cgroup);
+          cgroup_cache.add(shared_str(detail.cgroup), info);
+          cached = cgroup_cache.find(shared_str(detail.cgroup));
         }
         detail.cgroup_mem_current = cached->current;
         detail.cgroup_mem_limit = cached->limit;

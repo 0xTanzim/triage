@@ -143,6 +143,11 @@ struct NetSample {
   bool is_virtual{false};
 };
 
+inline const std::string& shared_str(const std::shared_ptr<const std::string>& field) {
+  static const std::string empty;
+  return field != nullptr ? *field : empty;
+}
+
 struct ProcessSample {
 
   std::optional<double> cpu_percent;
@@ -175,9 +180,9 @@ struct ProcessSample {
 
 
   std::vector<std::string> ports;
-  std::string cgroup;
-  std::string container;
-  std::string service;
+  std::shared_ptr<const std::string> cgroup;
+  std::shared_ptr<const std::string> container;
+  std::shared_ptr<const std::string> service;
   std::string stop_command;
 };
 
@@ -357,8 +362,8 @@ struct Baselines {
     std::vector<std::string> ports;
     std::vector<std::uint64_t> socket_inodes;
     std::vector<int> drm_fds;
-    std::string cgroup;
-    std::string container;
+    std::shared_ptr<const std::string> cgroup;
+    std::shared_ptr<const std::string> container;
 
 
     Pid pid{};
@@ -369,7 +374,7 @@ struct Baselines {
     std::string app;
     std::string cwd;
     std::string cmdline;
-    std::string service;
+    std::shared_ptr<const std::string> service;
     std::string stop_command;
     std::chrono::steady_clock::time_point context_at{};
     std::chrono::steady_clock::time_point fds_at{};
@@ -486,6 +491,18 @@ struct Baselines {
       return a == b;
     }
   };
+
+  std::unordered_map<std::string, std::weak_ptr<const std::string>, StringHash, StringEqual>
+      string_pool;
+  std::shared_ptr<const std::string> intern_string(std::string_view value) {
+    const auto it = string_pool.find(value);
+    if (it != string_pool.end()) {
+      if (auto existing = it->second.lock()) return existing;
+    }
+    auto made = std::make_shared<const std::string>(value);
+    string_pool.insert_or_assign(std::string(value), made);
+    return made;
+  }
 
   struct TempHistory {
     double min_c{0.0};

@@ -58,7 +58,7 @@ bool process_matches(const ProcessSample& process, std::string_view query) {
     return std::any_of(process.ports.begin(), process.ports.end(), port_matches_query);
   }
   if (query.front() == '@') {
-    return contains_icase(process.container, query.substr(1));
+    return contains_icase(shared_str(process.container), query.substr(1));
   }
   std::array<char, 24> pid_buf{};
   const auto [pid_end, pid_ec] =
@@ -68,7 +68,7 @@ bool process_matches(const ProcessSample& process, std::string_view query) {
           ? std::string_view(pid_buf.data(), static_cast<std::size_t>(pid_end - pid_buf.data()))
           : std::string_view{};
   if (contains_icase(process.name, query) || contains_icase(pid_sv, query) ||
-      contains_icase(process.user, query) || contains_icase(process.container, query)) {
+      contains_icase(process.user, query) || contains_icase(shared_str(process.container), query)) {
     return true;
   }
   return std::any_of(process.ports.begin(), process.ports.end(), port_matches_query);
@@ -172,7 +172,7 @@ std::vector<ProcRow> build_port_rows(const Snapshot& snapshot, const CockpitStat
       row.cpu = process.cpu_percent;
       row.mem = process.rss;
       if (row.user.empty()) row.user = process.user;
-      if (row.container.empty()) row.container = process.container;
+      if (shared_str(row.container).empty()) row.container = process.container;
       return;
     }
   };
@@ -189,13 +189,13 @@ std::vector<ProcRow> build_port_rows(const Snapshot& snapshot, const CockpitStat
     row.bind_any = port.bind_any;
     row.cwd = port.cwd;
     row.parent = port.parent;
-    row.service = port.service;
+    row.service = std::make_shared<const std::string>(port.service);
     row.sockets = port.sockets;
     row.established = port.established;
     row.time_wait = port.time_wait;
     row.close_wait = port.close_wait;
     row.hidden_default = port.hidden_default;
-    row.container = port.container;
+    row.container = std::make_shared<const std::string>(port.container);
     fill_process(row);
     rows.push_back(std::move(row));
   };
@@ -225,7 +225,7 @@ std::vector<ProcRow> build_port_rows(const Snapshot& snapshot, const CockpitStat
         sample.process = process.name;
         sample.app = process.name;
         sample.user = process.user;
-        sample.container = process.container;
+        sample.container = shared_str(process.container);
         sample.mapped = true;
         if (port.size() > 1) {
           const auto parsed = std::from_chars(port.data() + 1, port.data() + port.size(),
@@ -480,12 +480,12 @@ std::vector<ProcRow> build_process_rows(const Snapshot& snapshot, const CockpitS
       if (!allowed(process) || !matches(process)) continue;
       std::string_view key;
       if (state.lens == Lens::Containers) {
-        if (process.container.empty()) continue;
-        key = process.container;
+        if (shared_str(process.container).empty()) continue;
+        key = shared_str(process.container);
       } else if (state.lens == Lens::Services) {
-        if (process.service.empty() && process.container.empty()) continue;
-        key = !process.service.empty() ? std::string_view(process.service)
-                                       : std::string_view(process.container);
+        if (shared_str(process.service).empty() && shared_str(process.container).empty()) continue;
+        key = !shared_str(process.service).empty() ? std::string_view(shared_str(process.service))
+                                       : std::string_view(shared_str(process.container));
       } else {
         key = process.name;
       }
@@ -543,7 +543,7 @@ std::vector<ProcRow> build_process_rows(const Snapshot& snapshot, const CockpitS
           row.pid = process.pid;
           row.starttime = process.starttime;
         }
-        if (row.container.empty()) row.container = process.container;
+        if (shared_str(row.container).empty()) row.container = process.container;
         row.state = worse_state(row.state, process.state_char);
         ++row.count;
         ++group.member_count;

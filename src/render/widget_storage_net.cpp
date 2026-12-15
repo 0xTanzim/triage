@@ -589,7 +589,7 @@ void render_port_table(Frame& frame, const PanelContent& area, const std::vector
     add_field(clip_middle(app, app_width, ascii), app_width,
               row.name.ends_with("(perm)") ? ColorRole::Dim : ColorRole::Default, focused);
     if (show_owner) {
-      const std::string owner = row.parent.empty() ? row.service : row.parent;
+      const std::string owner = row.parent.empty() ? shared_str(row.service) : row.parent;
       const ColorRole role = owner.starts_with("\u2190") ? ColorRole::Default : ColorRole::Dim;
       add_field(clip_text(owner.empty() ? std::string(dash(ascii)) : owner, owner_width, ascii),
                 owner_width, role);

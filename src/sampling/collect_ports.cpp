@@ -272,14 +272,14 @@ void collect_ports(Snapshot& s, Baselines& baselines, const CollectOptions& opti
       row.starttime = detail.starttime;
       row.process = detail.name;
       row.user = detail.user;
-      row.container = detail.container;
+      row.container = shared_str(detail.container);
       row.app = detail.app;
       row.cwd = detail.cwd;
       row.cmdline = detail.cmdline;
-      row.service = detail.service;
+      row.service = shared_str(detail.service);
       row.stop_command = detail.stop_command;
-      row.container_managed = !detail.container.empty();
-      row.system_service = !detail.service.empty();
+      row.container_managed = !shared_str(detail.container).empty();
+      row.system_service = !shared_str(detail.service).empty();
       row.mapped = true;
       row.child_count = descendant_count(row.pid.v);
 
@@ -301,10 +301,10 @@ void collect_ports(Snapshot& s, Baselines& baselines, const CollectOptions& opti
         cursor = parent;
       }
       if (row.parent.empty()) {
-        if (!detail.container.empty()) {
-          row.parent = "container " + detail.container;
-        } else if (!detail.service.empty()) {
-          row.parent = "systemd (" + detail.service + ")";
+        if (!shared_str(detail.container).empty()) {
+          row.parent = "container " + shared_str(detail.container);
+        } else if (!shared_str(detail.service).empty()) {
+          row.parent = "systemd (" + shared_str(detail.service) + ")";
         } else {
 
 
@@ -321,18 +321,18 @@ void collect_ports(Snapshot& s, Baselines& baselines, const CollectOptions& opti
                 (parent_proc->starttime & 0xFFFFFFFFULL);
             const auto pdet = baselines.process_details.find(pkey);
             if (pdet != baselines.process_details.end()) {
-              if (!pdet->second.service.empty()) {
-                row.service = pdet->second.service;
+              if (!shared_str(pdet->second.service).empty()) {
+                row.service = shared_str(pdet->second.service);
                 row.system_service = true;
                 row.stop_command = pdet->second.stop_command;
-                row.parent = "systemd (" + pdet->second.service + ") \u2191";
+                row.parent = "systemd (" + shared_str(pdet->second.service) + ") \u2191";
                 break;
               }
-              if (!pdet->second.container.empty()) {
-                row.container = pdet->second.container;
+              if (!shared_str(pdet->second.container).empty()) {
+                row.container = shared_str(pdet->second.container);
                 row.container_managed = true;
                 row.stop_command = pdet->second.stop_command;
-                row.parent = "container " + pdet->second.container + " \u2191";
+                row.parent = "container " + shared_str(pdet->second.container) + " \u2191";
                 break;
               }
             }
