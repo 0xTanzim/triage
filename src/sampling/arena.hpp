@@ -120,6 +120,8 @@ class ArenaHashMap {
     while (cap < expected * 2) cap <<= 1;
     slots_ = arena.allocate_array<Slot>(cap);
     mask_ = cap - 1;
+    shift_ = 64;
+    for (std::size_t c = cap; c > 1; c >>= 1) --shift_;
     count_ = 0;
   }
 
@@ -169,22 +171,19 @@ class ArenaHashMap {
   void swap(ArenaHashMap& other) noexcept {
     std::swap(slots_, other.slots_);
     std::swap(mask_, other.mask_);
+    std::swap(shift_, other.shift_);
     std::swap(count_, other.count_);
   }
 
  private:
-  static std::size_t hash(K key) noexcept {
-    std::uint64_t x = static_cast<std::uint64_t>(key);
-    x ^= x >> 33;
-    x *= 0xff51afd7ed558ccdull;
-    x ^= x >> 33;
-    x *= 0xc4ceb9fe1a85ec53ull;
-    x ^= x >> 33;
-    return static_cast<std::size_t>(x);
+  [[nodiscard]] std::size_t hash(K key) const noexcept {
+    return static_cast<std::size_t>((static_cast<std::uint64_t>(key) * 0x9e3779b97f4a7c15ull) >>
+                                     shift_);
   }
 
   Slot* slots_{nullptr};
   std::size_t mask_{0};
+  std::size_t shift_{60};
   std::size_t count_{0};
 };
 
