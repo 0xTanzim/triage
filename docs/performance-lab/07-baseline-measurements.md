@@ -606,6 +606,38 @@ was unfiltered (captured unrelated host processes in its 2 s window —
 hence the `-F` requirement for future runs); the resulting `trace.dat`
 (2,269,514 B) was deleted after reporting.
 
+### 6.5b Extended retention investigation (600 s ambient + churn arms)
+
+New `measure.sh rss` mode (commit `ee99b2b`: VmRSS/VmHWM/RssAnon/Pss/
+Private_Dirty/Shared_Clean CSV) extended the 180 s window to 600 s.
+Shape: warm-up to 8,808 kB by ~75 s, **dead-flat plateau for 405 s**,
+then +388 kB of steps after ~480 s ending 9,196 kB — not a linear
+leak (slope ≈0 for 405 s, then discrete steps; `smaps` early-vs-late
+shows the entire delta in one anonymous heap region, 1,956→2,144 kB
+at t≈540 s, every other mapping identical). `process_details` pruning
+per tick (collect_processes.cpp:629-635) rules out cache accumulation.
+
+Discriminating churn protocol (180 socket-holder processes over 60 s
+starting t+120 s; 300 s runs; same burst script all arms):
+
+| Arm | Plateau | Churn peak | End (t=300) | Retained | Post-churn down-steps |
+|---|---|---|---|---|---|
+| OLD, trim_threshold=64MiB (auto-return off) | 8,832 | 9,580 | 9,584 | **+752 kB** | none |
+| NEW trim, auto-return off | 8,796 | 9,608 | 9,116 | +320 kB | −600 @180 s, −160 @240 s |
+| OLD, default tunable (shipped) | 8,712 | 9,404 | 9,044 | +332 kB | −360 @240 s |
+
+Heaptrack 240 s corroborates non-leak: live peak heap 2.41 MB (vs
+2.57 MB @80 s — flat across durations), leaked identical 1.05 K,
+282 allocs/s. Conclusion: RSS steps are **glibc arena high-water
+retention** (freed pages held by the arena), not live-data growth.
+Periodic `malloc_trim(0)` every 60 sampler ticks (commit next)
+returns retained pages even with auto-return disabled (−57% retained
+step, down-steps at trim cadence) at zero measurable instruction cost
+(52.97M/53.23M per 25 s vs 53.39M band). Under default settings glibc
+returns the top eventually on its own; trim bounds return latency to
+≤60 ticks. Limitations: n=1/arm, single host; shipped-config end-state
+benefit is latency-bounding rather than a large permanent saving.
+
 ### 6.6 §4 gap closure status
 
 Rate-truth note (Phase 5 independent re-measurement): §6.1's 2.32M/s

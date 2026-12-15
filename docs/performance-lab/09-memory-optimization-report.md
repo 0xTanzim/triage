@@ -68,6 +68,17 @@ count is small, so hash churn is immaterial end-to-end; the gate
 remains a valid dead-work removal to re-propose only with a
 high-socket-count workload demonstrating measurable effect.
 
+## E3 — Periodic `malloc_trim` (KEPT)
+
+Extended 600 s RSS/PSS trend (`07` §6.5b) found step-wise arena
+retention (+388 kB after a 405 s flat plateau; live heap flat across
+durations by heaptrack — not a leak). Controlled churn arms showed
+auto-return-disabled retention of +752 kB without trim vs +320 kB
+with `malloc_trim(0)` every 60 ticks (zero measurable instruction
+cost). Kept in `Sampler::work` (Linux-guarded); shipped-config value
+is bounded return latency (≤60 ticks), honestly not a large permanent
+saving — see `07` §6.5b for full data and n=1/arm limitation.
+
 ## Standing conclusions
 
 - Steady marginal churn ≈287 allocs / 53 temporaries / 363 kB per tick
