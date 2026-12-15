@@ -232,17 +232,43 @@ cmd_heap() {
   mkdir -p "$out"
   out="$(cd "$out" && pwd)"
   wrap="$out/wrap.sh"
+  app_exe="$(readlink -f "$bin" || printf '%s' "$bin")"
   # heaptrack must be the parent of triage (it strips LD_PRELOAD across exec).
   # Put heaptrack inside the PTY child so the profiled process is triage.
+  # The holder deadlines by SIGTERM to this wrapper; heaptrack only flushes
+  # when the traced app itself is terminated, so forward TERM to the app
+  # child (matched by exe) and let the launcher finalize the recording.
+  # 0<&0 keeps the PTY stdin: a background job's stdin is /dev/null, and
+  # triage refuses to run without a terminal. Bash shebang matters: dash
+  # discards the explicit redirect for async jobs, bash honours it.
   cat >"$wrap" <<EOF
-#!/bin/sh
+#!/usr/bin/env bash
 cd $(printf '%q' "$out")
-exec heaptrack --record-only -- $(printf '%q' "$bin") "\$@"
+heaptrack --record-only -- $(printf '%q' "$bin") "\$@" 0<&0 &
+HT=\$!
+APP_EXE=$(printf '%q' "$app_exe")
+stop_app() {
+  tries=0
+  while [ "\$tries" -lt 20 ]; do
+    for c in \$(pgrep -P "\$HT" 2>/dev/null); do
+      exe=\$(readlink "/proc/\$c/exe" 2>/dev/null || true)
+      if [ "\$exe" = "\$APP_EXE" ]; then
+        kill -TERM "\$c" 2>/dev/null
+        return 0
+      fi
+    done
+    tries=\$((tries + 1))
+    sleep 0.1
+  done
+  kill -TERM "\$HT" 2>/dev/null || true
+}
+trap 'stop_app; wait "\$HT" 2>/dev/null; exit 0' TERM INT
+wait "\$HT"
 EOF
   chmod +x "$wrap"
   python3 "$PTY_HOLD" --seconds "$seconds" "$wrap"
   echo "heaptrack data under $out"
-  ls -1 "$out"/heaptrack.*.gz 2>/dev/null || true
+  ls -1 "$out"/heaptrack.* 2>/dev/null || true
 }
 
 cmd_uprof() {
