@@ -1,5 +1,6 @@
 #include "render/cockpit.hpp"
 #include "render/cockpit_internal.hpp"
+#include "sampling/arena.hpp"
 
 #include <algorithm>
 #include <array>
@@ -345,7 +346,7 @@ std::vector<ProcRow> build_process_rows(const Snapshot& snapshot, const CockpitS
   const auto allowed = [&state](const ProcessSample& process) {
     return state.show_kernel || !process.kernel_thread;
   };
-  const auto visible_port_badge = [&state](const std::vector<std::string>& ports) -> std::string {
+  const auto visible_port_badge = [&state](const auto& ports) -> std::string {
     std::string first;
     int extra = 0;
     const bool filter_port = !state.filter.empty() && state.filter.front() == ':';
@@ -455,15 +456,39 @@ std::vector<ProcRow> build_process_rows(const Snapshot& snapshot, const CockpitS
 
   if (state.lens == Lens::Apps || state.lens == Lens::Services ||
       state.lens == Lens::Containers) {
+    struct PortList {
+      BumpArena& arena;
+      std::string_view* entries{nullptr};
+      std::size_t count{0};
+      std::size_t capacity{0};
+
+      void add(std::string_view tag) {
+        for (std::size_t i = 0; i < count; ++i) {
+          if (entries[i] == tag) return;
+        }
+        if (count == capacity) {
+          const std::size_t next = capacity == 0 ? 4 : capacity * 2;
+          auto* grown = arena.allocate_array<std::string_view>(next);
+          for (std::size_t i = 0; i < count; ++i) grown[i] = entries[i];
+          entries = grown;
+          capacity = next;
+        }
+        entries[count++] = tag;
+      }
+      [[nodiscard]] std::span<const std::string_view> span() const { return {entries, count}; }
+      [[nodiscard]] std::span<std::string_view> mutable_span() { return {entries, count}; }
+      [[nodiscard]] std::size_t size() const { return count; }
+    };
     struct Group {
       ProcRow row;
       std::size_t member_begin{0};
       std::size_t member_count{0};
       const ProcessSample* leader{nullptr};
-      std::vector<std::string> all_ports;
+      PortList all_ports;
       double worst_fd_ratio{-1.0};
       std::string_view key;
     };
+    BumpArena port_arena;
     std::vector<Group> groups;
     groups.reserve(processes.all.size());
     const auto fd_ratio_of = [](const ProcessSample& p) -> double {
@@ -502,7 +527,9 @@ std::vector<ProcRow> build_process_rows(const Snapshot& snapshot, const CockpitS
         ProcRow row = make_row(process);
         row.name = std::string(item.key);
         row.container_row = state.lens == Lens::Containers;
-        Group g{std::move(row), vi, 1, &process, process.ports, fd_ratio_of(process), item.key};
+        Group g{std::move(row), vi, 1, &process, PortList{port_arena}, fd_ratio_of(process),
+                item.key};
+        for (const auto& port : process.ports) g.all_ports.add(port);
         groups.push_back(std::move(g));
       } else {
         auto& group = groups.back();
@@ -530,10 +557,7 @@ std::vector<ProcRow> build_process_rows(const Snapshot& snapshot, const CockpitS
           row.fd_limit = process.fd_limit;
         }
         for (const auto& port : process.ports) {
-          if (std::find(group.all_ports.begin(), group.all_ports.end(), port) ==
-              group.all_ports.end()) {
-            group.all_ports.push_back(port);
-          }
+          group.all_ports.add(port);
         }
 
         const double cur_cpu = process.cpu_percent.value_or(-1.0);
@@ -551,14 +575,14 @@ std::vector<ProcRow> build_process_rows(const Snapshot& snapshot, const CockpitS
     }
     for (auto& group : groups) {
       if (group.all_ports.size() > 1) {
-        std::sort(group.all_ports.begin(), group.all_ports.end(),
-                  [](std::string_view a, std::string_view b) {
-                    const auto pa = parse_port_tag(a);
-                    const auto pb = parse_port_tag(b);
-                    return pa != pb ? pa < pb : a < b;
-                  });
+        const auto ports = group.all_ports.mutable_span();
+        std::sort(ports.begin(), ports.end(), [](std::string_view a, std::string_view b) {
+          const auto pa = parse_port_tag(a);
+          const auto pb = parse_port_tag(b);
+          return pa != pb ? pa < pb : a < b;
+        });
       }
-      group.row.port = visible_port_badge(group.all_ports);
+      group.row.port = visible_port_badge(group.all_ports.span());
     }
 
 
