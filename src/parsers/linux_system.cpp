@@ -121,16 +121,21 @@ Result<MemInfo> parse_meminfo(std::string_view text) {
   MemInfo out;
   bool saw_total = false;
   bool saw_available = false;
-  for (const auto line : split_lines(text)) {
+  std::size_t start = 0;
+  while (start < text.size()) {
+    const std::size_t nl = text.find('\n', start);
+    const std::string_view line =
+        nl == std::string_view::npos ? text.substr(start) : text.substr(start, nl - start);
+    start = nl == std::string_view::npos ? text.size() : nl + 1;
     const auto colon = line.find(':');
     if (colon == std::string_view::npos) continue;
     const auto key = trim(line.substr(0, colon));
-    const auto rest = trim(line.substr(colon + 1));
-    const auto t = split_ws(rest);
-    if (t.empty()) continue;
+    std::array<std::string_view, 2> t{};
+    const std::size_t nt = split_ws_fixed(line.substr(colon + 1), t);
+    if (nt == 0) continue;
     const auto num = parse_u64(t[0]);
     if (!num) return fail(Availability::ParseFailure, kMemInfo, "non-numeric value");
-    const bool is_kb = t.size() > 1 && t[1] == "kB";
+    const bool is_kb = nt > 1 && t[1] == "kB";
     const std::uint64_t bytes = is_kb ? sat_mul_u64(*num, 1024) : *num;
 
     if (key == "MemTotal") { out.total = bytes; saw_total = true; }
@@ -270,9 +275,14 @@ Result<VmStat> parse_vmstat(std::string_view text) {
   if (too_large(text)) return fail(Availability::ParseFailure, SourceId{"/proc/vmstat"}, "input too large");
   VmStat out;
   bool saw_in = false;
-  for (const auto line : split_lines(text)) {
-    const auto t = split_ws(line);
-    if (t.size() < 2) continue;
+  std::size_t start = 0;
+  while (start < text.size()) {
+    const std::size_t nl = text.find('\n', start);
+    const std::string_view line =
+        nl == std::string_view::npos ? text.substr(start) : text.substr(start, nl - start);
+    start = nl == std::string_view::npos ? text.size() : nl + 1;
+    std::array<std::string_view, 2> t{};
+    if (split_ws_fixed(line, t) < 2) continue;
     if (t[0] == "pswpin") {
       const auto value = parse_u64(t[1]);
       if (!value) return fail(Availability::ParseFailure, SourceId{"/proc/vmstat"}, "bad pswpin");
