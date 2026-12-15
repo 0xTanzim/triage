@@ -188,6 +188,15 @@ VT_TEST(terminal_guard_restores_terminal_on_destruction) {
   ::close(master);
 }
 
+VT_TEST(capabilities_clamp_hostile_winsize) {
+  const auto caps = detect_capabilities(env_from({{"TERM", "xterm-256color"}}), true, 65535, 65535);
+  VT_CHECK_EQ(caps.width, 1024);
+  VT_CHECK_EQ(caps.height, 512);
+  const auto normal = detect_capabilities(env_from({{"TERM", "xterm-256color"}}), true, 180, 54);
+  VT_CHECK_EQ(normal.width, 180);
+  VT_CHECK_EQ(normal.height, 54);
+}
+
 VT_TEST(non_tty_guard_is_inert) {
   Capabilities caps = detect_capabilities(env_from({{"TERM", "xterm"}}), false, 80, 24);
   const auto enable = enable_sequences(caps, true);

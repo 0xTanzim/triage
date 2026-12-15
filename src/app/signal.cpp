@@ -84,34 +84,7 @@ std::expected<void, std::string> send_process_signal(Pid pid,
 
 
   const int fd = pidfd_open_syscall(pid.v);
-  if (fd < 0) {
-    const int err = errno;
-    bool pidfd_blocked = (err == ENOSYS);
-    if (err == EPERM) {
-
-
-
-      const int self_fd = pidfd_open_syscall(::getpid());
-      if (self_fd >= 0) {
-        ::close(self_fd);
-      } else if (errno == ENOSYS || errno == EPERM) {
-        pidfd_blocked = true;
-      }
-    }
-    if (!pidfd_blocked) return std::unexpected(reason_from_errno(err));
-
-
-    const auto starttime = linux_sources::process_starttime(pid);
-    if (!starttime.available()) {
-      return std::unexpected(std::string("cannot verify the process identity: ") +
-                             std::string(to_string(starttime.why())));
-    }
-    if (*starttime != expected_starttime) {
-      return std::unexpected(std::string("process identity changed; reselect the target"));
-    }
-    if (::kill(pid.v, sig) != 0) return std::unexpected(reason_from_errno(errno));
-    return {};
-  }
+  if (fd < 0) return std::unexpected(reason_from_errno(errno));
 
   const auto starttime = linux_sources::process_starttime(pid);
   if (!starttime.available()) {

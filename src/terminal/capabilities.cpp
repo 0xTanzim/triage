@@ -41,8 +41,8 @@ bool env_present(const EnvView& env, std::string_view key) {
 Capabilities detect_capabilities(const EnvView& env, bool is_tty, int width, int height) {
   Capabilities caps;
   caps.is_tty = is_tty;
-  caps.width = width > 0 ? width : 80;
-  caps.height = height > 0 ? height : 24;
+  caps.width = std::min(width > 0 ? width : 80, 1024);
+  caps.height = std::min(height > 0 ? height : 24, 512);
 
   const auto term = env_value(env, "TERM").value_or("");
   const auto colorterm = env_value(env, "COLORTERM").value_or("");
