@@ -402,14 +402,15 @@ VT_TEST(split_ws_fixed_and_for_each_line_match_vector_versions) {
   static constexpr char kAlphabet[] = "ab01 \t\r\n";
   for (int iter = 0; iter < 20000; ++iter) {
     std::string input;
-    const std::size_t n = static_cast<std::size_t>(splitmix64(state) % 96);
-    for (std::size_t i = 0; i < n; ++i) {
+    const std::uint64_t n = splitmix64(state) % 96;
+    for (std::uint64_t i = 0; i < n; ++i) {
       input.push_back(kAlphabet[splitmix64(state) % (sizeof(kAlphabet) - 1)]);
     }
     std::array<std::string_view, 64> fixed{};
     const std::size_t nf = split_ws_fixed(input, fixed);
     const auto all = split_ws(input);
-    VT_CHECK_EQ(nf, std::min<std::size_t>(all.size(), fixed.size()));
+    const std::size_t want = std::min(all.size(), fixed.size());
+    VT_CHECK_EQ(nf, want);
     for (std::size_t i = 0; i < nf; ++i) VT_CHECK(fixed[i] == all[i]);
 
     std::vector<std::string_view> lines;
@@ -420,7 +421,7 @@ VT_TEST(split_ws_fixed_and_for_each_line_match_vector_versions) {
   }
 }
 
-VT_TEST(saturating_arithmetic_matches_wide_oracle) {
+VT_TEST(saturating_arithmetic_matches_overflow_oracle) {
   using vt::parsers::detail::sat_add_u64;
   using vt::parsers::detail::sat_mul_u64;
   constexpr std::uint64_t kMax = 0xffffffffffffffffull;
@@ -429,13 +430,11 @@ VT_TEST(saturating_arithmetic_matches_wide_oracle) {
       {kMax / 2, 2}, {kMax / 2 + 1, 2}, {1ull << 32, 1ull << 32},
   };
   const auto check_pair = [](std::uint64_t a, std::uint64_t b) {
-    const unsigned __int128 prod = static_cast<unsigned __int128>(a) * b;
-    const std::uint64_t want_mul =
-        prod > kMax ? kMax : static_cast<std::uint64_t>(prod);
+    std::uint64_t want_mul = 0;
+    if (__builtin_mul_overflow(a, b, &want_mul)) want_mul = kMax;
     VT_CHECK_EQ(sat_mul_u64(a, b), want_mul);
-    const unsigned __int128 sum = static_cast<unsigned __int128>(a) + b;
-    const std::uint64_t want_add =
-        sum > kMax ? kMax : static_cast<std::uint64_t>(sum);
+    std::uint64_t want_add = 0;
+    if (__builtin_add_overflow(a, b, &want_add)) want_add = kMax;
     VT_CHECK_EQ(sat_add_u64(a, b), want_add);
     VT_CHECK_EQ(sat_mul_u64(b, a), want_mul);
     VT_CHECK_EQ(sat_add_u64(b, a), want_add);
