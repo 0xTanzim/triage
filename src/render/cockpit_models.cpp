@@ -9,6 +9,7 @@
 #include <format>
 #include <limits>
 #include <map>
+#include <numeric>
 #include <optional>
 #include <ranges>
 #include <string>
@@ -460,15 +461,20 @@ std::vector<ProcRow> build_process_rows(const Snapshot& snapshot, const CockpitS
       const ProcessSample* leader{nullptr};
       std::vector<std::string> all_ports;
       double worst_fd_ratio{-1.0};
+      std::string_view key;
     };
     std::vector<Group> groups;
     groups.reserve(processes.all.size());
-    std::unordered_map<std::string_view, std::size_t> group_index;
-    group_index.reserve(processes.all.size());
     const auto fd_ratio_of = [](const ProcessSample& p) -> double {
       if (!p.fds.has_value() || !p.fd_limit.has_value() || *p.fd_limit <= 0) return -1.0;
       return static_cast<double>(*p.fds) / static_cast<double>(*p.fd_limit);
     };
+    struct GroupedProcess {
+      std::string_view key;
+      const ProcessSample* process;
+    };
+    std::vector<GroupedProcess> visible;
+    visible.reserve(processes.all.size());
     for (const auto& process : processes.all) {
       if (!allowed(process) || !matches(process)) continue;
       std::string_view key;
@@ -482,21 +488,28 @@ std::vector<ProcRow> build_process_rows(const Snapshot& snapshot, const CockpitS
       } else {
         key = process.name;
       }
-      const auto found = group_index.find(key);
-      if (found == group_index.end()) {
+      visible.push_back(GroupedProcess{key, &process});
+    }
+    std::stable_sort(visible.begin(), visible.end(), [](const GroupedProcess& a,
+                                                        const GroupedProcess& b) {
+      return a.key < b.key;
+    });
+    for (const auto& item : visible) {
+      const ProcessSample& process = *item.process;
+      if (groups.empty() || item.key != groups.back().key) {
         ProcRow row = make_row(process);
-        row.name = std::string(key);
+        row.name = std::string(item.key);
         row.container_row = state.lens == Lens::Containers;
-        group_index.emplace(key, groups.size());
-        Group g{std::move(row), {&process}, &process, process.ports, fd_ratio_of(process)};
+        Group g{std::move(row), {&process}, &process, process.ports, fd_ratio_of(process),
+                item.key};
         groups.push_back(std::move(g));
       } else {
-        auto& group = groups[found->second];
+        auto& group = groups.back();
         auto& row = group.row;
-        // Sum CPU across members that already have a rate window; a single
-        // newly spawned sibling (<1 scan window) must not erase the group's
-        // active CPU load and sink it below 0.0%.
         if (process.cpu_percent.has_value()) {
+          // Sum CPU across members that already have a rate window; a single
+          // newly spawned sibling (<1 scan window) must not erase the group's
+          // active CPU load and sink it below 0.0%.
           row.cpu = row.cpu.value_or(0.0) + *process.cpu_percent;
         }
         row.mem.v += process.rss.v;
@@ -515,10 +528,10 @@ std::vector<ProcRow> build_process_rows(const Snapshot& snapshot, const CockpitS
         } else if (!row.fd_limit.has_value() && process.fd_limit.has_value()) {
           row.fd_limit = process.fd_limit;
         }
-        for (const auto& p : process.ports) {
-          if (std::find(group.all_ports.begin(), group.all_ports.end(), p) ==
+        for (const auto& port : process.ports) {
+          if (std::find(group.all_ports.begin(), group.all_ports.end(), port) ==
               group.all_ports.end()) {
-            group.all_ports.push_back(p);
+            group.all_ports.push_back(port);
           }
         }
         // Track heaviest active member as the group leader for Inspect/Signal.
@@ -627,20 +640,30 @@ std::vector<ProcRow> build_process_rows(const Snapshot& snapshot, const CockpitS
 
   // Tree lens. Every visible process is one row; connectors are derived from
   // the visible parent/child relation, and filtered-out parents become roots.
+  std::vector<int> ppids;
+  ppids.reserve(processes.all.size());
   for (const auto& process : processes.all) {
     if (!allowed(process) || !matches(process)) continue;
     rows.push_back(make_row(process));
+    ppids.push_back(process.ppid);
   }
-  std::unordered_map<int, int> parent_of;
-  std::unordered_set<int> visible_pids;
-  for (const auto& process : processes.all) parent_of[process.pid.v] = process.ppid;
-  for (const auto& row : rows) visible_pids.insert(row.pid.v);
-  std::unordered_map<int, std::vector<std::size_t>> children;
+  std::vector<std::size_t> by_pid(rows.size());
+  std::iota(by_pid.begin(), by_pid.end(), std::size_t{0});
+  std::sort(by_pid.begin(), by_pid.end(),
+            [&](std::size_t a, std::size_t b) { return rows[a].pid.v < rows[b].pid.v; });
+  const auto row_of_pid = [&](int pid) -> std::size_t {
+    const auto it = std::lower_bound(by_pid.begin(), by_pid.end(), pid, [&](std::size_t idx,
+                                                                            int value) {
+      return rows[idx].pid.v < value;
+    });
+    return (it != by_pid.end() && rows[*it].pid.v == pid) ? *it : rows.size();
+  };
+  std::vector<std::vector<std::size_t>> children(rows.size());
   std::vector<std::size_t> roots;
   for (std::size_t i = 0; i < rows.size(); ++i) {
-    const int parent = parent_of.count(rows[i].pid.v) != 0 ? parent_of[rows[i].pid.v] : 0;
-    if (parent > 0 && visible_pids.count(parent) != 0) {
-      children[parent].push_back(i);
+    const std::size_t parent_row = ppids[i] > 0 ? row_of_pid(ppids[i]) : rows.size();
+    if (parent_row != rows.size()) {
+      children[parent_row].push_back(i);
     } else {
       roots.push_back(i);
     }
@@ -657,13 +680,10 @@ std::vector<ProcRow> build_process_rows(const Snapshot& snapshot, const CockpitS
     score_state[index] = 1;
     double cpu = rows[index].cpu.value_or(0.0);
     bool active = rows[index].state == 'R' || rows[index].state == 'D';
-    const auto found = children.find(rows[index].pid.v);
-    if (found != children.end()) {
-      for (const std::size_t child : found->second) {
-        self(self, child);
-        cpu += subtree_cpu[child];
-        active = active || subtree_active[child] != 0;
-      }
+    for (const std::size_t child : children[index]) {
+      self(self, child);
+      cpu += subtree_cpu[child];
+      active = active || subtree_active[child] != 0;
     }
     subtree_cpu[index] = cpu;
     subtree_active[index] = active;
@@ -680,10 +700,7 @@ std::vector<ProcRow> build_process_rows(const Snapshot& snapshot, const CockpitS
     });
   };
   sort_siblings(roots);
-  for (auto& [pid, list] : children) {
-    (void)pid;
-    sort_siblings(list);
-  }
+  for (auto& list : children) sort_siblings(list);
   struct Visit {
     std::size_t index{0};
     std::uint32_t ancestor_last_mask{0};
@@ -692,7 +709,7 @@ std::vector<ProcRow> build_process_rows(const Snapshot& snapshot, const CockpitS
   };
   std::vector<ProcRow> ordered;
   ordered.reserve(rows.size());
-  std::unordered_set<std::size_t> visited;
+  std::vector<std::uint8_t> visited(rows.size(), 0);
   std::vector<Visit> stack;
   for (const std::size_t root : std::views::reverse(roots)) {
     stack.push_back(Visit{root, 0, false, 0});
@@ -700,16 +717,16 @@ std::vector<ProcRow> build_process_rows(const Snapshot& snapshot, const CockpitS
   while (!stack.empty()) {
     const Visit visit = stack.back();
     stack.pop_back();
-    if (!visited.insert(visit.index).second) continue;
+    if (visited[visit.index] != 0) continue;
+    visited[visit.index] = 1;
     ProcRow row = rows[visit.index];
     row.depth = visit.depth;
     row.ancestor_last_mask = visit.ancestor_last_mask;
     row.last_child = visit.last_child;
     row.child = visit.depth > 0;
     ordered.push_back(std::move(row));
-    const auto found = children.find(rows[visit.index].pid.v);
-    if (found == children.end()) continue;
-    const auto& list = found->second;
+    const auto& list = children[visit.index];
+    if (list.empty()) continue;
     for (std::size_t i = list.size(); i-- > 0;) {
       std::uint32_t mask = visit.ancestor_last_mask;
       if (visit.depth > 0 && visit.last_child) mask |= (1U << (visit.depth - 1));
