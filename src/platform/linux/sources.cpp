@@ -424,7 +424,7 @@ Metric<EnvironmentInfo> environment_at(std::string_view proc_root,
   if (!info.virtual_machine) {
     if (const auto cpuinfo = read_text(join_path(proc_root, "/cpuinfo"))) {
       saw_evidence = true;
-      for (const auto line : split_lines(*cpuinfo)) {
+      for (const auto line : lines_of(*cpuinfo)) {
         if ((line.starts_with("flags") || line.starts_with("Features")) &&
             line.find("hypervisor") != std::string::npos) {
           info.virtual_machine = true;
@@ -439,7 +439,7 @@ Metric<EnvironmentInfo> environment_at(std::string_view proc_root,
 
   std::string self_v2_subpath;
   if (self_cgroup) {
-    for (const auto line : split_lines(*self_cgroup)) {
+    for (const auto line : lines_of(*self_cgroup)) {
       if (line.starts_with("0::")) {
         const auto sub = trim(line.substr(3));
         if (!sub.empty() && sub != "/") self_v2_subpath = std::string(sub);
@@ -468,8 +468,9 @@ Metric<EnvironmentInfo> environment_at(std::string_view proc_root,
   const auto read_cg_cpu_limit = [&](const std::string& base) -> std::optional<double> {
     if (base.empty()) return std::nullopt;
     if (const auto cpu_max = read_text(join_path(base, "/cpu.max"))) {
-      const auto fields = split_ws(trim(*cpu_max));
-      if (fields.size() == 2 && fields[0] != "max") {
+      std::array<std::string_view, 3> fields{};
+      const std::size_t nfields = split_ws_fixed(trim(*cpu_max), fields);
+      if (nfields == 2 && fields[0] != "max") {
         const auto quota = parse_u64(fields[0]);
         const auto period = parse_u64(fields[1]);
         if (quota && period && *period > 0) {

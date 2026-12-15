@@ -71,12 +71,7 @@ Result<CpuStat> parse_proc_stat(std::string_view text) {
   if (too_large(text)) return fail(Availability::ParseFailure, kProcStat, "input too large");
   CpuStat out;
   bool saw_total = false;
-  std::size_t start = 0;
-  while (start < text.size()) {
-    const std::size_t nl = text.find('\n', start);
-    const std::string_view line =
-        nl == std::string_view::npos ? text.substr(start) : text.substr(start, nl - start);
-    start = nl == std::string_view::npos ? text.size() : nl + 1;
+  for (const auto line : lines_of(text)) {
 
 
     if (!line.starts_with("cpu") && !line.starts_with("ctxt") &&
@@ -128,12 +123,7 @@ Result<MemInfo> parse_meminfo(std::string_view text) {
   MemInfo out;
   bool saw_total = false;
   bool saw_available = false;
-  std::size_t start = 0;
-  while (start < text.size()) {
-    const std::size_t nl = text.find('\n', start);
-    const std::string_view line =
-        nl == std::string_view::npos ? text.substr(start) : text.substr(start, nl - start);
-    start = nl == std::string_view::npos ? text.size() : nl + 1;
+  for (const auto line : lines_of(text)) {
     const auto colon = line.find(':');
     if (colon == std::string_view::npos) continue;
     const auto key = trim(line.substr(0, colon));
@@ -168,7 +158,9 @@ Result<MemInfo> parse_meminfo(std::string_view text) {
 
 Result<LoadAvg> parse_loadavg(std::string_view text) {
   if (too_large(text)) return fail(Availability::ParseFailure, kLoadAvg, "input too large");
-  const auto t = split_ws(text);
+  std::array<std::string_view, 5> storage{};
+  const std::size_t nt = split_ws_fixed(text, storage);
+  const std::span<const std::string_view> t(storage.data(), nt);
   if (t.size() < 3) return fail(Availability::ParseFailure, kLoadAvg, "too few fields");
   LoadAvg out;
   const auto one = parse_double(t[0]);
@@ -192,7 +184,9 @@ Result<LoadAvg> parse_loadavg(std::string_view text) {
 
 Result<double> parse_uptime_seconds(std::string_view text) {
   if (too_large(text)) return fail(Availability::ParseFailure, kUptime, "input too large");
-  const auto t = split_ws(text);
+  std::array<std::string_view, 1> storage{};
+  const std::size_t nt = split_ws_fixed(text, storage);
+  const std::span<const std::string_view> t(storage.data(), nt);
   if (t.empty()) return fail(Availability::ParseFailure, kUptime, "empty");
   const auto v = parse_double(t[0]);
   if (!v || *v < 0.0) return fail(Availability::ParseFailure, kUptime, "bad uptime");
@@ -202,8 +196,10 @@ Result<double> parse_uptime_seconds(std::string_view text) {
 Result<MountTable> parse_mountinfo(std::string_view text) {
   if (too_large(text)) return fail(Availability::ParseFailure, kMountInfo, "input too large");
   MountTable out;
-  for (const auto line : split_lines(text)) {
-    const auto t = split_ws(line);
+  for (const auto line : lines_of(text)) {
+    std::array<std::string_view, 32> storage{};
+    const std::size_t nt = split_ws_fixed(line, storage);
+    const std::span<const std::string_view> t(storage.data(), nt);
     if (t.size() < 7) continue;
     std::size_t sep = 0;
     for (std::size_t i = 0; i < t.size(); ++i) {
@@ -231,12 +227,7 @@ Result<MountTable> parse_mountinfo(std::string_view text) {
 Result<DiskStats> parse_diskstats(std::string_view text) {
   if (too_large(text)) return fail(Availability::ParseFailure, kDiskStats, "input too large");
   DiskStats out;
-  std::size_t start = 0;
-  while (start < text.size()) {
-    const std::size_t nl = text.find('\n', start);
-    const std::string_view line =
-        nl == std::string_view::npos ? text.substr(start) : text.substr(start, nl - start);
-    start = nl == std::string_view::npos ? text.size() : nl + 1;
+  for (const auto line : lines_of(text)) {
     std::array<std::string_view, 20> t{};
     if (split_ws_fixed(line, t) < 14) continue;
     DiskStat d;
@@ -262,12 +253,7 @@ Result<PressureFile> parse_pressure(std::string_view text) {
   if (too_large(text)) return fail(Availability::ParseFailure, SourceId{"/proc/pressure"}, "input too large");
   PressureFile out;
   bool any = false;
-  std::size_t start = 0;
-  while (start < text.size()) {
-    const std::size_t nl = text.find('\n', start);
-    const std::string_view line =
-        nl == std::string_view::npos ? text.substr(start) : text.substr(start, nl - start);
-    start = nl == std::string_view::npos ? text.size() : nl + 1;
+  for (const auto line : lines_of(text)) {
     std::array<std::string_view, 16> t{};
     const std::size_t nt = split_ws_fixed(line, t);
     if (nt == 0 || (t[0] != "some" && t[0] != "full")) continue;
@@ -293,12 +279,7 @@ Result<VmStat> parse_vmstat(std::string_view text) {
   if (too_large(text)) return fail(Availability::ParseFailure, SourceId{"/proc/vmstat"}, "input too large");
   VmStat out;
   bool saw_in = false;
-  std::size_t start = 0;
-  while (start < text.size()) {
-    const std::size_t nl = text.find('\n', start);
-    const std::string_view line =
-        nl == std::string_view::npos ? text.substr(start) : text.substr(start, nl - start);
-    start = nl == std::string_view::npos ? text.size() : nl + 1;
+  for (const auto line : lines_of(text)) {
     std::array<std::string_view, 2> t{};
     if (split_ws_fixed(line, t) < 2) continue;
     if (t[0] == "pswpin") {

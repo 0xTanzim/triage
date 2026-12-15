@@ -397,7 +397,7 @@ std::uint64_t splitmix64(std::uint64_t& state) {
 
 }
 
-VT_TEST(split_ws_fixed_and_for_each_line_match_vector_versions) {
+VT_TEST(split_ws_fixed_and_lines_match_independent_oracle) {
   std::uint64_t state = 0x123456789abcdef0ull;
   static constexpr char kAlphabet[] = "ab01 \t\r\n";
   for (int iter = 0; iter < 20000; ++iter) {
@@ -406,18 +406,39 @@ VT_TEST(split_ws_fixed_and_for_each_line_match_vector_versions) {
     for (std::uint64_t i = 0; i < n; ++i) {
       input.push_back(kAlphabet[splitmix64(state) % (sizeof(kAlphabet) - 1)]);
     }
+    std::vector<std::string_view> oracle_ws;
+    for (std::size_t i = 0; i < input.size();) {
+      while (i < input.size() && (input[i] == ' ' || input[i] == '\t' || input[i] == '\r')) ++i;
+      const std::size_t token_start = i;
+      while (i < input.size() && input[i] != ' ' && input[i] != '\t' && input[i] != '\r') ++i;
+      if (i > token_start) {
+        oracle_ws.push_back(std::string_view(input).substr(token_start, i - token_start));
+      }
+    }
     std::array<std::string_view, 64> fixed{};
     const std::size_t nf = split_ws_fixed(input, fixed);
-    const auto all = split_ws(input);
-    const std::size_t want = std::min(all.size(), fixed.size());
+    const std::size_t want = std::min(oracle_ws.size(), fixed.size());
     VT_CHECK_EQ(nf, want);
-    for (std::size_t i = 0; i < nf; ++i) VT_CHECK(fixed[i] == all[i]);
+    for (std::size_t i = 0; i < nf; ++i) VT_CHECK(fixed[i] == oracle_ws[i]);
 
+    std::vector<std::string_view> oracle_lines;
+    for (std::size_t start = 0; start < input.size();) {
+      const std::size_t nl = input.find('\n', start);
+      if (nl == std::string::npos) {
+        oracle_lines.push_back(std::string_view(input).substr(start));
+        break;
+      }
+      oracle_lines.push_back(std::string_view(input).substr(start, nl - start));
+      start = nl + 1;
+    }
     std::vector<std::string_view> lines;
     for_each_line(input, [&](std::string_view line) { lines.push_back(line); });
-    const auto expected = split_lines(input);
-    VT_CHECK_EQ(lines.size(), expected.size());
-    for (std::size_t i = 0; i < lines.size(); ++i) VT_CHECK(lines[i] == expected[i]);
+    VT_CHECK_EQ(lines.size(), oracle_lines.size());
+    for (std::size_t i = 0; i < lines.size(); ++i) VT_CHECK(lines[i] == oracle_lines[i]);
+    std::vector<std::string_view> ranged;
+    for (const auto line : lines_of(input)) ranged.push_back(line);
+    VT_CHECK_EQ(ranged.size(), oracle_lines.size());
+    for (std::size_t i = 0; i < ranged.size(); ++i) VT_CHECK(ranged[i] == oracle_lines[i]);
   }
 }
 

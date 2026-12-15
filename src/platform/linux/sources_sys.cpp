@@ -106,7 +106,7 @@ Metric<std::set<int>> cpu_cpuset_from(std::string_view cgroup_root,
 
   std::string v2_path;
   std::string v1_path;
-  for (const auto line : split_lines(self_cgroup)) {
+  for (const auto line : lines_of(self_cgroup)) {
     const auto first = line.find(':');
     if (first == std::string_view::npos) continue;
     const auto second = line.find(':', first + 1);
@@ -618,7 +618,7 @@ Metric<std::vector<GpuInfo>> gpus_at(std::string_view sys_root) {
         const std::string information =
             "/proc/driver/nvidia/gpus/" + cached.pci_slot + "/information";
         const std::string information_text = read_trimmed(information);
-        for (const auto line : split_lines(information_text)) {
+        for (const auto line : lines_of(information_text)) {
           if (!line.starts_with("Model:")) continue;
           cached.model = std::string(trim(line.substr(6)));
           cached.model_known = !cached.model.empty();
@@ -750,13 +750,7 @@ Metric<CgroupCpuStat> cgroup_cpu_stat(std::string_view cgroup_path) {
   }
   std::optional<std::uint64_t> periods;
   std::optional<std::uint64_t> throttled;
-  std::size_t start = 0;
-  while (start < text.size()) {
-    const std::size_t nl = text.find('\n', start);
-    const std::string_view line =
-        nl == std::string_view::npos ? std::string_view(text).substr(start)
-                                     : std::string_view(text).substr(start, nl - start);
-    start = nl == std::string_view::npos ? text.size() : nl + 1;
+  for (const auto line : lines_of(text)) {
     std::array<std::string_view, 3> fields{};
     if (split_ws_fixed(line, fields) != 2) continue;
     if (fields[0] == "nr_periods") periods = parse_u64(fields[1]);

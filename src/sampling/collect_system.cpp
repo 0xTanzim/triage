@@ -541,7 +541,7 @@ void collect_disks(Snapshot& s, Baselines& baselines, const CollectOptions& opti
         if (platform::read_cached_into(uevent_path, uevent, kMaxSourceBytes,
                                        SourceId{"/sys/dev/block/uevent"})
                 .has_value()) {
-          for (const auto line : split_lines(uevent)) {
+          for (const auto line : lines_of(uevent)) {
             if (line.starts_with("DEVNAME=")) {
               name = std::string(trim(line.substr(8)));
               break;

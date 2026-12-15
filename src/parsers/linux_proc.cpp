@@ -116,7 +116,7 @@ Result<CpuInfo> parse_cpuinfo(std::string_view text) {
     in_block = false;
   };
 
-  for (const auto line : split_lines(text)) {
+  for (const auto line : lines_of(text)) {
     const auto colon = line.find(':');
     if (colon == std::string_view::npos) continue;
     const auto key = trim(line.substr(0, colon));
@@ -192,12 +192,7 @@ Result<ProcessIo> parse_proc_pid_io(std::string_view text) {
   ProcessIo out;
   bool read = false;
   bool write = false;
-  std::size_t start = 0;
-  while (start < text.size()) {
-    const std::size_t nl = text.find('\n', start);
-    const std::string_view line =
-        nl == std::string_view::npos ? text.substr(start) : text.substr(start, nl - start);
-    start = nl == std::string_view::npos ? text.size() : nl + 1;
+  for (const auto line : lines_of(text)) {
     const auto colon = line.find(':');
     if (colon == std::string_view::npos) continue;
     const auto key = trim(line.substr(0, colon));
@@ -212,12 +207,7 @@ Result<ProcessIo> parse_proc_pid_io(std::string_view text) {
 
 Result<ProcessLimits> parse_proc_pid_limits(std::string_view text) {
   if (too_large(text)) return fail(Availability::ParseFailure, SourceId{"/proc/<pid>/limits"}, "input too large");
-  std::size_t start = 0;
-  while (start < text.size()) {
-    const std::size_t nl = text.find('\n', start);
-    const std::string_view line =
-        nl == std::string_view::npos ? text.substr(start) : text.substr(start, nl - start);
-    start = nl == std::string_view::npos ? text.size() : nl + 1;
+  for (const auto line : lines_of(text)) {
     if (!line.starts_with("Max open files")) continue;
     std::array<std::string_view, 6> t{};
     if (split_ws_fixed(line, t) < 4) break;
@@ -232,12 +222,7 @@ Result<ProcessLimits> parse_proc_pid_limits(std::string_view text) {
 Result<CgroupPath> parse_proc_pid_cgroup(std::string_view text) {
   if (too_large(text)) return fail(Availability::ParseFailure, SourceId{"/proc/<pid>/cgroup"}, "input too large");
   std::string fallback;
-  std::size_t start = 0;
-  while (start < text.size()) {
-    const std::size_t nl = text.find('\n', start);
-    const std::string_view line =
-        nl == std::string_view::npos ? text.substr(start) : text.substr(start, nl - start);
-    start = nl == std::string_view::npos ? text.size() : nl + 1;
+  for (const auto line : lines_of(text)) {
     const auto first = line.find(':');
     if (first == std::string_view::npos) continue;
     const auto second = line.find(':', first + 1);
@@ -262,7 +247,7 @@ Result<DrmFdInfo> parse_drm_fdinfo(std::string_view text) {
   bool saw_total = false;
   std::uint64_t vram_sum = 0;
   bool saw_vram = false;
-  for (const auto raw_line : split_lines(text)) {
+  for (const auto raw_line : lines_of(text)) {
     const auto colon = raw_line.find(':');
     if (colon == std::string_view::npos) continue;
     const auto key = trim(raw_line.substr(0, colon));
@@ -275,20 +260,22 @@ Result<DrmFdInfo> parse_drm_fdinfo(std::string_view text) {
     } else if (key == "drm-client-id") {
       if (const auto v = parse_u64(val)) info.client_id = *v;
     } else if (key.starts_with("drm-engine-") && !key.starts_with("drm-engine-capacity-")) {
-      const auto tokens = split_ws(val);
-      if (!tokens.empty()) {
+      std::array<std::string_view, 2> tokens{};
+      const std::size_t ntokens = split_ws_fixed(val, tokens);
+      if (ntokens > 0) {
         if (const auto ns = parse_u64(tokens[0])) {
           info.engine_ns = sat_add_u64(info.engine_ns, *ns);
         }
       }
     } else if (key.starts_with("drm-resident-") || key.starts_with("drm-memory-vram") ||
                key.starts_with("drm-total-")) {
-      const auto tokens = split_ws(val);
-      if (tokens.empty()) continue;
+      std::array<std::string_view, 2> tokens{};
+      const std::size_t ntokens = split_ws_fixed(val, tokens);
+      if (ntokens == 0) continue;
       const auto num = parse_u64(tokens[0]);
       if (!num) continue;
       std::uint64_t bytes = *num;
-      if (tokens.size() >= 2) {
+      if (ntokens >= 2) {
         if (tokens[1] == "KiB") bytes = sat_mul_u64(*num, 1024ULL);
         else if (tokens[1] == "MiB") bytes = sat_mul_u64(*num, 1024ULL * 1024ULL);
         else if (tokens[1] == "GiB") bytes = sat_mul_u64(*num, 1024ULL * 1024ULL * 1024ULL);

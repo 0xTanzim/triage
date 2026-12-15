@@ -145,12 +145,7 @@ SocketState tcp_state(std::string_view state) noexcept {
 Result<NetDev> parse_net_dev(std::string_view text) {
   if (too_large(text)) return fail(Availability::ParseFailure, kNetDev, "input too large");
   NetDev out;
-  std::size_t start = 0;
-  while (start < text.size()) {
-    const std::size_t nl = text.find('\n', start);
-    const std::string_view line =
-        nl == std::string_view::npos ? text.substr(start) : text.substr(start, nl - start);
-    start = nl == std::string_view::npos ? text.size() : nl + 1;
+  for (const auto line : lines_of(text)) {
     if (line.find('|') != std::string_view::npos) continue;
     const auto colon = line.find(':');
     if (colon == std::string_view::npos) continue;
@@ -363,12 +358,7 @@ Result<TcpSnmpStats> parse_proc_net_snmp(std::string_view text) {
   if (too_large(text)) return fail(Availability::ParseFailure, id, "input too large");
   std::array<std::string_view, 32> header_storage{};
   std::size_t header_count = 0;
-  std::size_t start = 0;
-  while (start < text.size()) {
-    const std::size_t nl = text.find('\n', start);
-    const std::string_view line =
-        nl == std::string_view::npos ? text.substr(start) : text.substr(start, nl - start);
-    start = nl == std::string_view::npos ? text.size() : nl + 1;
+  for (const auto line : lines_of(text)) {
     std::array<std::string_view, 32> storage{};
     const std::size_t nt = split_ws_fixed(line, storage);
     const std::span<const std::string_view> t(storage.data(), nt);
@@ -402,12 +392,7 @@ Result<DefaultRoute> parse_proc_net_route(std::string_view text) {
   constexpr SourceId id{"/proc/net/route"};
   if (too_large(text)) return fail(Availability::ParseFailure, id, "input too large");
   bool first = true;
-  std::size_t start = 0;
-  while (start < text.size()) {
-    const std::size_t nl = text.find('\n', start);
-    const std::string_view line =
-        nl == std::string_view::npos ? text.substr(start) : text.substr(start, nl - start);
-    start = nl == std::string_view::npos ? text.size() : nl + 1;
+  for (const auto line : lines_of(text)) {
     if (first) { first = false; continue; }
     std::array<std::string_view, 3> t{};
     if (split_ws_fixed(line, t) < 3) continue;
@@ -424,8 +409,10 @@ Result<std::vector<std::string>> parse_resolv_conf(std::string_view text) {
   constexpr SourceId id{"/etc/resolv.conf"};
   if (too_large(text)) return fail(Availability::ParseFailure, id, "input too large");
   std::vector<std::string> servers;
-  for (const auto line : split_lines(text)) {
-    const auto t = split_ws(line);
+  for (const auto line : lines_of(text)) {
+    std::array<std::string_view, 2> storage{};
+    const std::size_t nt = split_ws_fixed(line, storage);
+    const std::span<const std::string_view> t(storage.data(), nt);
     if (t.size() >= 2 && t[0] == "nameserver" && !t[1].starts_with('#')) {
       servers.emplace_back(t[1]);
       if (servers.size() >= 3) break;

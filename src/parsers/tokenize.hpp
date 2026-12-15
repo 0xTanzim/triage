@@ -11,18 +11,41 @@
 
 namespace vt {
 
+class LineRange {
+ public:
+  explicit LineRange(std::string_view text) : text_(text) {}
+
+  class Iterator {
+   public:
+    Iterator(std::string_view text, std::size_t pos) : text_(text), pos_(pos) {}
+    std::string_view operator*() const {
+      const std::size_t nl = text_.find('\n', pos_);
+      return nl == std::string_view::npos ? text_.substr(pos_) : text_.substr(pos_, nl - pos_);
+    }
+    Iterator& operator++() {
+      const std::size_t nl = text_.find('\n', pos_);
+      pos_ = nl == std::string_view::npos ? text_.size() : nl + 1;
+      return *this;
+    }
+    bool operator==(const Iterator& other) const { return pos_ == other.pos_; }
+
+   private:
+    std::string_view text_;
+    std::size_t pos_{0};
+  };
+
+  Iterator begin() const { return Iterator{text_, 0}; }
+  Iterator end() const { return Iterator{text_, text_.size()}; }
+
+ private:
+  std::string_view text_;
+};
+
+inline LineRange lines_of(std::string_view text) { return LineRange{text}; }
+
 template <class Fn>
 inline void for_each_line(std::string_view text, Fn&& fn) {
-  std::size_t start = 0;
-  while (start < text.size()) {
-    const std::size_t nl = text.find('\n', start);
-    if (nl == std::string_view::npos) {
-      fn(text.substr(start));
-      break;
-    }
-    fn(text.substr(start, nl - start));
-    start = nl + 1;
-  }
+  for (const auto line : lines_of(text)) fn(line);
 }
 
 inline std::size_t split_ws_fixed(std::string_view line, std::span<std::string_view> out) {
@@ -35,33 +58,6 @@ inline std::size_t split_ws_fixed(std::string_view line, std::span<std::string_v
     if (i > start) out[count++] = line.substr(start, i - start);
   }
   return count;
-}
-
-inline std::vector<std::string_view> split_lines(std::string_view text) {
-  std::vector<std::string_view> out;
-  std::size_t start = 0;
-  while (start < text.size()) {
-    const std::size_t nl = text.find('\n', start);
-    if (nl == std::string_view::npos) {
-      out.push_back(text.substr(start));
-      break;
-    }
-    out.push_back(text.substr(start, nl - start));
-    start = nl + 1;
-  }
-  return out;
-}
-
-inline std::vector<std::string_view> split_ws(std::string_view line) {
-  std::vector<std::string_view> out;
-  std::size_t i = 0;
-  while (i < line.size()) {
-    while (i < line.size() && (line[i] == ' ' || line[i] == '\t' || line[i] == '\r')) ++i;
-    const std::size_t start = i;
-    while (i < line.size() && line[i] != ' ' && line[i] != '\t' && line[i] != '\r') ++i;
-    if (i > start) out.push_back(line.substr(start, i - start));
-  }
-  return out;
 }
 
 inline std::vector<std::string_view> split_char(std::string_view text, char sep) {
