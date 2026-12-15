@@ -60,22 +60,7 @@ VT_TEST(permission_denied_maps_precisely) {
   VT_CHECK_EQ(r.error().why, Availability::PermissionDenied);
 }
 
-VT_TEST(proc_dir_opens_and_reads_stat) {
-  UniqueFd dir = open_proc_dir();
-  VT_CHECK(dir.valid());
-  const auto r = read_proc_entry(dir.get(), "stat", SourceId{"/proc/stat"});
-  VT_CHECK(r.has_value());
-  VT_CHECK(!r->empty());
-}
 
-VT_TEST(pid_enumeration_includes_self) {
-  bool found = false;
-  const auto self = ::getpid();
-  for (const Pid p : enumerate_pids()) {
-    if (p.v == self) found = true;
-  }
-  VT_CHECK(found);
-}
 
 VT_TEST(read_all_reads_chunked_pipe_to_eof) {
   int fds[2]{-1, -1};

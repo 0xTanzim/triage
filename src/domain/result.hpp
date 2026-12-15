@@ -17,22 +17,11 @@
 
 namespace vt {
 
-enum class ErrorCode : std::uint16_t {
-  None = 0,
-  TransientIo = 1001,
-  ParseError = 2001,
-  InvalidInput = 2002,
-  PermissionDenied = 3001,
-  Unsupported = 3002,
-};
-
 struct Failure {
   Availability why{Availability::TransientFailure};
   SourceId source{};
   std::string detail{};
   int sys_error{0};
-  ErrorCode code{ErrorCode::None};
-  std::string fix_hint{};
 };
 
 #if TRIAGE_HAS_EXPECTED

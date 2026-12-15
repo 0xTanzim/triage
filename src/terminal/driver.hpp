@@ -19,7 +19,6 @@ void render_frame_into(const Frame& frame, const Frame* previous, const Capabili
 
 
 
-std::string synchronized_output(std::string_view frame_bytes);
 void synchronized_output_into(std::string_view frame_bytes, std::string& out);
 
 

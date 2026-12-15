@@ -22,7 +22,6 @@ namespace vt::linux_sources {
 [[nodiscard]] Metric<std::map<int, int>> numa_nodes();
 [[nodiscard]] Metric<std::map<int, int>> numa_nodes_at(std::string_view sys_root);
 [[nodiscard]] Metric<std::set<int>> cpu_cpuset();
-[[nodiscard]] Metric<std::set<int>> cpu_cpuset_at(std::string_view cgroup_root);
 
 [[nodiscard]] Metric<std::set<int>> cpu_cpuset_from(std::string_view cgroup_root,
                                                     std::string_view self_cgroup);
@@ -76,7 +75,6 @@ Metric<std::vector<TcpSocket>> listening_sockets();
 
 
 
-Metric<std::vector<TcpSocket>> all_sockets();
 [[nodiscard]] Metric<SocketSummary> socket_summary(bool include_active);
 Metric<TcpSnmpStats> tcp_snmp();
 Metric<DefaultRoute> default_route();

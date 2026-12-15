@@ -8,11 +8,6 @@
 namespace vt {
 namespace {
 
-double channel(std::uint8_t v) {
-  const double c = static_cast<double>(v) / 255.0;
-  return c <= 0.03928 ? c / 12.92 : std::pow((c + 0.055) / 1.055, 2.4);
-}
-
 int quantize(std::uint8_t v) {
   if (v < 48) return 0;
   if (v < 115) return 1;
@@ -152,18 +147,6 @@ Theme make_tty16() {
   return t;
 }
 
-}
-
-double relative_luminance(Rgb c) {
-  return 0.2126 * channel(c.r) + 0.7152 * channel(c.g) + 0.0722 * channel(c.b);
-}
-
-double contrast_ratio(Rgb a, Rgb b) {
-  const double la = relative_luminance(a);
-  const double lb = relative_luminance(b);
-  const double hi = std::max(la, lb);
-  const double lo = std::min(la, lb);
-  return (hi + 0.05) / (lo + 0.05);
 }
 
 Rgb Theme::rgb(ColorRole role) const {

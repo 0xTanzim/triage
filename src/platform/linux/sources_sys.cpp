@@ -95,10 +95,6 @@ Metric<std::set<int>> cpu_cpuset() {
   return cpu_cpuset_from("/sys/fs/cgroup", self ? std::string_view(*self) : std::string_view{});
 }
 
-Metric<std::set<int>> cpu_cpuset_at(std::string_view cgroup_root) {
-  return cpu_cpuset_from(cgroup_root, "");
-}
-
 Metric<std::set<int>> cpu_cpuset_from(std::string_view cgroup_root,
                                      std::string_view self_cgroup) {
   constexpr SourceId kCpuset{"/sys/fs/cgroup/cpuset.cpus.effective"};

@@ -195,18 +195,6 @@ VT_TEST(non_tty_guard_is_inert) {
   VT_CHECK_EQ(restore_sequences(caps), std::string{});
 }
 
-VT_TEST(mouse_probe_detects_a_reply) {
-  int fds[2];
-  VT_CHECK(::pipe(fds) == 0);
-  const char reply[] = "\x1b[?1006;1$y";
-  VT_CHECK(::write(fds[1], reply, sizeof reply - 1) == static_cast<ssize_t>(sizeof reply - 1));
-  ::close(fds[1]);
-  const int sink = ::open("/dev/null", O_WRONLY);
-  VT_CHECK(sink >= 0);
-  VT_CHECK(probe_mouse(fds[0], sink, 50));
-  ::close(sink);
-  ::close(fds[0]);
-}
 
 VT_TEST(mouse_probe_split_begin_and_await) {
   int query_fds[2];
@@ -233,16 +221,6 @@ VT_TEST(mouse_probe_split_begin_and_await) {
   ::close(silent[1]);
 }
 
-VT_TEST(mouse_probe_gives_up_without_a_reply) {
-  int fds[2];
-  VT_CHECK(::pipe(fds) == 0);
-  const int sink = ::open("/dev/null", O_WRONLY);
-  VT_CHECK(sink >= 0);
-  VT_CHECK(!probe_mouse(fds[0], sink, 20));
-  ::close(sink);
-  ::close(fds[0]);
-  ::close(fds[1]);
-}
 
 VT_TEST(clipboard_writes_osc52_with_base64_payload) {
 

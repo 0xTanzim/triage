@@ -43,8 +43,6 @@ struct Rgb {
   std::uint8_t r{0}, g{0}, b{0};
 };
 
-[[nodiscard]] double relative_luminance(Rgb c);
-[[nodiscard]] double contrast_ratio(Rgb a, Rgb b);
 
 enum class ColorDepth : std::uint8_t { None, Ansi16, Ansi256, TrueColor };
 

@@ -413,7 +413,6 @@ Metric<std::vector<DrmFdInfo>> process_drm_fdinfo(Pid pid, std::span<const int> 
   return Metric<std::vector<DrmFdInfo>>::ok(std::move(out), kFdinfo);
 }
 
-Metric<std::vector<TcpSocket>> all_sockets() { return read_socket_table(); }
 
 Metric<SocketSummary> socket_summary(bool include_active) {
   return read_socket_table_summary(include_active);

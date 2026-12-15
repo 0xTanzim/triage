@@ -36,12 +36,6 @@ bool parse_cpu_fields(std::span<const std::string_view> tokens, std::size_t from
   return true;
 }
 
-std::optional<double> parse_double_token(std::string_view token) {
-  double value = 0.0;
-  const auto result = std::from_chars(token.data(), token.data() + token.size(), value);
-  if (result.ec != std::errc{} || result.ptr != token.data() + token.size()) return std::nullopt;
-  return value;
-}
 
 }
 
@@ -260,7 +254,7 @@ Result<PressureFile> parse_pressure(std::string_view text) {
     for (std::size_t i = 1; i < nt; ++i) {
       constexpr std::string_view kAvg10 = "avg10=";
       if (!t[i].starts_with(kAvg10)) continue;
-      const auto value = parse_double_token(t[i].substr(kAvg10.size()));
+      const auto value = parse_double(t[i].substr(kAvg10.size()));
       if (!value) return fail(Availability::ParseFailure, SourceId{"/proc/pressure"}, "bad avg10");
       if (t[0] == "some") {
         out.some_avg10 = value;

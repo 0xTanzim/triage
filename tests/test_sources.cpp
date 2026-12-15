@@ -150,17 +150,17 @@ VT_TEST(numa_single_node_and_absent_are_distinct) {
 }
 
 VT_TEST(cpuset_reads_v2_effective_and_v1_paths) {
-  const auto v2 = cpu_cpuset_at(fixture_root("sys/fs/cgroup"));
+  const auto v2 = cpu_cpuset_from(fixture_root("sys/fs/cgroup"), "");
   VT_CHECK(v2.available());
   const std::set<int> expected{0, 1, 3};
   VT_CHECK(*v2 == expected);
 
-  const auto v1 = cpu_cpuset_at(fixture_root("sys_cgroup_v1"));
+  const auto v1 = cpu_cpuset_from(fixture_root("sys_cgroup_v1"), "");
   VT_CHECK(v1.available());
   const std::set<int> expected_v1{0, 1, 2};
   VT_CHECK(*v1 == expected_v1);
 
-  const auto absent = cpu_cpuset_at("/nonexistent-triage-cgroup");
+  const auto absent = cpu_cpuset_from("/nonexistent-triage-cgroup", "");
   VT_CHECK(!absent.available());
   VT_CHECK_EQ(absent.why(), Availability::NotExposed);
 }
@@ -205,19 +205,14 @@ VT_TEST(environment_without_readable_evidence_is_absent_not_bare_metal) {
   VT_CHECK(m.why() == Availability::TransientFailure);
 }
 
-VT_TEST(all_sockets_carry_states_and_the_listening_view_is_filtered) {
-  const auto all = all_sockets();
-  VT_CHECK(all.available());
-  for (const auto& socket : *all) {
-
-    VT_CHECK(!socket.local_address.empty());
-    VT_CHECK(!socket.local_ip.empty());
-    VT_CHECK((socket.state == SocketState::Listening) == socket.listening);
-  }
+VT_TEST(listening_sockets_are_filtered_and_carry_socket_fields) {
   const auto listening = listening_sockets();
   VT_CHECK(listening.available());
   for (const auto& socket : *listening) {
     VT_CHECK(socket.listening);
+    VT_CHECK(!socket.local_address.empty());
+    VT_CHECK(!socket.local_ip.empty());
+    VT_CHECK(socket.state == SocketState::Listening);
   }
 }
 

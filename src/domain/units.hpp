@@ -24,16 +24,8 @@ class Percent {
     return Percent(p);
   }
 
-  static std::optional<Percent> from_ratio(double part, double total) {
-    if (!(total > 0.0) || part < 0.0) return std::nullopt;
-    double p = (part * 100.0) / total;
-    if (p < 0.0) p = 0.0;
-    if (p > 100.0) p = 100.0;
-    return Percent(p);
-  }
 
   [[nodiscard]] double value() const { return value_; }
-  [[nodiscard]] double fraction() const { return value_ / 100.0; }
 
  private:
   explicit Percent(double v) : value_(v) {}

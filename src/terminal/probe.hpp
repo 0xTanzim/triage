@@ -3,7 +3,6 @@ namespace vt {
 
 
 
-bool probe_mouse(int in_fd, int out_fd, int timeout_ms = 50);
 
 
 

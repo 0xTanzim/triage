@@ -125,11 +125,6 @@ void synchronized_output_into(std::string_view frame_bytes, std::string& out) {
   out.append("\x1b[?2026l");
 }
 
-std::string synchronized_output(std::string_view frame_bytes) {
-  std::string out;
-  synchronized_output_into(frame_bytes, out);
-  return out;
-}
 
 void render_frame_into(const Frame& frame, const Frame* previous, const Capabilities& caps,
                        const Theme& theme, std::string& out) {

@@ -131,36 +131,6 @@ void Frame::put_text(int x, int y, std::string_view text, Style style) {
 
 
 
-void Frame::bar(int x, int y, int length, double fraction, Style filled, Style empty,
-                bool ascii) {
-  if (length <= 0) return;
-  const double clamped = std::clamp(fraction, 0.0, 1.0);
-
-
-
-
-  const int filled_cells =
-      clamped > 0.0
-          ? std::clamp(
-                static_cast<int>(std::lround(clamped * static_cast<double>(length))), 1, length)
-          : 0;
-
-
-
-
-
-  Style track = empty;
-  if (track.bg == ColorRole::Default) track.bg = track.fg;
-  for (int i = 0; i < length; ++i) {
-    if (x + i < 0 || x + i >= width_ || y < 0 || y >= height_) continue;
-    Cell& cell = at(x + i, y);
-    const bool on = i < filled_cells;
-    cell.set_sv(ascii ? (on ? "#" : "-") : (on ? "\u2588" : " "));
-    cell.style = on ? filled : (ascii ? empty : track);
-    cell.width = 1;
-    cell.continuation = false;
-  }
-}
 
 void Frame::sparkline(int x, int y, int length, std::span<const double> values, Style style,
                       bool ascii) {

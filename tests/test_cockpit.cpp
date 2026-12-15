@@ -1114,8 +1114,8 @@ VT_TEST(cockpit_build_into_and_render_into_match_allocating_paths) {
 
   const CockpitPlan plan1 = plan_cockpit(caps.width, caps.height, s1, state);
   const Frame expected1 = build_cockpit(caps.width, caps.height, s1, state, GlyphMode::Unicode, plan1);
-  const std::string expected_bytes1 =
-      synchronized_output(render_frame(expected1, nullptr, caps, theme));
+  std::string expected_bytes1;
+  synchronized_output_into(render_frame(expected1, nullptr, caps, theme), expected_bytes1);
 
   Frame actual1(1, 1);
   CockpitModelCache cache;
@@ -1130,8 +1130,8 @@ VT_TEST(cockpit_build_into_and_render_into_match_allocating_paths) {
   state.clock = "12:00:01";
   const CockpitPlan plan2 = plan_cockpit(caps.width, caps.height, s2, state);
   const Frame expected2 = build_cockpit(caps.width, caps.height, s2, state, GlyphMode::Unicode, plan2);
-  const std::string expected_bytes2 =
-      synchronized_output(render_frame(expected2, &expected1, caps, theme));
+  std::string expected_bytes2;
+  synchronized_output_into(render_frame(expected2, &expected1, caps, theme), expected_bytes2);
 
   Frame actual2(1, 1);
   build_cockpit_into(actual2, caps.width, caps.height, s2, state, GlyphMode::Unicode, plan2, nullptr,
