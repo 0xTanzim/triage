@@ -56,36 +56,35 @@ void Frame::fill_rect(int x, int y, int width, int height, Style style) {
 void Frame::put_text(int x, int y, std::string_view text, Style style) {
   if (y < 0 || y >= height_) return;
   // Fast path: most dashboard text is ASCII. Writing one character per cell
-  // avoids a UTF-8 decode and a substring allocation for every glyph.
+  // avoids a UTF-8 decode and a substring allocation for every glyph. The
+  // scan and the write share one pass: the first non-ASCII byte abandons the
+  // partial write and the UTF-8 path below rewrites from x. Bytes past the
+  // right edge are still scanned so a combining mark there keeps the UTF-8
+  // path (and its attach-to-previous-cell behaviour).
   bool plain = true;
+  int cursor = x;
   for (const char raw : text) {
-    if (static_cast<unsigned char>(raw) >= 0x80) {
+    const unsigned char byte = static_cast<unsigned char>(raw);
+    if (byte >= 0x80) {
       plain = false;
       break;
     }
-  }
-  if (plain) {
-    int cursor = x;
-    for (const char raw : text) {
-      if (cursor >= width_) break;
-      if (cursor >= 0) {
-        const unsigned char byte = static_cast<unsigned char>(raw);
-        // Untrusted data (process comm, mount names, command lines) must never
-        // reach the terminal as a control byte. Defense in depth: even a caller
-        // that forgot to sanitize cannot move the cursor or change colours.
-        const char c = byte < 0x20 || byte == 0x7f ? '?' : raw;
-        Cell& cell = at(cursor, y);
-        cell.set_char(c);
-        cell.style = style;
-        cell.width = 1;
-        cell.continuation = false;
-      }
-      ++cursor;
+    if (cursor >= 0 && cursor < width_) {
+      // Untrusted data (process comm, mount names, command lines) must never
+      // reach the terminal as a control byte. Defense in depth: even a caller
+      // that forgot to sanitize cannot move the cursor or change colours.
+      const char c = byte < 0x20 || byte == 0x7f ? '?' : raw;
+      Cell& cell = at(cursor, y);
+      cell.set_char(c);
+      cell.style = style;
+      cell.width = 1;
+      cell.continuation = false;
     }
-    return;
+    ++cursor;
   }
+  if (plain) return;
   std::size_t i = 0;
-  int cursor = x;
+  cursor = x;
   while (i < text.size()) {
     const Utf8Unit unit = decode_at(text, i);
     const std::size_t bytes = unit.valid ? unit.bytes : 1;
