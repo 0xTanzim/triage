@@ -457,7 +457,8 @@ std::vector<ProcRow> build_process_rows(const Snapshot& snapshot, const CockpitS
       state.lens == Lens::Containers) {
     struct Group {
       ProcRow row;
-      std::vector<const ProcessSample*> members;
+      std::size_t member_begin{0};
+      std::size_t member_count{0};
       const ProcessSample* leader{nullptr};
       std::vector<std::string> all_ports;
       double worst_fd_ratio{-1.0};
@@ -494,14 +495,14 @@ std::vector<ProcRow> build_process_rows(const Snapshot& snapshot, const CockpitS
                                                         const GroupedProcess& b) {
       return a.key < b.key;
     });
-    for (const auto& item : visible) {
+    for (std::size_t vi = 0; vi < visible.size(); ++vi) {
+      const auto& item = visible[vi];
       const ProcessSample& process = *item.process;
       if (groups.empty() || item.key != groups.back().key) {
         ProcRow row = make_row(process);
         row.name = std::string(item.key);
         row.container_row = state.lens == Lens::Containers;
-        Group g{std::move(row), {&process}, &process, process.ports, fd_ratio_of(process),
-                item.key};
+        Group g{std::move(row), vi, 1, &process, process.ports, fd_ratio_of(process), item.key};
         groups.push_back(std::move(g));
       } else {
         auto& group = groups.back();
@@ -545,7 +546,7 @@ std::vector<ProcRow> build_process_rows(const Snapshot& snapshot, const CockpitS
         if (row.container.empty()) row.container = process.container;
         row.state = worse_state(row.state, process.state_char);
         ++row.count;
-        group.members.push_back(&process);
+        ++group.member_count;
       }
     }
     for (auto& group : groups) {
@@ -566,7 +567,9 @@ std::vector<ProcRow> build_process_rows(const Snapshot& snapshot, const CockpitS
       if (state.lens != Lens::Containers) continue;
       group.row.limit_percent.reset();
       group.row.throttle_percent.reset();
-      for (const auto* member : group.members) {
+      for (std::size_t mi = group.member_begin;
+           mi < group.member_begin + group.member_count; ++mi) {
+        const ProcessSample* member = visible[mi].process;
         if (member->cgroup_throttle_percent.has_value() &&
             (!group.row.throttle_percent.has_value() ||
              *member->cgroup_throttle_percent > *group.row.throttle_percent)) {
@@ -585,10 +588,10 @@ std::vector<ProcRow> build_process_rows(const Snapshot& snapshot, const CockpitS
       }
     }
     for (auto& group : groups) {
-      group.row.fd_grouped = group.members.size() > 1;
+      group.row.fd_grouped = group.member_count > 1;
       group.row.worst_fd_ratio = group.worst_fd_ratio;
       group.row.has_children =
-          (state.lens == Lens::Apps || state.lens == Lens::Services) && group.members.size() > 1;
+          (state.lens == Lens::Apps || state.lens == Lens::Services) && group.member_count > 1;
       group.row.expanded =
           group.row.has_children &&
           std::find(state.expanded_apps.begin(), state.expanded_apps.end(), group.row.name) !=
@@ -618,7 +621,9 @@ std::vector<ProcRow> build_process_rows(const Snapshot& snapshot, const CockpitS
         const auto parent = parent_index.find(group_meta[g].first);
         if (parent == parent_index.end() || !group_meta[g].second) continue;
         auto& out = children[parent->second];
-        for (const auto* member : groups[g].members) {
+        for (std::size_t mi = groups[g].member_begin;
+             mi < groups[g].member_begin + groups[g].member_count; ++mi) {
+          const ProcessSample* member = visible[mi].process;
           if (member == groups[g].leader) continue;
           ProcRow child = make_row(*member);
           child.child = true;
