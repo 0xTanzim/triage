@@ -48,8 +48,6 @@ std::string drain(int fd) {
   return out;
 }
 
-
-
 std::string clipboard_bytes(std::string_view text) {
   int fds[2];
   VT_CHECK(::pipe(fds) == 0);
@@ -204,7 +202,6 @@ VT_TEST(non_tty_guard_is_inert) {
   VT_CHECK_EQ(restore_sequences(caps), std::string{});
 }
 
-
 VT_TEST(mouse_probe_split_begin_and_await) {
   int query_fds[2];
   VT_CHECK(::pipe(query_fds) == 0);
@@ -267,9 +264,7 @@ VT_TEST(mouse_probe_preserves_non_reply_input_and_split_reply) {
   ::close(timeout_fds[1]);
 }
 
-
 VT_TEST(clipboard_writes_osc52_with_base64_payload) {
-
 
   VT_CHECK_EQ(clipboard_bytes("abc"), std::string("\x1b]52;c;YWJj\x07"));
 }

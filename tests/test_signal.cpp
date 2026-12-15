@@ -1,6 +1,3 @@
-
-
-
 #include <signal.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -42,10 +39,6 @@ bool alive(pid_t pid) {
   int status = 0;
   return ::waitpid(pid, &status, WNOHANG) == 0;
 }
-
-
-
-
 
 std::optional<int> reap_with_timeout(pid_t pid) {
   for (int attempt = 0; attempt < 500; ++attempt) {

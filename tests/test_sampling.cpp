@@ -228,11 +228,8 @@ VT_TEST(core_samples_attach_topology_by_kernel_index) {
   VT_CHECK(cores[0].in_cpuset);
   VT_CHECK_EQ(*cores[2].numa_node, 1);
 
-
   const auto unknown = build_core_samples(current, nullptr, &info, &numa, &cpuset, false);
   for (const auto& core : unknown) VT_CHECK(core.in_cpuset);
-
-
 
   const auto bare = build_core_samples(current, nullptr, nullptr, nullptr, nullptr, false);
   VT_CHECK_EQ(bare[1].index, 2);

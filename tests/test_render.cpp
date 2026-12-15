@@ -49,10 +49,6 @@ VT_TEST(frame_does_not_split_a_wide_glyph) {
   VT_CHECK(frame.at(2, 0).continuation || frame.at(2, 0).text_view() == " ");
 }
 
-
-
-
-
 VT_TEST(frame_sparkline_maps_levels) {
   Frame frame(4, 1);
   frame.fill(Style{});
@@ -80,12 +76,9 @@ double wcag_contrast(Rgb a, Rgb b) {
   return (std::max(la, lb) + 0.05) / (std::min(la, lb) + 0.05);
 }
 
-}  // namespace
+}
 
 VT_TEST(theme_contrast_meets_targets) {
-
-
-
 
   static constexpr ColorRole kTextRoles[] = {
       ColorRole::Default, ColorRole::Dim,  ColorRole::Accent, ColorRole::Good,
@@ -104,9 +97,6 @@ VT_TEST(theme_contrast_meets_targets) {
 }
 
 VT_TEST(style_encoding_paints_the_canvas_not_the_text_role) {
-
-
-
 
   const EnvView env{[](std::string_view key) -> std::optional<std::string> {
     if (key == "COLORTERM") return std::string{"truecolor"};

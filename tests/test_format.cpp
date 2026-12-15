@@ -20,7 +20,6 @@ VT_TEST(percent_basic_ratios) {
   VT_CHECK_NEAR(Percent::of(1, 3)->value(), 100.0 / 3.0, 1e-9);
 }
 
-
 VT_TEST(duration_formatting) {
   VT_CHECK_EQ(format_duration(std::chrono::seconds{5}), std::string("5s"));
   VT_CHECK_EQ(format_duration(std::chrono::seconds{65}), std::string("1m 05s"));
@@ -30,7 +29,6 @@ VT_TEST(duration_formatting) {
 
 VT_TEST(clock_is_local_and_tz_controlled) {
   const auto epoch = std::chrono::system_clock::from_time_t(0);
-
 
   const char* previous = std::getenv("TZ");
   const std::string saved = previous != nullptr ? previous : "";

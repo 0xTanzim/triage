@@ -60,8 +60,6 @@ VT_TEST(permission_denied_maps_precisely) {
   VT_CHECK_EQ(r.error().why, Availability::PermissionDenied);
 }
 
-
-
 VT_TEST(read_all_reads_chunked_pipe_to_eof) {
   int fds[2]{-1, -1};
   VT_CHECK(::pipe(fds) == 0);

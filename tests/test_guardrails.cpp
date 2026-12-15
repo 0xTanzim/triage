@@ -1,5 +1,3 @@
-
-
 #include <algorithm>
 #include <array>
 #include <filesystem>
@@ -79,9 +77,6 @@ VT_TEST(no_process_signalling_or_privileged_operations) {
   for (const auto& file : all_sources()) {
     const auto rel = relative(file);
 
-
-
-
     if (rel == "app/signal.cpp") continue;
     ++inspected;
     const std::string text = read_source_file(rel);
@@ -104,8 +99,6 @@ VT_TEST(no_command_line_or_environment_reading) {
     const std::string text = read_source_file(rel);
     for (const std::string_view token : {"/cmdline", "/environ"}) {
 
-
-
       if (token == "/cmdline" && rel == "platform/linux/sources_proc.cpp") continue;
       if (contains(text, token)) {
         VT_FAIL_AT("privacy boundary violated: " + std::string(token) + " in " + rel,
@@ -117,8 +110,6 @@ VT_TEST(no_command_line_or_environment_reading) {
 }
 
 VT_TEST(no_manual_byte_order_decoding_exists) {
-
-
 
   const std::vector<std::string> forbidden = {"htons(", "ntohs(", "htonl(", "ntohl(",
                                               "be64toh", "le64toh", "__builtin_bswap"};
@@ -138,9 +129,6 @@ VT_TEST(no_manual_byte_order_decoding_exists) {
 }
 
 VT_TEST(include_direction_respects_layer_order) {
-
-
-
 
   static constexpr std::array<std::string_view, 11> kLayerOrder{
       "compat", "domain", "parsers", "platform", "sampling",
@@ -173,7 +161,6 @@ VT_TEST(include_direction_respects_layer_order) {
       std::string_view line = std::string_view(text).substr(
           start, eol == std::string::npos ? text.size() - start : eol - start);
       start = eol == std::string::npos ? text.size() : eol + 1;
-
 
       const auto first = line.find_first_not_of(" \t");
       if (first == std::string_view::npos) continue;

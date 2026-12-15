@@ -167,13 +167,11 @@ VT_TEST(cpuset_reads_v2_effective_and_v1_paths) {
 
 VT_TEST(cpuset_resolves_the_process_cgroup_before_the_root) {
 
-
   const auto scoped = cpu_cpuset_from(
       fixture_root("cgroup_v2_scoped"), "0::/user.slice/app.scope\n");
   VT_CHECK(scoped.available());
   const std::set<int> expected{0, 1};
   VT_CHECK(*scoped == expected);
-
 
   const auto fallback =
       cpu_cpuset_from(fixture_root("sys/fs/cgroup"), "0::/missing.scope\n");
@@ -242,12 +240,10 @@ VT_TEST(net_speed_is_positive_or_honestly_absent) {
     const auto speed = net_speed_mbps(iface.name);
     if (speed.available()) {
 
-
       VT_CHECK(*speed > 0);
       return;
     }
   }
-
 
 }
 

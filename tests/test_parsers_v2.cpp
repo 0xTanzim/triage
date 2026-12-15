@@ -1,6 +1,3 @@
-
-
-
 #include <string>
 #include <string_view>
 
@@ -27,8 +24,6 @@ constexpr std::string_view kNetTcp =
     "      0 12345 1 0000000000000000 100 0 0 10 0\n"
     "   1: 0100007F:0050 0100007F:9C40 01 00000000:00000000 00:00000000 00000000  1000  "
     "      0 22222 1 0000000000000000 20 4 30 10 -1\n";
-
-
 
 constexpr std::string_view kNetMixed =
     "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  "
@@ -59,8 +54,6 @@ constexpr std::string_view kNetV6 =
     "   4: B80D0120010000000100010001000100:01BB "
     "2AC1FA8E000000000000000000000000:9C40 01 00000000:00000000 00:00000000 "
     "00000000 1000 0 1001\n";
-
-
 
 constexpr std::string_view kNetUdpStates =
     "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  "
@@ -176,7 +169,6 @@ VT_TEST(parse_proc_net_sockets_returns_every_tcp_state) {
   VT_CHECK_EQ(listener.inode, 12345U);
   VT_CHECK_EQ(listener.uid, 1000U);
 
-
   const auto& connected = (*r)[1];
   VT_CHECK(!connected.listening);
   VT_CHECK(connected.state == SocketState::Established);
@@ -206,8 +198,6 @@ VT_TEST(parse_proc_net_sockets_maps_state_and_ipv4_bind_addresses) {
   VT_CHECK(!(*r)[2].bind_loopback);
   VT_CHECK((*r)[2].state == SocketState::Established);
   VT_CHECK(!(*r)[2].listening);
-
-
 
   VT_CHECK((*r)[3].state == SocketState::TimeWait);
   VT_CHECK(!(*r)[3].listening);
@@ -239,13 +229,10 @@ VT_TEST(parse_proc_net_sockets_maps_state_and_ipv6_bind_addresses) {
   VT_CHECK(!(*r)[2].bind_loopback);
   VT_CHECK((*r)[2].state == SocketState::Established);
 
-
-
   VT_CHECK((*r)[3].local_ip.empty());
   VT_CHECK(!(*r)[3].bind_any);
   VT_CHECK(!(*r)[3].bind_loopback);
   VT_CHECK((*r)[3].state == SocketState::Listening);
-
 
   VT_CHECK_EQ((*r)[4].local_ip, std::string{"2001:db8:0:1:1:1:1:1"});
 }

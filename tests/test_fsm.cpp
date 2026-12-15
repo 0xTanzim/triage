@@ -1,5 +1,3 @@
-
-
 #include <memory>
 #include <string>
 #include <string_view>
@@ -26,7 +24,6 @@ struct Driver {
     std::string buffer = std::move(sequence);
     return process_cockpit_input(state, buffer, &snapshot, plan(), true);
   }
-
 
   InputOutcome esc() {
     std::string buffer(1, '\x1b');
@@ -187,7 +184,6 @@ VT_TEST(fsm_confirmed_signal_cannot_drift_to_another_process) {
   d.feed("x");
   VT_CHECK(d.state.confirm);
   VT_CHECK_EQ(d.state.signal_pid.v, 101);
-
 
   auto all = (*d.snapshot.processes)->all;
   all.erase(all.begin());
@@ -404,7 +400,6 @@ VT_TEST(fsm_mouse_selects_rows_and_sorts_from_the_header) {
                       std::to_string(processes->box.y + 3 + 1) + "M";
   d.feed(click);
   VT_CHECK_EQ(d.state.selected_pid.v, 102);
-
 
   const int area_width = processes->box.w - 4;
   const int name_width = std::max(8, area_width - 52);
@@ -750,7 +745,6 @@ VT_TEST(fsm_ports_workspace_cycles_lenses_and_reveals_hidden) {
   d.feed("a");
   VT_CHECK(!d.state.show_hidden);
 
-
   d.state.port_lens = PortLens::Ifaces;
   d.feed("x");
   VT_CHECK(!d.state.confirm);
@@ -783,8 +777,6 @@ VT_TEST(fsm_smart_free_captures_the_port_and_managed_commands) {
   const InputOutcome copy = d.feed("y");
   VT_CHECK_EQ(copy.copy_text, std::string{"sudo systemctl stop web.service"});
   VT_CHECK(!d.state.confirm);
-
-
 
   d.feed("x");
   d.state.selected_port = 9999;
@@ -840,7 +832,6 @@ VT_TEST(fsm_smart_free_walks_to_the_watcher_but_counts_owner_children) {
   d.feed("x");
   VT_CHECK(d.state.confirm);
   VT_CHECK_EQ(d.state.signal_children, 1);
-
 
   VT_CHECK_EQ(d.state.signal_tree.size(), std::size_t{4});
   const InputOutcome request = d.feed("t");

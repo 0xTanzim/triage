@@ -1,6 +1,3 @@
-
-
-
 #include <algorithm>
 #include <memory>
 #include <string>
@@ -443,7 +440,6 @@ VT_TEST(cockpit_process_cpu_absence_is_not_zero) {
       VT_CHECK(!row.cpu.has_value());
     } else if (row.name == "chrome") {
 
-
       VT_CHECK(row.cpu.has_value());
       VT_CHECK(*row.cpu > 0.0);
     }
@@ -548,13 +544,11 @@ VT_TEST(cockpit_apps_group_leader_and_merge_invariants) {
     return ProcRow{};
   };
 
-
   auto group = chrome_group();
   VT_CHECK_EQ(group.pid.v, 102);
   VT_CHECK_EQ(group.count, 2);
   VT_CHECK_EQ(group.cpu.value_or(-1.0), 6.0);
   VT_CHECK_EQ(group.mem.v, 800ull * 1024 * 1024);
-
 
   auto all = (*s.processes)->all;
   all[2].cpu_percent = 4.0;
@@ -562,12 +556,10 @@ VT_TEST(cockpit_apps_group_leader_and_merge_invariants) {
   rebuild(all);
   VT_CHECK_EQ(chrome_group().pid.v, 103);
 
-
   all = (*s.processes)->all;
   all[2].rss = Bytes{500ull * 1024 * 1024};
   rebuild(all);
   VT_CHECK_EQ(chrome_group().pid.v, 102);
-
 
   all = (*s.processes)->all;
   all[2].cpu_percent.reset();
@@ -575,8 +567,6 @@ VT_TEST(cockpit_apps_group_leader_and_merge_invariants) {
   group = chrome_group();
   VT_CHECK_EQ(group.pid.v, 102);
   VT_CHECK_EQ(group.cpu.value_or(-1.0), 4.0);
-
-
 
   all = (*s.processes)->all;
   all[1].cpu_percent = 4.0;
