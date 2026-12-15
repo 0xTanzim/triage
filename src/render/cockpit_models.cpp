@@ -434,26 +434,6 @@ std::vector<ProcRow> build_process_rows(const Snapshot& snapshot, const CockpitS
     if (cmp == 0) cmp = a.pid.v < b.pid.v ? -1 : a.pid.v > b.pid.v ? 1 : 0;
     return state.sort_descending ? cmp > 0 : cmp < 0;
   };
-  const auto apply_order_lock = [&state](std::vector<ProcRow>& list) {
-    if (state.locked_order.empty()) return;
-    std::vector<ProcRow> ordered;
-    ordered.reserve(list.size());
-    std::vector<std::uint8_t> taken(list.size(), 0);
-    for (const Pid pid : state.locked_order) {
-      for (std::size_t i = 0; i < list.size(); ++i) {
-        if (taken[i] == 0 && list[i].pid.v == pid.v) {
-          ordered.push_back(std::move(list[i]));
-          taken[i] = 1;
-          break;
-        }
-      }
-    }
-    for (std::size_t i = 0; i < list.size(); ++i) {
-      if (taken[i] == 0) ordered.push_back(std::move(list[i]));
-    }
-    list = std::move(ordered);
-  };
-
   if (state.lens == Lens::Apps || state.lens == Lens::Services ||
       state.lens == Lens::Containers) {
     struct PortList {
@@ -621,25 +601,46 @@ std::vector<ProcRow> build_process_rows(const Snapshot& snapshot, const CockpitS
           std::find(state.expanded_apps.begin(), state.expanded_apps.end(), group.row.name) !=
               state.expanded_apps.end();
     }
-    std::vector<ProcRow> parents;
-    parents.reserve(groups.size());
     std::vector<std::pair<std::string, bool>> group_meta;
     group_meta.reserve(groups.size());
     for (auto& group : groups) {
       group_meta.emplace_back(group.row.name, group.row.expanded);
-      parents.push_back(std::move(group.row));
     }
-    std::stable_sort(parents.begin(), parents.end(), row_less);
-    apply_order_lock(parents);
+    std::vector<std::size_t> order(groups.size());
+    std::iota(order.begin(), order.end(), std::size_t{0});
+    std::stable_sort(order.begin(), order.end(),
+                     [&groups, &row_less](std::size_t a, std::size_t b) {
+                       return row_less(groups[a].row, groups[b].row);
+                     });
+    if (!state.locked_order.empty()) {
+      std::vector<std::size_t> locked;
+      locked.reserve(order.size());
+      std::vector<std::uint8_t> taken(order.size(), 0);
+      for (const Pid pid : state.locked_order) {
+        for (std::size_t i = 0; i < order.size(); ++i) {
+          if (taken[i] == 0 && groups[order[i]].row.pid.v == pid.v) {
+            locked.push_back(order[i]);
+            taken[i] = 1;
+            break;
+          }
+        }
+      }
+      for (std::size_t i = 0; i < order.size(); ++i) {
+        if (taken[i] == 0) locked.push_back(order[i]);
+      }
+      order = std::move(locked);
+    }
 
     std::unordered_map<std::string_view, std::size_t> parent_index;
-    std::vector<std::vector<ProcRow>> children(parents.size());
+    std::vector<std::vector<ProcRow>> children(order.size());
     if (state.lens == Lens::Apps || state.lens == Lens::Services) {
       bool any_expanded = false;
       for (const auto& meta : group_meta) any_expanded = any_expanded || meta.second;
       if (any_expanded) {
-        parent_index.reserve(parents.size());
-        for (std::size_t i = 0; i < parents.size(); ++i) parent_index.emplace(parents[i].name, i);
+        parent_index.reserve(order.size());
+        for (std::size_t i = 0; i < order.size(); ++i) {
+          parent_index.emplace(groups[order[i]].row.name, i);
+        }
       }
       for (std::size_t g = 0; g < groups.size(); ++g) {
         const auto parent = parent_index.find(group_meta[g].first);
@@ -659,9 +660,9 @@ std::vector<ProcRow> build_process_rows(const Snapshot& snapshot, const CockpitS
         });
       }
     }
-    rows.reserve(parents.size() + parents.size() / 2);
-    for (std::size_t i = 0; i < parents.size(); ++i) {
-      rows.push_back(std::move(parents[i]));
+    rows.reserve(order.size() + order.size() / 2);
+    for (std::size_t i = 0; i < order.size(); ++i) {
+      rows.push_back(std::move(groups[order[i]].row));
       for (auto& child : children[i]) rows.push_back(std::move(child));
     }
     return rows;
