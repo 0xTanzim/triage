@@ -118,7 +118,7 @@ cmd_stat() {
     cat "/proc/$target/schedstat" 2>/dev/null || true
     echo
     perf stat -p "$target" \
-      -e task-clock:u,cycles:u,instructions:u,branches:u,branch-misses:u,cache-references:u,cache-misses:u,L1-dcache-load-misses:u,minor-faults:u,context-switches:u \
+      -e task-clock:u,cycles:u,instructions:u,branches:u,branch-misses:u,L1-dcache-load-misses:u,minor-faults:u,context-switches \
       -- sleep "$seconds" 2>&1 || true
   } | tee "$out"
   kill "$holder" 2>/dev/null || true
@@ -159,9 +159,9 @@ cmd_ab() {
     exit 1
   }
   echo "simultaneous A/B: A=$pida ($(basename "$a")) B=$pidb ($(basename "$b")) for ${seconds}s"
-  perf stat -p "$pida" -e task-clock:u,cycles:u,instructions:u,branches:u,branch-misses:u,cache-references:u,cache-misses:u,L1-dcache-load-misses:u,minor-faults:u -- sleep "$seconds" 2>"$out_a" &
+  perf stat -p "$pida" -e task-clock:u,cycles:u,instructions:u,branches:u,branch-misses:u,L1-dcache-load-misses:u,minor-faults:u -- sleep "$seconds" 2>"$out_a" &
   sa=$!
-  perf stat -p "$pidb" -e task-clock:u,cycles:u,instructions:u,branches:u,branch-misses:u,cache-references:u,cache-misses:u,L1-dcache-load-misses:u,minor-faults:u -- sleep "$seconds" 2>"$out_b" &
+  perf stat -p "$pidb" -e task-clock:u,cycles:u,instructions:u,branches:u,branch-misses:u,L1-dcache-load-misses:u,minor-faults:u -- sleep "$seconds" 2>"$out_b" &
   sb=$!
   wait "$sa" "$sb" || true
   kill "$pa" "$pb" 2>/dev/null || true
