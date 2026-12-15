@@ -162,7 +162,7 @@ int run_monitor(const MonitorOptions& options) {
   History net_rx_history{history_cap};
   History net_tx_history{history_cap};
 
-  std::deque<std::shared_ptr<const Snapshot>> history;
+  SnapshotRing<Snapshot> history{history_cap};
   std::shared_ptr<const Snapshot> live;
   std::shared_ptr<const Snapshot> shown;
   std::shared_ptr<const Snapshot> baseline_snapshot;
@@ -298,11 +298,7 @@ int run_monitor(const MonitorOptions& options) {
 
     if (auto latest = sampler.latest(); latest != nullptr && latest != live) {
       live = std::move(latest);
-      history.push_back(live);
-      if (history.size() > history_cap) {
-        sampler.retire(std::move(history.front()));
-        history.pop_front();
-      }
+      if (auto evicted = history.push(live)) sampler.retire(std::move(evicted));
       if (!state.paused && !state.replay) {
         shown = live;
         ensure_core_selection(state, *shown);
@@ -378,10 +374,7 @@ int run_monitor(const MonitorOptions& options) {
 
     // Replay and pause choose which immutable snapshot is on screen.
     if (state.replay && !history.empty()) {
-      const std::size_t back =
-          std::min<std::size_t>(static_cast<std::size_t>(state.replay_ago),
-                                history.size() - 1);
-      shown = history[history.size() - 1 - back];
+      shown = history.from_back(static_cast<std::size_t>(state.replay_ago));
     } else if (!state.paused) {
       shown = live;
     }

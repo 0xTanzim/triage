@@ -541,6 +541,34 @@ VT_TEST(history_ring_matches_deque_oracle) {
   }
 }
 
+VT_TEST(snapshot_ring_cap_eviction_and_replay_clamp) {
+  const auto snap = [](int v) { return std::make_shared<const int>(v); };
+  SnapshotRing<int> ring{3};
+  VT_CHECK(ring.empty());
+  VT_CHECK(ring.from_back(0) == nullptr);
+  VT_CHECK(ring.push(snap(1)) == nullptr);
+  VT_CHECK(ring.push(snap(2)) == nullptr);
+  VT_CHECK(ring.push(snap(3)) == nullptr);
+  VT_CHECK_EQ(ring.size(), std::size_t{3});
+  const auto evicted = ring.push(snap(4));
+  VT_CHECK(evicted != nullptr && *evicted == 1);
+  VT_CHECK_EQ(ring.size(), std::size_t{3});
+  VT_CHECK(*ring.from_back(0) == 4);
+  VT_CHECK(*ring.from_back(2) == 2);
+  VT_CHECK(*ring.from_back(999) == 2);
+  const auto evicted2 = ring.push(snap(5));
+  VT_CHECK(evicted2 != nullptr && *evicted2 == 2);
+  VT_CHECK(*ring.from_back(999) == 3);
+
+  SnapshotRing<int> zero{0};
+  VT_CHECK_EQ(zero.capacity(), std::size_t{1});
+  VT_CHECK(zero.push(snap(7)) == nullptr);
+  const auto evicted3 = zero.push(snap(8));
+  VT_CHECK(evicted3 != nullptr && *evicted3 == 7);
+  VT_CHECK_EQ(zero.size(), std::size_t{1});
+  VT_CHECK(*zero.from_back(5) == 8);
+}
+
 VT_TEST(sampler_stale_clears_after_fast_collect_and_retire_null_is_noop) {
   std::atomic<int> calls{0};
   Sampler sampler(SamplerOptions{15ms, 25ms, {}}, [&calls](Baselines&) {
