@@ -145,13 +145,20 @@ SocketState tcp_state(std::string_view state) noexcept {
 Result<NetDev> parse_net_dev(std::string_view text) {
   if (too_large(text)) return fail(Availability::ParseFailure, kNetDev, "input too large");
   NetDev out;
-  for (const auto line : split_lines(text)) {
+  std::size_t start = 0;
+  while (start < text.size()) {
+    const std::size_t nl = text.find('\n', start);
+    const std::string_view line =
+        nl == std::string_view::npos ? text.substr(start) : text.substr(start, nl - start);
+    start = nl == std::string_view::npos ? text.size() : nl + 1;
     if (line.find('|') != std::string_view::npos) continue;
     const auto colon = line.find(':');
     if (colon == std::string_view::npos) continue;
     const auto name = trim(line.substr(0, colon));
-    const auto t = split_ws(line.substr(colon + 1));
-    if (name.empty() || t.size() < 16) continue;
+    std::array<std::string_view, 17> storage{};
+    const std::size_t nt = split_ws_fixed(line.substr(colon + 1), storage);
+    if (name.empty() || nt < 16) continue;
+    const std::span<const std::string_view> t(storage.data(), nt);
     NetIfaceStat s;
     s.name = std::string(name);
     s.rx_bytes = parse_u64(t[0]).value_or(0);
@@ -354,14 +361,24 @@ Result<bool> parse_proc_net_sockets_summary(std::string_view text, bool udp, boo
 Result<TcpSnmpStats> parse_proc_net_snmp(std::string_view text) {
   constexpr SourceId id{"/proc/net/snmp"};
   if (too_large(text)) return fail(Availability::ParseFailure, id, "input too large");
-  std::vector<std::string_view> headers;
-  for (const auto line : split_lines(text)) {
-    const auto t = split_ws(line);
-    if (t.size() < 2 || t[0] != "Tcp:") continue;
-    if (headers.empty()) {
-      headers = t;
+  std::array<std::string_view, 32> header_storage{};
+  std::size_t header_count = 0;
+  std::size_t start = 0;
+  while (start < text.size()) {
+    const std::size_t nl = text.find('\n', start);
+    const std::string_view line =
+        nl == std::string_view::npos ? text.substr(start) : text.substr(start, nl - start);
+    start = nl == std::string_view::npos ? text.size() : nl + 1;
+    std::array<std::string_view, 32> storage{};
+    const std::size_t nt = split_ws_fixed(line, storage);
+    const std::span<const std::string_view> t(storage.data(), nt);
+    if (nt < 2 || t[0] != "Tcp:") continue;
+    if (header_count == 0) {
+      header_storage = storage;
+      header_count = nt;
       continue;
     }
+    const std::span<const std::string_view> headers(header_storage.data(), header_count);
     TcpSnmpStats out;
     bool found = false;
     const std::size_t n = std::min(headers.size(), t.size());
@@ -385,10 +402,15 @@ Result<DefaultRoute> parse_proc_net_route(std::string_view text) {
   constexpr SourceId id{"/proc/net/route"};
   if (too_large(text)) return fail(Availability::ParseFailure, id, "input too large");
   bool first = true;
-  for (const auto line : split_lines(text)) {
+  std::size_t start = 0;
+  while (start < text.size()) {
+    const std::size_t nl = text.find('\n', start);
+    const std::string_view line =
+        nl == std::string_view::npos ? text.substr(start) : text.substr(start, nl - start);
+    start = nl == std::string_view::npos ? text.size() : nl + 1;
     if (first) { first = false; continue; }
-    const auto t = split_ws(line);
-    if (t.size() < 3) continue;
+    std::array<std::string_view, 3> t{};
+    if (split_ws_fixed(line, t) < 3) continue;
     if (t[1] != "00000000") continue;
     std::array<std::uint8_t, 4> bytes{};
     if (t[2].size() == 8 && decode_hex_bytes(t[2], bytes)) {

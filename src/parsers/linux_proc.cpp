@@ -192,7 +192,12 @@ Result<ProcessIo> parse_proc_pid_io(std::string_view text) {
   ProcessIo out;
   bool read = false;
   bool write = false;
-  for (const auto line : split_lines(text)) {
+  std::size_t start = 0;
+  while (start < text.size()) {
+    const std::size_t nl = text.find('\n', start);
+    const std::string_view line =
+        nl == std::string_view::npos ? text.substr(start) : text.substr(start, nl - start);
+    start = nl == std::string_view::npos ? text.size() : nl + 1;
     const auto colon = line.find(':');
     if (colon == std::string_view::npos) continue;
     const auto key = trim(line.substr(0, colon));
