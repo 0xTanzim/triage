@@ -4,9 +4,14 @@
 #include <string>
 #include <string_view>
 
+#include <array>
+#include <cstdint>
+
 #include "domain/text.hpp"
 #include "harness.hpp"
 #include "parsers/linux.hpp"
+#include "parsers/linux_internal.hpp"
+#include "parsers/tokenize.hpp"
 
 using namespace vt;
 using namespace vt::parsers;
@@ -378,4 +383,79 @@ VT_TEST(display_width_ascii_fast_path_matches_utf8) {
   VT_CHECK_EQ(display_width("hello world"), 11);
   VT_CHECK_EQ(display_width("abc" "\x01" "def"), 6);
   VT_CHECK_EQ(display_width("caf\xc3\xa9"), 4);
+}
+
+namespace {
+
+std::uint64_t splitmix64(std::uint64_t& state) {
+  state += 0x9e3779b97f4a7c15ull;
+  std::uint64_t z = state;
+  z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ull;
+  z = (z ^ (z >> 27)) * 0x94d049bb133111ebull;
+  return z ^ (z >> 31);
+}
+
+}  // namespace
+
+VT_TEST(split_ws_fixed_and_for_each_line_match_vector_versions) {
+  std::uint64_t state = 0x123456789abcdef0ull;
+  static constexpr char kAlphabet[] = "ab01 \t\r\n";
+  for (int iter = 0; iter < 20000; ++iter) {
+    std::string input;
+    const std::size_t n = static_cast<std::size_t>(splitmix64(state) % 96);
+    for (std::size_t i = 0; i < n; ++i) {
+      input.push_back(kAlphabet[splitmix64(state) % (sizeof(kAlphabet) - 1)]);
+    }
+    std::array<std::string_view, 64> fixed{};
+    const std::size_t nf = split_ws_fixed(input, fixed);
+    const auto all = split_ws(input);
+    VT_CHECK_EQ(nf, std::min<std::size_t>(all.size(), fixed.size()));
+    for (std::size_t i = 0; i < nf; ++i) VT_CHECK(fixed[i] == all[i]);
+
+    std::vector<std::string_view> lines;
+    for_each_line(input, [&](std::string_view line) { lines.push_back(line); });
+    const auto expected = split_lines(input);
+    VT_CHECK_EQ(lines.size(), expected.size());
+    for (std::size_t i = 0; i < lines.size(); ++i) VT_CHECK(lines[i] == expected[i]);
+  }
+}
+
+VT_TEST(saturating_arithmetic_matches_wide_oracle) {
+  using vt::parsers::detail::sat_add_u64;
+  using vt::parsers::detail::sat_mul_u64;
+  constexpr std::uint64_t kMax = 0xffffffffffffffffull;
+  const std::uint64_t edges[][2] = {
+      {0, 0}, {0, kMax}, {kMax, 0}, {kMax, 1}, {kMax, kMax}, {1, kMax},
+      {kMax / 2, 2}, {kMax / 2 + 1, 2}, {1ull << 32, 1ull << 32},
+  };
+  const auto check_pair = [](std::uint64_t a, std::uint64_t b) {
+    const unsigned __int128 prod = static_cast<unsigned __int128>(a) * b;
+    const std::uint64_t want_mul =
+        prod > kMax ? kMax : static_cast<std::uint64_t>(prod);
+    VT_CHECK_EQ(sat_mul_u64(a, b), want_mul);
+    const unsigned __int128 sum = static_cast<unsigned __int128>(a) + b;
+    const std::uint64_t want_add =
+        sum > kMax ? kMax : static_cast<std::uint64_t>(sum);
+    VT_CHECK_EQ(sat_add_u64(a, b), want_add);
+    VT_CHECK_EQ(sat_mul_u64(b, a), want_mul);
+    VT_CHECK_EQ(sat_add_u64(b, a), want_add);
+  };
+  for (const auto& e : edges) check_pair(e[0], e[1]);
+  std::uint64_t state = 0xfedcba9876543210ull;
+  for (int i = 0; i < 50000; ++i) {
+    check_pair(splitmix64(state), splitmix64(state));
+  }
+}
+
+VT_TEST(parse_u64_strict_decimal_contract) {
+  VT_CHECK(!parse_u64("").has_value());
+  VT_CHECK(!parse_u64("-1").has_value());
+  VT_CHECK(!parse_u64("+1").has_value());
+  VT_CHECK(!parse_u64("12a").has_value());
+  VT_CHECK(!parse_u64(" 12").has_value());
+  VT_CHECK(!parse_u64("12 ").has_value());
+  VT_CHECK(!parse_u64("18446744073709551616").has_value());
+  VT_CHECK_EQ(parse_u64("0").value_or(9), 0ull);
+  VT_CHECK_EQ(parse_u64("0012").value_or(9), 12ull);
+  VT_CHECK_EQ(parse_u64("18446744073709551615").value_or(0), 0xffffffffffffffffull);
 }
