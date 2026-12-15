@@ -30,6 +30,7 @@ struct Sampler::Shared {
   bool stop{false};
   bool stale{false};
   std::atomic<bool> collect_connections{false};
+  std::atomic<bool> collect_io{true};
   std::atomic<bool> collect_gpu_processes{false};
   std::atomic<bool> disable_gpu{false};
   std::atomic<bool> need_live_ports{true};
@@ -65,6 +66,7 @@ Sampler::Sampler(SamplerOptions options, CollectFn fn)
     shared_->collect = [collect_options, weak](Baselines& baselines, const std::stop_token&) {
       if (const auto s = weak.lock()) {
         baselines.collect_connections = s->collect_connections.load(std::memory_order_relaxed);
+        baselines.collect_io = s->collect_io.load(std::memory_order_relaxed);
         baselines.collect_gpu_processes = s->collect_gpu_processes.load(std::memory_order_relaxed);
         baselines.disable_gpu = s->disable_gpu.load(std::memory_order_relaxed);
         baselines.need_live_ports = s->need_live_ports.load(std::memory_order_relaxed);
@@ -82,7 +84,7 @@ Sampler::Sampler(SamplerOptions options, CollectStopFn fn)
 }
 
 void Sampler::set_demand(bool collect_connections, bool collect_gpu_processes, bool disable_gpu,
-                         bool need_live_ports, bool show_hidden_mounts) {
+                         bool need_live_ports, bool show_hidden_mounts, bool collect_io) {
   const bool prev_conns =
       shared_->collect_connections.exchange(collect_connections, std::memory_order_relaxed);
   const bool prev_gpu =
@@ -92,8 +94,10 @@ void Sampler::set_demand(bool collect_connections, bool collect_gpu_processes, b
       shared_->need_live_ports.exchange(need_live_ports, std::memory_order_relaxed);
   const bool prev_mounts =
       shared_->show_hidden_mounts.exchange(show_hidden_mounts, std::memory_order_relaxed);
+  const bool prev_io = shared_->collect_io.exchange(collect_io, std::memory_order_relaxed);
   if ((!prev_conns && collect_connections) || (!prev_gpu && collect_gpu_processes) ||
-      (!prev_ports && need_live_ports) || (!prev_mounts && show_hidden_mounts)) {
+      (!prev_ports && need_live_ports) || (!prev_mounts && show_hidden_mounts) ||
+      (!prev_io && collect_io)) {
     shared_->wake_now.store(true, std::memory_order_relaxed);
     shared_->request_cv.notify_one();
   }

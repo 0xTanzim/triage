@@ -38,7 +38,8 @@ class Sampler {
   void start();
   void stop();
   void set_demand(bool collect_connections, bool collect_gpu_processes, bool disable_gpu = false,
-                  bool need_live_ports = true, bool show_hidden_mounts = false);
+                  bool need_live_ports = true, bool show_hidden_mounts = false,
+                  bool collect_io = true);
 
   [[nodiscard]] std::shared_ptr<const Snapshot> latest() const;
   void retire(std::shared_ptr<const Snapshot> old);

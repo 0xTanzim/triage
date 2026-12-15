@@ -320,6 +320,7 @@ inline constexpr int kFailureThreshold = 3;
 struct Baselines {
   bool valid{false};
   bool collect_connections{false};
+  bool collect_io{true};
   bool collect_gpu_processes{false};
   bool disable_gpu{false};
   bool need_live_ports{true};
@@ -354,6 +355,7 @@ struct Baselines {
     std::uint64_t first_read_bytes{0};
     std::uint64_t first_write_bytes{0};
     bool io_baseline_set{false};
+    std::chrono::steady_clock::time_point io_at{};
     std::optional<double> io_bps;
     std::optional<double> io_read_bps;
     std::optional<double> io_write_bps;

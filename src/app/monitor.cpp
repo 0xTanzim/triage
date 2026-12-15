@@ -191,9 +191,11 @@ int run_monitor(const MonitorOptions& options) {
     const bool need_live_ports =
         state.workspace == 4 || state.lens == Lens::Ports || state.zoom == PanelId::Ports ||
         (!state.filter.empty() && state.filter.front() == ':') || free_watch.has_value();
+    const bool collect_io = state.workspace != 3 || state.zoom == PanelId::Disk ||
+                            state.drawer == Drawer::Inspect;
     sampler.set_demand(state.workspace == 4 && state.port_lens == PortLens::Conns,
                        state.workspace == 3 || state.zoom == PanelId::Gpu, options.no_gpu,
-                       need_live_ports, state.show_hidden);
+                       need_live_ports, state.show_hidden, collect_io);
   };
 
   update_demand();

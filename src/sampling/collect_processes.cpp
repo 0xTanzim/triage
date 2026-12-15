@@ -394,7 +394,11 @@ void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& 
       if (detail.user != sample.user) detail.user = sample.user;
 
 
-      if (!detail.io_denied) {
+      if (!detail.io_denied && baselines.collect_io) {
+        if (detail.io_at != std::chrono::steady_clock::time_point{} &&
+            now - detail.io_at > std::chrono::seconds{10}) {
+          detail.io_baseline_set = false;
+        }
         if (const auto io = linux_sources::process_io(record.stat.pid); io.available()) {
           if (detail.io_baseline_set && seconds > 0.0 && io->read_bytes >= detail.read_bytes) {
             detail.io_read_bps =
@@ -420,6 +424,7 @@ void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& 
           }
           detail.read_bytes = io->read_bytes;
           detail.write_bytes = io->write_bytes;
+          detail.io_at = now;
         } else if (io.why() == Availability::PermissionDenied) {
           detail.io_denied = true;
           detail.io_bps.reset();

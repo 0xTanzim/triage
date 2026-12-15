@@ -550,6 +550,33 @@ VT_TEST(history_ring_matches_deque_oracle) {
   }
 }
 
+VT_TEST(collect_io_demand_skips_and_rebaselines_without_spike) {
+  Baselines baselines;
+  CollectOptions options;
+  options.include_sensors = false;
+  options.process_period = 0ms;
+  baselines.collect_io = false;
+  const auto any_io = [](const Snapshot& s) {
+    if (!s.processes.available()) return false;
+    for (const auto& p : (*s.processes)->all) {
+      if (p.io_bps.has_value()) return true;
+    }
+    return false;
+  };
+  const auto s1 = collect(options, baselines);
+  VT_CHECK(s1.processes.available());
+  VT_CHECK(!any_io(s1));
+  baselines.collect_io = true;
+  std::this_thread::sleep_for(60ms);
+  const auto s2 = collect(options, baselines);
+  VT_CHECK(s2.processes.available());
+  VT_CHECK(!any_io(s2));
+  std::this_thread::sleep_for(60ms);
+  const auto s3 = collect(options, baselines);
+  VT_CHECK(s3.processes.available());
+  VT_CHECK(any_io(s3));
+}
+
 VT_TEST(snapshot_ring_cap_eviction_and_replay_clamp) {
   const auto snap = [](int v) { return std::make_shared<const int>(v); };
   SnapshotRing<int> ring{3};
