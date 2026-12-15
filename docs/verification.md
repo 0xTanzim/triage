@@ -4,6 +4,15 @@ Date: 2026-12-02. Host: Fedora 44, x86_64, 8 threads (4C/8T), GCC 16.2.1,
 Clang 22.1.8, CMake 4.3.0, Ninja (~430 live processes on workstation). Target
 release: `v1.0.0` (`main`). No macOS host or aarch64 runner available locally.
 
+**Re-verification (2026-12-15):** Re-verified on Ubuntu 26.04.1 LTS x86_64
+(GCC 16.0.1 experimental trunk, Clang 21.1.8, CMake 4.2.3, Ninja) after the
+purification pass: `dev`/`strict`/`fallbacks` presets (326 passed each),
+Clang ASan/UBSan/TSan via `./tests/ci_matrix.sh sanitizers` (326 passed,
+0 findings each), `scripts/cpp26_anti_pattern_gate.py --json` (0 findings),
+pty smoke (100 checks on dev/strict, 97 on release — all passed), and the
+release binary size / `--version` rows. Rows not re-run retain their
+2026-12-02 results, marked below.
+
 Every row below comes from running the listed command on this host.
 Where something could not run here, the gap is stated explicitly.
 
@@ -24,22 +33,22 @@ desktop smoke stays outside the matrix because it needs a graphical session.
 
 | Check | Result |
 |---|---|
-| `cmake --preset dev`, build, `triage_tests` | **294 passed, 0 failed** |
-| `cmake --preset strict` (`-Werror`, full warning matrix), tests | **294 passed, 0 failed** |
-| `cmake --preset fallbacks` (no optional C++ features), tests | **294 passed, 0 failed** |
-| Clang ASan (`clang-asan`), tests | **294 passed, 0 findings** |
-| Clang UBSan (`clang-ubsan`, `halt_on_error=1`), tests | **294 passed, 0 findings** |
-| Clang TSan (`clang-tsan`, `halt_on_error=1`), tests | **294 passed, 0 findings** |
-| ASan live cockpit: full pty smoke with `detect_leaks=1` | verified on pre-optimization v2 suite (100 checks, zero ASan/LSan findings) |
-| TSan live cockpit through a pty: all four workspaces, `a`, port lenses, quit | verified on pre-optimization v2 suite (exit 0, zero TSan findings) |
-| pty smoke `tests/monitor_smoke.py` | **all passed** (100 checks on strict/dev/fallbacks; 97 checks on `build/release/triage`) |
-| Desktop smoke (`agent-desktop`, ptyxis + AT-SPI) | verified on v2 build (**3/3 passed**: window opens, SIGTERM exits, window closes) |
-| musl static (Alpine edge, GCC 15.2, `-static-pie`) | **294 passed, 0 failed** (`tests/musl_static_smoke.sh`), `static-pie linked`, `--version` reports `C++26` |
-| Installer (`install.sh` via `tests/test_install_sh.sh`) | **all passed**: installs tarball, verifies `SHA256SUMS`, rejects corrupt SHA-256, rejects non-loopback `http://` |
-| Release binary (`-O3 -flto=auto`, unstripped) | 1,798,040 bytes (`~1.71 MiB`) |
+| `cmake --preset dev`, build, `triage_tests` | **326 passed, 0 failed** |
+| `cmake --preset strict` (`-Werror`, full warning matrix), tests | **326 passed, 0 failed** |
+| `cmake --preset fallbacks` (no optional C++ features), tests | **326 passed, 0 failed** |
+| Clang ASan (`clang-asan`), tests | **326 passed, 0 findings** |
+| Clang UBSan (`clang-ubsan`, `halt_on_error=1`), tests | **326 passed, 0 findings** |
+| Clang TSan (`clang-tsan`, `halt_on_error=1`), tests | **326 passed, 0 findings** |
+| ASan live cockpit: full pty smoke with `detect_leaks=1` | verified on pre-optimization v2 suite (100 checks, zero ASan/LSan findings) (2026-12-02 result; not re-run 2026-12-15) |
+| TSan live cockpit through a pty: all four workspaces, `a`, port lenses, quit | verified on pre-optimization v2 suite (exit 0, zero TSan findings) (2026-12-02 result; not re-run 2026-12-15) |
+| pty smoke `tests/monitor_smoke.py` | **all passed** (100 checks on dev/strict; 97 checks on `build/release/triage`) |
+| Desktop smoke (`agent-desktop`, ptyxis + AT-SPI) | verified on v2 build (**3/3 passed**: window opens, SIGTERM exits, window closes) (2026-12-02 result; not re-run 2026-12-15) |
+| musl static (Alpine edge, GCC 15.2, `-static-pie`) | **294 passed, 0 failed** (`tests/musl_static_smoke.sh`), `static-pie linked`, `--version` reports `C++26` (2026-12-02 result; not re-run 2026-12-15) |
+| Installer (`install.sh` via `tests/test_install_sh.sh`) | **all passed**: installs tarball, verifies `SHA256SUMS`, rejects corrupt SHA-256, rejects non-loopback `http://` (2026-12-02 result; not re-run 2026-12-15) |
+| Release binary (`-O3 -flto=auto`, unstripped) | 2,002,112 bytes (`~1.91 MiB`) |
 | No terminal (redirected stdout) | refused with exit 2 and a message, no escapes |
 | `--version` | `triage 1.0.0`, `standard: C++26 (__cplusplus=202400)` |
-| Guardrails (`tests/test_guardrails.cpp` & `scripts/cpp26_anti_pattern_gate.py`) | pass; planted violations fail as intended |
+| Guardrails (`tests/test_guardrails.cpp` & `scripts/cpp26_anti_pattern_gate.py`) | pass; `scripts/cpp26_anti_pattern_gate.py --json` 0 findings (re-run 2026-12-15); planted violations fail as intended (2026-12-02 result; not re-run 2026-12-15) |
 
 ### GCC Sanitizer recipe (optional)
 

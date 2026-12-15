@@ -80,7 +80,7 @@ cmake --preset release && cmake --build --preset release
 ./build/release/triage
 ```
 
-For development builds and the full 294-test suite:
+For development builds and the full 326-test suite:
 
 ```sh
 cmake --preset dev && cmake --build --preset dev
@@ -178,7 +178,7 @@ Deep dives:
 - [Performance & Systems Engineering Case Study](docs/performance-engineering.md) — `perf stat`, `strace`, `SIGPROF`, `smaps`, and A/B benchmarks
 - [From `v1` to `v2`: Architectural Evolution](docs/v1-to-v2-journey.md) — C++26 modernization and module boundary design
 - [Architecture Decision Records (`docs/adr/`)](docs/adr/) — TUI engine, C++26 vs Rust, `pidfd` safety, 9-layer DAG, and memory layout
-- [Verification Matrix](docs/verification.md) — 294 unit/fuzz/guardrail tests across `dev`, `strict` (`-Werror`), `fallbacks`, Clang `ASan`/`UBSan`/`TSan`, and 100 PTY screen-model checks
+- [Verification Matrix](docs/verification.md) — 326 unit/fuzz/guardrail tests across `dev`, `strict` (`-Werror`), `fallbacks`, Clang `ASan`/`UBSan`/`TSan`, and 100 PTY screen-model checks
 
 ---
 
