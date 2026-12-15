@@ -325,20 +325,20 @@ struct Baselines {
   std::optional<CpuStat> cpu;
   std::optional<DiskStats> disks;
   std::optional<NetDev> net;
-  std::unordered_map<std::uint64_t, std::uint64_t> process_ticks;
-  std::unordered_map<std::uint64_t, std::uint64_t> process_ticks_scratch;
+  ArenaHashMap<std::uint64_t, std::uint64_t> process_ticks;
 
   // Resolved uid -> user names, so NSS is consulted once per user, not per
   // process per sample.
   std::unordered_map<std::int32_t, std::string> users;
   // Process identity (pid + start time) -> uid. A stat per process is only
   // needed for processes that are new since the previous scan.
-  std::unordered_map<std::uint64_t, std::int32_t> process_uids;
-  std::unordered_map<std::uint64_t, std::int32_t> process_uids_scratch;
-  std::unordered_set<std::uint64_t> seen_details_scratch;
+  ArenaHashMap<std::uint64_t, std::int32_t> process_uids;
   // Per-tick transient storage for collect_processes; reset at the start of
-  // every due scan and never retained across ticks. Worker thread only.
+  // every due scan. scratch_prev holds the previous scan's tick/uid maps:
+  // the arenas swap roles at scan end so lookups during a scan always see
+  // the prior scan intact. Worker thread only.
   BumpArena scratch;
+  BumpArena scratch_prev;
 
   // Per-process slow data (I/O counters, fd count/limit, cgroup, socket
   // inode → port). Keyed by pid+starttime so a recycled pid cannot inherit the

@@ -345,15 +345,12 @@ void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& 
   summary.dropped = scan->dropped;
   std::vector<ProcessSample> all;
   all.reserve(scan->records.size());
-  auto& ticks_now = baselines.process_ticks_scratch;
-  ticks_now.clear();
-  ticks_now.reserve(scan->records.size());
-  auto& uids_now = baselines.process_uids_scratch;
-  uids_now.clear();
-  uids_now.reserve(scan->records.size());
-  auto& seen_details = baselines.seen_details_scratch;
-  seen_details.clear();
-  seen_details.reserve(scan->records.size());
+  ArenaHashMap<std::uint64_t, std::uint64_t> ticks_now;
+  ticks_now.init(baselines.scratch, scan->records.size());
+  ArenaHashMap<std::uint64_t, std::int32_t> uids_now;
+  uids_now.init(baselines.scratch, scan->records.size());
+  ArenaHashMap<std::uint64_t, std::uint8_t> seen_details;
+  seen_details.init(baselines.scratch, scan->records.size());
   struct BestCpuTask {
     bool set{false};
     double score{0.0};
@@ -365,12 +362,10 @@ void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& 
   for (const auto& record : scan->records) {
     ++summary.total;
     const auto key = process_key(record.stat);
-    ticks_now[key] = record.stat.utime + record.stat.stime;
+    ticks_now.insert_or_assign(key, record.stat.utime + record.stat.stime);
 
     std::optional<std::uint64_t> previous;
-    if (const auto it = baselines.process_ticks.find(key); it != baselines.process_ticks.end()) {
-      previous = it->second;
-    }
+    if (const std::uint64_t* prev = baselines.process_ticks.find(key)) previous = *prev;
     ProcessSample sample = make_process_sample(record, previous, seconds, hz, page_size);
     sample.starttime = record.stat.starttime;
     sample.ppid = record.stat.ppid;
@@ -380,16 +375,16 @@ void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& 
     // the process tree and the Apps grouping.
     sample.kernel_thread = record.stat.ppid == 2 || record.stat.pid.v == 2;
     // The owner is resolved once per process identity, not once per scan.
-    auto uid_it = baselines.process_uids.find(key);
-    std::int32_t uid = uid_it != baselines.process_uids.end() ? uid_it->second : -1;
-    if (uid_it == baselines.process_uids.end() || uid < 0) {
+    const std::int32_t* uid_prev = baselines.process_uids.find(key);
+    std::int32_t uid = uid_prev != nullptr ? *uid_prev : -1;
+    if (uid_prev == nullptr || uid < 0) {
       if (const auto fresh = linux_sources::process_uid(record.stat.pid)) uid = *fresh;
     }
-    uids_now.emplace(key, uid);
+    uids_now.insert_or_assign(key, uid);
     if (uid >= 0) sample.user = username_of(uid, baselines.users);
 
     if (!sample.kernel_thread) {
-      seen_details.insert(key);
+      seen_details.insert_or_assign(key, std::uint8_t{1});
       // The detail map is mutated in place: copying 400 entries (with strings)
       // every scan was measurable work, and the map is owned by this worker.
       Baselines::ProcessDetail& detail = baselines.process_details[key];
@@ -655,11 +650,10 @@ void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& 
   baselines.processes_primed = seconds > 0.0;
   baselines.process_ticks.swap(ticks_now);
   baselines.process_uids.swap(uids_now);
-  ticks_now.clear();
-  uids_now.clear();
+  std::swap(baselines.scratch, baselines.scratch_prev);
   if (details_due) baselines.process_details_at = now;
   for (auto it = baselines.process_details.begin(); it != baselines.process_details.end();) {
-    if (seen_details.contains(it->first)) {
+    if (seen_details.find(it->first) != nullptr) {
       ++it;
     } else {
       it = baselines.process_details.erase(it);

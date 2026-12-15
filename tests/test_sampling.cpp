@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <atomic>
+#include <unordered_map>
 #include <chrono>
 #include <cstdint>
 #include <limits>
@@ -407,4 +408,98 @@ VT_TEST(bump_arena_zero_and_large_allocations) {
   VT_CHECK(big[0] == std::byte{1});
   VT_CHECK(big[(1u << 20) - 1] == std::byte{2});
   VT_CHECK(arena.block_count() >= 2);
+}
+
+VT_TEST(arena_hash_map_matches_unordered_map_oracle) {
+  BumpArena arena;
+  ArenaHashMap<std::uint64_t, std::uint64_t> map;
+  map.init(arena, 8192);
+  std::unordered_map<std::uint64_t, std::uint64_t> oracle;
+  std::uint64_t state = 0x0badf00ddeadbeefull;
+  const auto rnd = [&]() {
+    state = state * 6364136223846793005ull + 1442695040888963407ull;
+    return state >> 33;
+  };
+  for (int iter = 0; iter < 20000; ++iter) {
+    const std::uint64_t key = rnd() % 5000;
+    const std::uint64_t value = rnd();
+    map.insert_or_assign(key, value);
+    oracle[key] = value;
+    if (iter % 1000 == 999) {
+      VT_CHECK_EQ(map.size(), oracle.size());
+      for (const auto& [k, v] : oracle) {
+        const std::uint64_t* found = map.find(k);
+        VT_CHECK(found != nullptr);
+        VT_CHECK_EQ(*found, v);
+      }
+      VT_CHECK(map.find(999999ull) == nullptr);
+    }
+  }
+  VT_CHECK_EQ(map.size(), oracle.size());
+}
+
+VT_TEST(arena_hash_map_clear_swap_and_full) {
+  BumpArena arena;
+  ArenaHashMap<std::uint64_t, std::int32_t> a;
+  ArenaHashMap<std::uint64_t, std::int32_t> b;
+  a.init(arena, 4);
+  b.init(arena, 4);
+  a.insert_or_assign(1, 10);
+  b.insert_or_assign(2, 20);
+  a.swap(b);
+  VT_CHECK(a.find(2) != nullptr && *a.find(2) == 20);
+  VT_CHECK(a.find(1) == nullptr);
+  VT_CHECK(b.find(1) != nullptr && *b.find(1) == 10);
+  a.clear();
+  VT_CHECK_EQ(a.size(), std::size_t{0});
+  VT_CHECK(a.find(2) == nullptr);
+  a.insert_or_assign(3, 30);
+  VT_CHECK(a.find(3) != nullptr && *a.find(3) == 30);
+
+  BumpArena small_arena;
+  ArenaHashMap<std::uint64_t, std::uint64_t> full;
+  full.init(small_arena, 1);
+  for (std::uint64_t i = 0; i < 16; ++i) full.insert_or_assign(i, i * 10);
+  bool threw = false;
+  try {
+    full.insert_or_assign(999, 1);
+  } catch (const std::bad_alloc&) {
+    threw = true;
+  }
+  VT_CHECK(threw);
+  VT_CHECK(full.find(999) == nullptr);
+  full.insert_or_assign(3, 33);
+  VT_CHECK(full.find(3) != nullptr && *full.find(3) == 33);
+}
+
+VT_TEST(published_collect_snapshot_is_not_mutated_by_next_collect) {
+  Baselines baselines;
+  CollectOptions options;
+  options.include_sensors = false;
+  const Snapshot s1 = collect(options, baselines);
+  VT_CHECK(s1.system.available());
+  VT_CHECK(s1.processes.available());
+  const std::string hostname = s1.system->hostname;
+  const std::size_t total = (*s1.processes)->total;
+  std::this_thread::sleep_for(60ms);
+  const Snapshot s2 = collect(options, baselines);
+  VT_CHECK(s2.system.available());
+  VT_CHECK_EQ(s1.system->hostname, hostname);
+  VT_CHECK_EQ((*s1.processes)->total, total);
+}
+
+VT_TEST(retired_snapshot_stays_intact_while_sampler_continues) {
+  std::atomic<std::uint64_t> sequence{0};
+  Sampler sampler(SamplerOptions{15ms, 100ms, {}},
+                  [&sequence](Baselines&) { return make_snapshot(++sequence); });
+  sampler.start();
+  std::this_thread::sleep_for(80ms);
+  auto retained = sampler.latest();
+  VT_CHECK(retained != nullptr);
+  const std::string seen = retained->system->hostname;
+  auto keep = retained;
+  sampler.retire(std::move(retained));
+  std::this_thread::sleep_for(120ms);
+  sampler.stop();
+  VT_CHECK_EQ(keep->system->hostname, seen);
 }
