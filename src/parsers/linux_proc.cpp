@@ -72,16 +72,26 @@ Result<ProcStat> parse_proc_pid_stat(Pid pid, std::string_view text) {
   if (field < 22) return fail(Availability::ParseFailure, kPidStat, "too few fields");
   if (state_token.empty()) return fail(Availability::ParseFailure, kPidStat, "empty state");
   out.state = state_token[0];
-  out.ppid = static_cast<int>(parse_i64(ppid_token).value_or(0));
-  out.utime = parse_u64(utime_token).value_or(0);
-  out.stime = parse_u64(stime_token).value_or(0);
-  out.num_threads = parse_u64(threads_token).value_or(0);
+  const auto ppid = parse_i64(ppid_token);
+  const auto utime = parse_u64(utime_token);
+  const auto stime = parse_u64(stime_token);
+  const auto threads = parse_u64(threads_token);
+  const auto rss = parse_i64(rss_token);
+  if (!ppid || *ppid < std::numeric_limits<int>::min() ||
+      *ppid > std::numeric_limits<int>::max() || !utime || !stime || !threads || !rss) {
+    return fail(Availability::ParseFailure, kPidStat, "bad numeric field");
+  }
+  out.ppid = static_cast<int>(*ppid);
+  out.utime = *utime;
+  out.stime = *stime;
+  out.num_threads = *threads;
   const auto st = parse_u64(start_token);
   if (!st) return fail(Availability::ParseFailure, kPidStat, "bad starttime");
   out.starttime = *st;
-  out.rss_pages = parse_i64(rss_token).value_or(0);
+  out.rss_pages = *rss;
   if (!processor_token.empty()) {
-    if (const auto processor = parse_i64(processor_token); processor && *processor >= 0) {
+    if (const auto processor = parse_i64(processor_token);
+        processor && *processor >= 0 && *processor <= std::numeric_limits<int>::max()) {
       out.processor = static_cast<int>(*processor);
     }
   }
@@ -134,9 +144,17 @@ Result<CpuInfo> parse_cpuinfo(std::string_view text) {
     } else if (key == "vendor_id") {
       if (out.vendor.empty()) out.vendor = std::string(value);
     } else if (key == "physical id") {
-      if (in_block) current.package_id = static_cast<int>(parse_u64(value).value_or(0));
+      if (in_block) {
+        if (const auto v = parse_u64(value); v && *v <= static_cast<std::uint64_t>(std::numeric_limits<int>::max())) {
+          current.package_id = static_cast<int>(*v);
+        }
+      }
     } else if (key == "core id") {
-      if (in_block) current.core_id = static_cast<int>(parse_u64(value).value_or(0));
+      if (in_block) {
+        if (const auto v = parse_u64(value); v && *v <= static_cast<std::uint64_t>(std::numeric_limits<int>::max())) {
+          current.core_id = static_cast<int>(*v);
+        }
+      }
     } else if (key == "cpu MHz") {
       if (in_block) current.mhz = parse_double(value);
     }

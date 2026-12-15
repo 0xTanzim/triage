@@ -96,14 +96,20 @@ Result<CpuStat> parse_proc_stat(std::string_view text) {
         return fail(Availability::ParseFailure, kProcStat, "bad per-core cpu line");
       }
       out.cores.push_back(core);
-    } else if (key == "ctxt" && nt > 1) {
-      out.ctxt = parse_u64(t[1]).value_or(0);
-    } else if (key == "processes" && nt > 1) {
-      out.processes = parse_u64(t[1]).value_or(0);
-    } else if (key == "procs_running" && nt > 1) {
-      out.procs_running = parse_u64(t[1]).value_or(0);
-    } else if (key == "procs_blocked" && nt > 1) {
-      out.procs_blocked = parse_u64(t[1]).value_or(0);
+    } else if (key == "ctxt" || key == "processes" || key == "procs_running" ||
+               key == "procs_blocked") {
+      if (nt < 2) continue;
+      const auto v = parse_u64(t[1]);
+      if (!v) return fail(Availability::ParseFailure, kProcStat, "bad counter line");
+      if (key == "ctxt") {
+        out.ctxt = *v;
+      } else if (key == "processes") {
+        out.processes = *v;
+      } else if (key == "procs_running") {
+        out.procs_running = *v;
+      } else {
+        out.procs_blocked = *v;
+      }
     }
   }
   if (!saw_total) return fail(Availability::ParseFailure, kProcStat, "no aggregate cpu line");

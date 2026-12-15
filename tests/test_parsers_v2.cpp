@@ -479,3 +479,52 @@ VT_TEST(parse_u64_strict_decimal_contract) {
   VT_CHECK_EQ(parse_u64("0012").value_or(9), 12ull);
   VT_CHECK_EQ(parse_u64("18446744073709551615").value_or(0), 0xffffffffffffffffull);
 }
+
+VT_TEST(parse_proc_pid_stat_rejects_malformed_required_fields) {
+  const std::string good =
+      "1234 (bash) S 1 1234 1234 1024 4096 4194304 100 0 0 0 20 10 0 0 20 0 1 0 1000 "
+      "10000000 1234 18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0";
+  const auto parsed = parse_proc_pid_stat(Pid{1234}, good);
+  VT_CHECK(parsed.has_value());
+  VT_CHECK_EQ(parsed->processor, 17);
+  std::string bad_utime = good;
+  const std::size_t utime_pos = bad_utime.find(" 20 10 ");
+  VT_CHECK(utime_pos != std::string::npos);
+  bad_utime.replace(utime_pos, 7, " x 10 ");
+  VT_CHECK(!parse_proc_pid_stat(Pid{1234}, bad_utime).has_value());
+  std::string huge_processor = good;
+  const std::size_t proc_pos = huge_processor.rfind(" 17 0 0");
+  VT_CHECK(proc_pos != std::string::npos);
+  huge_processor.replace(proc_pos, 9, " 4294967297 0");
+  const auto clamped = parse_proc_pid_stat(Pid{1234}, huge_processor);
+  VT_CHECK(clamped.has_value());
+  VT_CHECK_EQ(clamped->processor, -1);
+}
+
+VT_TEST(parse_cpuinfo_malformed_ids_yield_incomplete_topology) {
+  const std::string text =
+      "processor\t: 0\nphysical id\t: x\ncore id\t: 0\ncpu MHz\t\t: 3000.000\n"
+      "processor\t: 1\nphysical id\t: 0\ncore id\t: 1\ncpu MHz\t\t: 3000.000\n";
+  const auto parsed = parsers::parse_cpuinfo(text);
+  VT_CHECK(parsed.has_value());
+  VT_CHECK(!parsed->physical_cores.has_value());
+}
+
+VT_TEST(parse_net_dev_skips_malformed_counter_lines) {
+  const std::string text =
+      "Inter-|   Receive                                                |  Transmit\n"
+      " face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets "
+      "errs drop fifo colls carrier compressed\n"
+      "    lo: 100 10 0 0 0 0 0 0 200 20 0 0 0 0 0 0\n"
+      "  eth9: x 10 0 0 0 0 0 0 200 20 0 0 0 0 0 0\n";
+  const auto parsed = parsers::parse_net_dev(text);
+  VT_CHECK(parsed.has_value());
+  VT_CHECK_EQ(parsed->ifaces.size(), std::size_t{1});
+  VT_CHECK_EQ(parsed->ifaces.front().name, std::string{"lo"});
+}
+
+VT_TEST(parse_proc_stat_rejects_malformed_counter_line) {
+  const std::string text =
+      "cpu  100 0 200 3000 50 0 10 0 0 0\nctxt x\nprocesses 111\n";
+  VT_CHECK(!parsers::parse_proc_stat(text).has_value());
+}

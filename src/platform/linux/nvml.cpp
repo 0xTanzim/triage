@@ -8,6 +8,7 @@
 #include <bit>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <limits>
 #include <numeric>
 #include <string>
@@ -114,7 +115,7 @@ struct Session {
   bool ready{false};
 };
 
-std::string normalize_pci_bus_id(const char* raw);
+std::string normalize_pci_bus_id(std::string_view raw);
 
 Session& session() {
   static Session loaded = [] {
@@ -205,14 +206,15 @@ Session& session() {
           if (s.device_name(dev, name.data(), static_cast<unsigned int>(name.size())) ==
                   kNvmlSuccess &&
               name[0] != '\0') {
-            cd.model = name.data();
+            cd.model = std::string{name.data(), ::strnlen(name.data(), name.size())};
             cd.model_known = true;
           }
         }
         if (s.pci_info != nullptr) {
           NvmlPciInfo pci{};
           if (s.pci_info(dev, &pci) == kNvmlSuccess) {
-            cd.pci_slot = normalize_pci_bus_id(pci.busId.data());
+            cd.pci_slot = normalize_pci_bus_id(
+                std::string_view{pci.busId.data(), ::strnlen(pci.busId.data(), pci.busId.size())});
           }
         }
         if (s.max_clock_info != nullptr) {
@@ -240,7 +242,7 @@ Session& session() {
   return loaded;
 }
 
-std::string normalize_pci_bus_id(const char* raw) {
+std::string normalize_pci_bus_id(std::string_view raw) {
   std::string out(raw);
 
   if (out.size() >= 16 && out.rfind("0000", 0) == 0 && out[8] == ':') {
@@ -389,14 +391,15 @@ Metric<std::vector<GpuProcessSample>> nvml_gpu_processes() {
       if (s.device_name(device, name.data(), static_cast<unsigned int>(name.size())) ==
               kNvmlSuccess &&
           name[0] != '\0') {
-        gpu_name = name.data();
+        gpu_name = std::string{name.data(), ::strnlen(name.data(), name.size())};
       }
     }
     std::string pci_slot;
     if (s.pci_info != nullptr) {
       NvmlPciInfo pci{};
       if (s.pci_info(device, &pci) == kNvmlSuccess) {
-        pci_slot = normalize_pci_bus_id(pci.busId.data());
+        pci_slot = normalize_pci_bus_id(
+            std::string_view{pci.busId.data(), ::strnlen(pci.busId.data(), pci.busId.size())});
       }
     }
 

@@ -154,16 +154,28 @@ Result<NetDev> parse_net_dev(std::string_view text) {
     const std::size_t nt = split_ws_fixed(line.substr(colon + 1), storage);
     if (name.empty() || nt < 16) continue;
     const std::span<const std::string_view> t(storage.data(), nt);
+    const auto rx_bytes = parse_u64(t[0]);
+    const auto rx_packets = parse_u64(t[1]);
+    const auto rx_errs = parse_u64(t[2]);
+    const auto rx_drop = parse_u64(t[3]);
+    const auto tx_bytes = parse_u64(t[8]);
+    const auto tx_packets = parse_u64(t[9]);
+    const auto tx_errs = parse_u64(t[10]);
+    const auto tx_drop = parse_u64(t[11]);
+    if (!rx_bytes || !rx_packets || !rx_errs || !rx_drop || !tx_bytes || !tx_packets ||
+        !tx_errs || !tx_drop) {
+      continue;
+    }
     NetIfaceStat s;
     s.name = std::string(name);
-    s.rx_bytes = parse_u64(t[0]).value_or(0);
-    s.rx_packets = parse_u64(t[1]).value_or(0);
-    s.rx_errs = parse_u64(t[2]).value_or(0);
-    s.rx_drop = parse_u64(t[3]).value_or(0);
-    s.tx_bytes = parse_u64(t[8]).value_or(0);
-    s.tx_packets = parse_u64(t[9]).value_or(0);
-    s.tx_errs = parse_u64(t[10]).value_or(0);
-    s.tx_drop = parse_u64(t[11]).value_or(0);
+    s.rx_bytes = *rx_bytes;
+    s.rx_packets = *rx_packets;
+    s.rx_errs = *rx_errs;
+    s.rx_drop = *rx_drop;
+    s.tx_bytes = *tx_bytes;
+    s.tx_packets = *tx_packets;
+    s.tx_errs = *tx_errs;
+    s.tx_drop = *tx_drop;
     out.ifaces.push_back(std::move(s));
   }
   if (out.ifaces.empty()) {
