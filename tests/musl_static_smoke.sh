@@ -22,8 +22,8 @@ docker run --rm --platform "$docker_platform" --security-opt label=disable \
   mkdir -p /tmp/src
   tar -C /src --exclude=./build --exclude=./.git -cf - . | tar -C /tmp/src -xf -
   cd /tmp/src
-  cmake --preset musl-static >/dev/null
-  cmake --build --preset musl-static >/dev/null
+  cmake --preset musl-static > /tmp/cmake-config.log 2>&1 || { cat /tmp/cmake-config.log; exit 1; }
+  cmake --build --preset musl-static > /tmp/cmake-build.log 2>&1 || { cat /tmp/cmake-build.log; exit 1; }
   echo -n "container tests: "
   ./build/musl/triage_tests | tail -1
   ./build/musl/triage --version
