@@ -207,7 +207,8 @@ void apply_last_tasks(Snapshot& s, const Baselines& baselines) {
 
 void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& options,
                        std::chrono::steady_clock::time_point now, bool due, bool details_due,
-                       const Metric<SocketSummary>* shared_sockets) {
+                       const Metric<SocketSummary>* shared_sockets,
+                       const std::stop_token& stop) {
   (void)details_due;
   if (!due) {
     if (baselines.processes) {
@@ -361,6 +362,7 @@ void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& 
 
   for (const auto& record : scan->records) {
     ++summary.total;
+    if ((summary.total & 63) == 0 && stop.stop_requested()) break;
     const auto key = process_key(record.stat);
     ticks_now.insert_or_assign(key, record.stat.utime + record.stat.stime);
 

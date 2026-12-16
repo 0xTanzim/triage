@@ -66,7 +66,7 @@ Sampler::Sampler(SamplerOptions options, CollectFn fn)
   } else {
     const CollectOptions collect_options = options_.collect;
     std::weak_ptr<Shared> weak = shared_;
-    shared_->collect = [collect_options, weak](Baselines& baselines, const std::stop_token&) {
+    shared_->collect = [collect_options, weak](Baselines& baselines, const std::stop_token& stop) {
       if (const auto s = weak.lock()) {
         baselines.collect_connections = s->collect_connections.load(std::memory_order_relaxed);
         baselines.collect_io = s->collect_io.load(std::memory_order_relaxed);
@@ -75,7 +75,7 @@ Sampler::Sampler(SamplerOptions options, CollectFn fn)
         baselines.need_live_ports = s->need_live_ports.load(std::memory_order_relaxed);
         baselines.show_hidden_mounts = s->show_hidden_mounts.load(std::memory_order_relaxed);
       }
-      return collect(collect_options, baselines);
+      return collect(collect_options, baselines, stop);
     };
   }
 }

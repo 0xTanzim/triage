@@ -141,18 +141,6 @@ int run_monitor(const MonitorOptions& options) {
     return 2;
   }
 
-  TerminalGuard guard(STDIN_FILENO, STDOUT_FILENO, caps, false);
-  bool mouse_probe_pending = options.mouse && guard.active();
-  if (mouse_probe_pending) begin_mouse_probe(STDOUT_FILENO);
-  caps.mouse = false;
-
-#ifdef TRIAGE_DEBUG_FAULTS
-
-  if (std::getenv("TRIAGE_TEST_FAIL_AFTER_INIT") != nullptr) {
-    throw std::runtime_error("injected startup failure");
-  }
-#endif
-
   CockpitState state;
   state.theme_index = theme_index_by_name(options.theme);
   const std::size_t history_cap = std::max<std::size_t>(1, options.history_cap);
@@ -186,6 +174,19 @@ int run_monitor(const MonitorOptions& options) {
   const Snapshot empty_snapshot;
 
   Sampler sampler{make_sampler_options(options.interval_ms)};
+
+  std::optional<TerminalGuard> guard;
+  guard.emplace(STDIN_FILENO, STDOUT_FILENO, caps, false);
+  bool mouse_probe_pending = options.mouse && guard->active();
+  if (mouse_probe_pending) begin_mouse_probe(STDOUT_FILENO);
+  caps.mouse = false;
+
+#ifdef TRIAGE_DEBUG_FAULTS
+
+  if (std::getenv("TRIAGE_TEST_FAIL_AFTER_INIT") != nullptr) {
+    throw std::runtime_error("injected startup failure");
+  }
+#endif
   const auto update_demand = [&]() {
     const bool need_live_ports =
         state.workspace == 4 || state.lens == Lens::Ports || state.zoom == PanelId::Ports ||
@@ -501,7 +502,7 @@ int run_monitor(const MonitorOptions& options) {
         mouse_probe_pending = false;
         std::string probe_leftover;
         if (await_mouse_probe(STDIN_FILENO, 50, &probe_leftover)) {
-          guard.enable_mouse();
+          guard->enable_mouse();
           caps.mouse = true;
         }
         if (!probe_leftover.empty()) pending.insert(0, probe_leftover);
@@ -509,6 +510,7 @@ int run_monitor(const MonitorOptions& options) {
     }
   }
 
+  guard.reset();
   sampler.stop();
   return 0;
 }

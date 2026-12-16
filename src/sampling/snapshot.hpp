@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <optional>
 #include <set>
+#include <stop_token>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -519,6 +520,7 @@ std::vector<CoreSample> build_core_samples(const CpuStat& current, const CpuStat
                                            const std::map<int, int>* numa,
                                            const std::set<int>* cpuset, bool cpuset_known);
 
-Snapshot collect(const CollectOptions& options, Baselines& baselines);
+Snapshot collect(const CollectOptions& options, Baselines& baselines,
+                 const std::stop_token& stop = std::stop_token{});
 
 }

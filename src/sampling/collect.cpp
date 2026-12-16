@@ -263,7 +263,8 @@ static void collect_gpus(Snapshot& s, Baselines& baselines,
 
 using namespace collect_internal;
 
-Snapshot collect(const CollectOptions& options, Baselines& baselines) {
+Snapshot collect(const CollectOptions& options, Baselines& baselines,
+                 const std::stop_token& stop) {
   Snapshot snapshot;
   const auto now = std::chrono::steady_clock::now();
   snapshot.at = now;
@@ -312,14 +313,18 @@ Snapshot collect(const CollectOptions& options, Baselines& baselines) {
   collect_memory(snapshot, baselines, options, effective_page_size(options));
   collect_disks(snapshot, baselines, options, seconds);
   collect_network(snapshot, baselines, options, now, seconds);
+  if (stop.stop_requested()) return snapshot;
   std::optional<Metric<SocketSummary>> shared_sockets;
   if (process_due || port_due) {
     shared_sockets = linux_sources::socket_summary(baselines.collect_connections);
   }
   const Metric<SocketSummary>* sockets_ptr =
       shared_sockets.has_value() ? &*shared_sockets : nullptr;
-  collect_processes(snapshot, baselines, options, now, process_due, details_due, sockets_ptr);
+  collect_processes(snapshot, baselines, options, now, process_due, details_due, sockets_ptr,
+                    stop);
+  if (stop.stop_requested()) return snapshot;
   collect_ports(snapshot, baselines, options, now, sockets_ptr);
+  if (stop.stop_requested()) return snapshot;
   if (options.include_sensors) collect_sensors(snapshot, baselines, now, sensor_due);
   attach_core_temps(snapshot);
   snapshot.pressure = linux_sources::pressure();
