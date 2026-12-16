@@ -205,7 +205,11 @@ void collect_ports(Snapshot& s, Baselines& baselines, const CollectOptions& opti
   };
   std::vector<int> desc_stack;
   std::vector<int> desc_seen;
+  std::unordered_map<int, int> descendant_cache;
   const auto descendant_count = [&](int root) {
+    if (const auto cached = descendant_cache.find(root); cached != descendant_cache.end()) {
+      return cached->second;
+    }
     int count = 0;
     desc_stack.clear();
     desc_seen.clear();
@@ -222,8 +226,10 @@ void collect_ports(Snapshot& s, Baselines& baselines, const CollectOptions& opti
         if (child.kernel_thread) continue;
         ++count;
         desc_stack.push_back(child.pid.v);
+        if (count >= 512) break;
       }
     }
+    descendant_cache.emplace(root, count);
     return count;
   };
 

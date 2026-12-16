@@ -161,18 +161,24 @@ std::vector<ProcRow> build_port_rows(const Snapshot& snapshot, const CockpitStat
   const PortLens lens = workspace4 ? state.port_lens : PortLens::Dev;
   const bool search = !state.filter.empty();
   const bool reveal = state.show_hidden;
+  std::unordered_map<int, const ProcessSample*> process_by_pid;
+  if (processes != nullptr) {
+    process_by_pid.reserve(processes->all.size());
+    for (const auto& process : processes->all) {
+      process_by_pid.try_emplace(process.pid.v, &process);
+    }
+  }
   const auto fill_process = [&](ProcRow& row) {
     if (processes == nullptr || row.pid.v <= 0) return;
-    for (const auto& process : processes->all) {
-      if (process.pid.v != row.pid.v) continue;
-      if (row.starttime != 0 && process.starttime != row.starttime) continue;
-      row.state = process.state_char;
-      row.cpu = process.cpu_percent;
-      row.mem = process.rss;
-      if (row.user.empty()) row.user = process.user;
-      if (shared_str(row.container).empty()) row.container = process.container;
-      return;
-    }
+    const auto it = process_by_pid.find(row.pid.v);
+    if (it == process_by_pid.end()) return;
+    const ProcessSample& process = *it->second;
+    if (row.starttime != 0 && process.starttime != row.starttime) return;
+    row.state = process.state_char;
+    row.cpu = process.cpu_percent;
+    row.mem = process.rss;
+    if (row.user.empty()) row.user = process.user;
+    if (shared_str(row.container).empty()) row.container = process.container;
   };
   const auto append = [&](const PortSample& port) {
     ProcRow row;
