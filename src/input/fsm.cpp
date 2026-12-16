@@ -46,7 +46,7 @@ void handle_char(CockpitState& state, char key, const Snapshot* shown, const Coc
     } else if (byte == 21) {
       state.filter.clear();
     } else if (byte >= 0x20 && byte < 0x7f) {
-      state.filter.push_back(key);
+      if (state.filter.size() < 256) state.filter.push_back(key);
     }
     result.redraw = true;
     return;
@@ -68,7 +68,7 @@ void handle_char(CockpitState& state, char key, const Snapshot* shown, const Coc
       if (!state.palette_query.empty()) state.palette_query.pop_back();
       state.palette_index = 0;
     } else if (byte >= 0x20 && byte < 0x7f) {
-      state.palette_query.push_back(key);
+      if (state.palette_query.size() < 256) state.palette_query.push_back(key);
       state.palette_index = 0;
     }
     result.redraw = true;
@@ -77,9 +77,9 @@ void handle_char(CockpitState& state, char key, const Snapshot* shown, const Coc
 
   if (state.help) {
     switch (key) {
-      case 'j': state.overlay_scroll = std::max(0, state.overlay_scroll + 1); break;
+      case 'j': state.overlay_scroll = std::max(0, std::min(state.overlay_scroll + 1, 100000)); break;
       case 'k': state.overlay_scroll = std::max(0, state.overlay_scroll - 1); break;
-      case 'd': state.overlay_scroll += kPageRows; break;
+      case 'd': state.overlay_scroll = std::min(state.overlay_scroll + kPageRows, 100000); break;
       case 'u': state.overlay_scroll = std::max(0, state.overlay_scroll - kPageRows); break;
       case '?': state.help = false; break;
       default: break;
@@ -377,7 +377,7 @@ void handle_char(CockpitState& state, char key, const Snapshot* shown, const Coc
       return;
     case 'd':
       if (state.drawer != Drawer::None) {
-        state.overlay_scroll += kPageRows;
+        state.overlay_scroll = std::min(state.overlay_scroll + kPageRows, 100000);
       } else {
         move_vertical(state, shown, 1, kPageRows);
       }
@@ -422,7 +422,7 @@ void handle_arrow(CockpitState& state, const Snapshot* shown, char code, InputOu
   }
   if (state.help) {
     if (code == 'A') state.overlay_scroll = std::max(0, state.overlay_scroll - 1);
-    if (code == 'B') state.overlay_scroll += 1;
+    if (code == 'B') state.overlay_scroll = std::min(state.overlay_scroll + 1, 100000);
     result.redraw = true;
     return;
   }
@@ -550,7 +550,9 @@ InputOutcome process_cockpit_input(CockpitState& state, std::string& buffer,
         const auto text = std::string_view(buffer).substr(
             i + esc::kPasteStart.size(), end - i - esc::kPasteStart.size());
         for (const char c : text) {
-          if (static_cast<unsigned char>(c) >= 0x20) state.filter.push_back(c);
+          if (static_cast<unsigned char>(c) >= 0x20 && state.filter.size() < 256) {
+            state.filter.push_back(c);
+          }
         }
       }
       i = end + esc::kPasteEnd.size();
