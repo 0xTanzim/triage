@@ -2,7 +2,7 @@
 
 #include <sys/eventfd.h>
 #include <unistd.h>
-#if defined(__linux__)
+#if defined(__linux__) && defined(__GLIBC__)
 #include <malloc.h>
 #endif
 #if defined(__linux__)
@@ -168,7 +168,7 @@ void Sampler::work(std::shared_ptr<Shared> shared, SamplerOptions options, std::
     lock.unlock();
 
     to_free.clear();
-#if defined(__linux__)
+#if defined(__linux__) && defined(__GLIBC__)
     if (++tick_count % 60 == 0) {
       ::malloc_trim(0);
     }
