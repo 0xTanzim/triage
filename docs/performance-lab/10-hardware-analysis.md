@@ -86,6 +86,8 @@ mechanisms modeled above (L1–L5); this lab claims nothing at circuit level.
    ≈43.4M vs ws4 ≈29.0M per 20 s — overview breadth, not ports).
    High-FD, churn, thread, and connection floods were audited in
    `07` §6.8 — linear or pruned, no further experiments queued.
+   Strict algorithmic audit (complexity matrix, justified O(n log n)
+   exceptions) closed in `07` §6.9 / `09` E7.
 3. drgn debuginfo (ddebs pocket) and BCC header compatibility are
    toolchain decisions, not optimizations — tracked in `08`, zero
    budget until approved/updated.

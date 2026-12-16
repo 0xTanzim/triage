@@ -788,6 +788,48 @@ E5), `users` map (bounded by distinct uids), `socket_owner_misses`
 (pruned to current listeners per build), frame reset O(w×h) (bounded
 by terminal size), grouped-row port badge scans (inherent O(tags)).
 
+### 6.9 Strict algorithmic audit — complexity matrix (MEASURED, 2026-12-16)
+
+Re-audit under the O(n) ceiling policy: every sort/search/copy site in
+the hot paths classified by input dimension (p=procs, s=sockets,
+r=rows, t=tags, d=distinct cgroups, g=groups, e=expanded+locked),
+worst-case first. Hash-indexed operations are average-case O(1) —
+worst-case hash degradation is stated, not hidden.
+
+| Case | Location | Original worst-case | Evidence | Disposition |
+|---|---|---|---|---|
+| A1 tag dedupe ×2 sorts | `cockpit_models.cpp` PortList, `collect_processes.cpp` detail.ports | 2·O(t log t) time, O(t) space | MEASURED ws1@18k: 962.2M→929.8M instr/16 s (−3.4%) | KEPT single-sort (numeric+text tie-break, unique) — still O(t log t), comparison-dedupe lower bound; bounded-domain bitset (65,536 slots/group) rejected on space |
+| A2 selection membership | `fsm.cpp` ensure_selection | O(e·p) compares, worst when apps absent | MATHEMATICALLY PROVEN + micro-bench 3.1× (200 apps×3,000 procs, present-case) | KEPT set-indexed O(p+e) avg |
+| A3 grouping expanded lookup | `cockpit_models.cpp` group loop | O(g·e) per snapshot | SOURCE-CONFIRMED (same bench logic) | KEPT set-indexed O(g+e) avg |
+| A4 cgroup cache linear find | `collect_processes.cpp` CgroupCache | O(p·d) string compares per scan | MEASURED micro-bench: 601M compares, 1166 ms→30 ms (39×) at d=2,000 | KEPT hybrid (linear ≤128, hash index beyond; positions survive arena growth) |
+| A5 port-row radix sort | `collect_ports.cpp` order | O(r log r) comparisons | MEASURED A/B @20k rows: radix 2.40–2.58B vs control 2.19–2.63B instr/16 s — inside variance | REVERTED (no gain; scatter+scratch overhead) |
+
+Justified O(n log n) exceptions (ceiling cannot be met without
+semantic change; recorded, not hidden):
+
+- **Display row sort** (`row_less`): full order required — keyboard
+  navigation and selection traverse all rows; top-K truncation would
+  change observable behaviour. O(p log p) worst, measured linear-rate
+  in §6.7 (14.6k instr/proc/scan end-to-end).
+- **Grouping stable_sort by key**: ordered grouping is Ω(n log n) for
+  comparison methods; hash grouping (avg O(n)) rejected — leader
+  tie-breaks by scan order and order-lock stability would need
+  re-proof, and adversarial hash worst-case O(n²) trades a bounded
+  deterministic sort for an unbounded one.
+- **`pid_index`/`child_edges` sorts** (ports build): ordered index for
+  binary-searched descendant walks; ≤~1 ms at 793 procs (§6.8 timing).
+- **Detail/port tag single sorts** (A1): Ω(t log t) comparison bound.
+- Tiny bounded sorts (cores ≤1,024, sensors, GPU procs, panel order):
+  n bounded by hardware/UI constants.
+
+Residual worst-case risks (accepted, documented): hash-flooding
+degradation of average-O(1) maps (`port_counts` ≤131k keys, listening/
+owner maps, ArenaHashMap with load-factor throw) — inputs are
+kernel-generated (pids/inodes/ports), not attacker-crafted strings,
+except comm (≤15 B) and cgroup paths; `users` map grows with distinct
+uids ever seen (bounded by uid space, the only never-pruned map);
+owner-sweep burst (§6.8 #7) one sampler stall per new-listener batch.
+
 ### 6.6 §4 gap closure status
 
 Rate-truth note (Phase 5 independent re-measurement): §6.1's 2.32M/s
@@ -803,7 +845,8 @@ Closed: steady CPU/instructions (item 2, via §6.1), steady alloc rates
 profile (launch-under-strace method), nproc scaling + high-nproc
 attribution + tick-cadence distribution at 3.2k processes + replay
 memory scaling (§6.7), high-socket scaling + quadratic-dedupe fix +
-18k-listener RSS/cadence (§6.7 socket scaling). Still open: precise
+18k-listener RSS/cadence (§6.7 socket scaling), 20-candidate explosion
+audit (§6.8), strict algorithmic audit with complexity matrix (§6.9). Still open: precise
 per-stage timing, per-workspace costs for ws2/ws3 (ws1/ws4 measured
 in §6.7), tail tick latency under pathological load (3.2k processes
 and 18k listeners measured clean), raw LLC events, drgn symbols, BCC
