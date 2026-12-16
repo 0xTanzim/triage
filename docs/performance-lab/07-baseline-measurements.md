@@ -912,6 +912,24 @@ cache growth rates (intern/users) not measured at day scale;
 tree-count/inspect-race findings not independently re-verified
 (verifier scope was the six claims V1–V6 = ADV-01…06 mechanisms).
 
+**Fix phase (same day, commits on the audit branch):** ADV-01 stop-aware
+collect + guard-before-join restore (`a8c5df9`; exit still waits out a
+single in-flight blocking syscall by design); ADV-02 `posix_spawn` +
+3 s reap deadline (`2e08a61`, freeze re-measured at exactly 3.0 s);
+ADV-03 saturating CSI scan (`d81b25e`, UBSan retest clean); ADV-04
+bidi/format predicate extension (`f9a5370`, screen retest: raw U+202E
+0 occurrences); ADV-05 proc-dir retry (`8efcdf0`, shim retest: retry
+succeeds); ADV-06 fd count widened (`32b65b7`, display retest
+`70003/200K`); ADV-07 zombie refusal + honest tree count (`17bbe52`,
+zombie retest: refusal toast, no "Sent"); ADV-08 signalfd-failure clean
+startup exit (same commit). Source-confirmed batch: publish-alloc
+guard, intern/cgroup/username/sensor cache bounds, input caps,
+pidfd RAII, statfs latch reset, NVML init guard, scratch shrink,
+cast hardening (`65a2661`, `32355ae`, `ca97cb1`). Residuals: NVML fix
+untestable on this GPU-less host (code-reviewed only); day-scale
+growth rates still unmeasured; §6.11 items B1–B8 below are thereby
+implemented except the long-window trend measurements.
+
 ### 6.11 Optimization backlog (handoff — no fixes in this phase)
 
 | Pri | Finding | Recommended design | Regression/benchmark gate |
