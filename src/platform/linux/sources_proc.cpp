@@ -295,6 +295,9 @@ Metric<ProcessIo> process_io(Pid pid) {
     }
     if (more == 0) break;
     scratch.append(tail.data(), static_cast<std::size_t>(more));
+    if (scratch.size() > 65536) {
+      return Metric<ProcessIo>::absent(Availability::ParseFailure, kPidIo);
+    }
   }
   return metric_from(parsers::parse_proc_pid_io(scratch), kPidIo);
 }

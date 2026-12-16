@@ -88,7 +88,9 @@ Result<CpuStat> parse_proc_stat(std::string_view text) {
       if (!numeric) continue;
       CoreTimes core;
       const auto idx = parse_u64(key.substr(3));
-      if (!idx) return fail(Availability::ParseFailure, kProcStat, "bad cpu index");
+      if (!idx || *idx > static_cast<std::uint64_t>(std::numeric_limits<int>::max())) {
+        return fail(Availability::ParseFailure, kProcStat, "bad cpu index");
+      }
       core.index = static_cast<int>(*idx);
       if (!parse_cpu_fields(t, 1, core.times)) {
         return fail(Availability::ParseFailure, kProcStat, "bad per-core cpu line");

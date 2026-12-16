@@ -131,7 +131,9 @@ Result<CpuInfo> parse_cpuinfo(std::string_view text) {
     const auto value = trim(line.substr(colon + 1));
     if (key == "processor") {
       const auto index = parse_u64(value);
-      if (!index) return fail(Availability::ParseFailure, kCpuInfo, "bad processor index");
+      if (!index || *index > static_cast<std::uint64_t>(std::numeric_limits<int>::max())) {
+        return fail(Availability::ParseFailure, kCpuInfo, "bad processor index");
+      }
       finish_block();
       current.index = static_cast<int>(*index);
       in_block = true;
