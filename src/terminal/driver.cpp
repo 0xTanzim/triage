@@ -1,12 +1,17 @@
+#define _GNU_SOURCE
 #include "terminal/driver.hpp"
 
 #include <fcntl.h>
+#include <signal.h>
+#include <spawn.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <array>
 #include <cerrno>
 #include <charconv>
+#include <chrono>
 #include <cstddef>
 #include <cstdlib>
 #include <span>
@@ -192,31 +197,41 @@ namespace {
 bool run_clipboard_helper(std::span<char* const> argv, std::string_view text) {
   std::array<int, 2> pipefd{-1, -1};
   if (pipe2(pipefd.data(), O_CLOEXEC) != 0) return false;
-  const pid_t pid = fork();
-  if (pid < 0) {
+  posix_spawn_file_actions_t actions;
+  if (posix_spawn_file_actions_init(&actions) != 0) {
     ::close(pipefd[0]);
     ::close(pipefd[1]);
     return false;
   }
-  if (pid == 0) {
-    ::dup2(pipefd[0], STDIN_FILENO);
-    ::close(pipefd[0]);
-    ::close(pipefd[1]);
-    const int devnull = ::open("/dev/null", O_WRONLY | O_CLOEXEC);
-    if (devnull >= 0) {
-      ::dup2(devnull, STDOUT_FILENO);
-      ::dup2(devnull, STDERR_FILENO);
-      if (devnull > STDERR_FILENO) ::close(devnull);
-    }
-    ::execvp(argv[0], argv.data());
-    ::_exit(127);
-  }
+  posix_spawn_file_actions_adddup2(&actions, pipefd[0], STDIN_FILENO);
+  posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0);
+  posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
+  posix_spawn_file_actions_addclose(&actions, pipefd[0]);
+  posix_spawn_file_actions_addclose(&actions, pipefd[1]);
+  pid_t pid = 0;
+  const int spawn_rc = posix_spawnp(&pid, argv[0], &actions, nullptr, argv.data(), environ);
+  posix_spawn_file_actions_destroy(&actions);
   ::close(pipefd[0]);
+  if (spawn_rc != 0) {
+    ::close(pipefd[1]);
+    return false;
+  }
   const bool wrote = write_all(pipefd[1], text);
   ::close(pipefd[1]);
   int status = 0;
-  while (::waitpid(pid, &status, 0) < 0) {
-    if (errno != EINTR) return false;
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds{3000};
+  while (true) {
+    const pid_t waited = ::waitpid(pid, &status, WNOHANG);
+    if (waited == pid) break;
+    if (waited < 0 && errno != EINTR) return false;
+    if (std::chrono::steady_clock::now() >= deadline) {
+      ::kill(pid, SIGKILL);
+      while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+      }
+      return false;
+    }
+    const timespec pause{0, 10'000'000};
+    ::nanosleep(&pause, nullptr);
   }
   return wrote && WIFEXITED(status) && WEXITSTATUS(status) == 0;
 }

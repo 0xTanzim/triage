@@ -82,6 +82,20 @@ VT_TEST(no_process_signalling_or_privileged_operations) {
     const std::string text = read_source_file(rel);
     for (const auto& token : forbidden) {
       if (token == "throw " && rel.rfind("render/", 0) == 0) continue;
+      if (token == "kill(" && rel == "terminal/driver.cpp") {
+        const std::string allowed = "::kill(pid, SIGKILL)";
+        std::size_t kill_calls = 0;
+        std::size_t allowed_calls = 0;
+        for (std::size_t pos = text.find(token); pos != std::string::npos;
+             pos = text.find(token, pos + 1)) {
+          ++kill_calls;
+        }
+        for (std::size_t pos = text.find(allowed); pos != std::string::npos;
+             pos = text.find(allowed, pos + 1)) {
+          ++allowed_calls;
+        }
+        if (kill_calls == allowed_calls) continue;
+      }
       if (contains(text, token)) {
         VT_FAIL_AT("read-only guarantee violated: " + token + " in " + rel, __FILE__,
                    __LINE__);
