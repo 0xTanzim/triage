@@ -141,7 +141,7 @@ struct ProcessLimits {
 };
 
 struct ProcessFds {
-  int count{0};
+  std::uint64_t count{0};
   std::vector<std::uint64_t> socket_inodes;
   std::vector<int> drm_fds;
 };

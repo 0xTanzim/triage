@@ -443,7 +443,8 @@ void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& 
         if (const auto fds = linux_sources::process_fds(
                 record.stat.pid, baselines.collect_gpu_processes, collect_sockets);
             fds.available()) {
-          detail.fds = fds->count;
+          detail.fds = static_cast<int>(std::min<std::uint64_t>(
+              fds->count, static_cast<std::uint64_t>(std::numeric_limits<int>::max())));
           if (baselines.collect_gpu_processes) detail.drm_fds = fds->drm_fds;
           if (collect_sockets) {
             detail.ports.clear();
