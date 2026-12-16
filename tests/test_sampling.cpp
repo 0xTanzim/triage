@@ -16,6 +16,7 @@
 #include "app/history.hpp"
 #include "sampling/arena.hpp"
 #include "sampling/collect_internal.hpp"
+#include "sampling/footprint.hpp"
 #include "sampling/rates.hpp"
 #include "sampling/sampler.hpp"
 
@@ -579,27 +580,85 @@ VT_TEST(snapshot_ring_cap_eviction_and_replay_clamp) {
   SnapshotRing<int> ring{3};
   VT_CHECK(ring.empty());
   VT_CHECK(ring.from_back(0) == nullptr);
-  VT_CHECK(ring.push(snap(1)) == nullptr);
-  VT_CHECK(ring.push(snap(2)) == nullptr);
-  VT_CHECK(ring.push(snap(3)) == nullptr);
+  VT_CHECK(ring.push(snap(1)).empty());
+  VT_CHECK(ring.push(snap(2)).empty());
+  VT_CHECK(ring.push(snap(3)).empty());
   VT_CHECK_EQ(ring.size(), std::size_t{3});
   const auto evicted = ring.push(snap(4));
-  VT_CHECK(evicted != nullptr && *evicted == 1);
+  VT_CHECK_EQ(evicted.size(), std::size_t{1});
+  VT_CHECK(evicted.front() != nullptr && *evicted.front() == 1);
   VT_CHECK_EQ(ring.size(), std::size_t{3});
   VT_CHECK(*ring.from_back(0) == 4);
   VT_CHECK(*ring.from_back(2) == 2);
   VT_CHECK(*ring.from_back(999) == 2);
   const auto evicted2 = ring.push(snap(5));
-  VT_CHECK(evicted2 != nullptr && *evicted2 == 2);
+  VT_CHECK_EQ(evicted2.size(), std::size_t{1});
+  VT_CHECK(evicted2.front() != nullptr && *evicted2.front() == 2);
   VT_CHECK(*ring.from_back(999) == 3);
 
   SnapshotRing<int> zero{0};
   VT_CHECK_EQ(zero.capacity(), std::size_t{1});
-  VT_CHECK(zero.push(snap(7)) == nullptr);
+  VT_CHECK(zero.push(snap(7)).empty());
   const auto evicted3 = zero.push(snap(8));
-  VT_CHECK(evicted3 != nullptr && *evicted3 == 7);
+  VT_CHECK_EQ(evicted3.size(), std::size_t{1});
+  VT_CHECK(evicted3.front() != nullptr && *evicted3.front() == 7);
   VT_CHECK_EQ(zero.size(), std::size_t{1});
   VT_CHECK(*zero.from_back(5) == 8);
+}
+
+VT_TEST(snapshot_ring_byte_budget_evicts_oldest_and_keeps_newest) {
+  const auto snap = [](int v) { return std::make_shared<const int>(v); };
+  SnapshotRing<int> ring{10, 100};
+  VT_CHECK(ring.push(snap(1), 60).empty());
+  VT_CHECK_EQ(ring.retained_bytes(), std::size_t{60});
+  const auto first = ring.push(snap(2), 60);
+  VT_CHECK_EQ(first.size(), std::size_t{1});
+  VT_CHECK(first.front() != nullptr && *first.front() == 1);
+  VT_CHECK_EQ(ring.retained_bytes(), std::size_t{60});
+  VT_CHECK_EQ(ring.size(), std::size_t{1});
+  VT_CHECK(*ring.from_back(0) == 2);
+
+  const auto over = ring.push(snap(3), 500);
+  VT_CHECK_EQ(over.size(), std::size_t{1});
+  VT_CHECK(over.front() != nullptr && *over.front() == 2);
+  VT_CHECK_EQ(ring.size(), std::size_t{1});
+  VT_CHECK_EQ(ring.retained_bytes(), std::size_t{500});
+  VT_CHECK(*ring.from_back(0) == 3);
+  VT_CHECK(*ring.from_back(99) == 3);
+
+  SnapshotRing<int> cap_first{2, 1000};
+  VT_CHECK(cap_first.push(snap(1), 10).empty());
+  VT_CHECK(cap_first.push(snap(2), 10).empty());
+  const auto third = cap_first.push(snap(3), 10);
+  VT_CHECK_EQ(third.size(), std::size_t{1});
+  VT_CHECK(third.front() != nullptr && *third.front() == 1);
+  VT_CHECK_EQ(cap_first.retained_bytes(), std::size_t{20});
+  VT_CHECK_EQ(cap_first.size(), std::size_t{2});
+}
+
+VT_TEST(snapshot_footprint_counts_process_and_port_storage) {
+  Snapshot empty;
+  const std::size_t base = footprint_bytes(empty);
+  VT_CHECK(base >= sizeof(Snapshot));
+
+  Snapshot loaded;
+  ProcessSummary summary;
+  summary.all.resize(1000);
+  summary.all.front().name = std::string(64, 'x');
+  loaded.processes = Metric<std::shared_ptr<const ProcessSummary>>::ok(
+      std::make_shared<const ProcessSummary>(std::move(summary)), SourceId{"/proc"});
+  const std::size_t with_processes = footprint_bytes(loaded);
+  VT_CHECK(with_processes >= base + 1000 * sizeof(ProcessSample) + 64);
+  VT_CHECK(with_processes <= base + sizeof(ProcessSummary) + 1000 * sizeof(ProcessSample) + 128);
+
+  Snapshot ported;
+  std::vector<PortSample> ports(3);
+  ports.front().cmdline = std::string(4096, 'c');
+  ported.ports = Metric<std::vector<PortSample>>::ok(std::move(ports), SourceId{"/proc/net/tcp"});
+  const std::size_t with_ports = footprint_bytes(ported);
+  VT_CHECK(with_ports >= base + 3 * sizeof(PortSample) + 4096);
+  VT_CHECK(with_ports <= base + 3 * sizeof(PortSample) + 8192);
+  VT_CHECK(with_ports > base);
 }
 
 VT_TEST(sampler_stale_clears_after_fast_collect_and_retire_null_is_noop) {

@@ -32,6 +32,7 @@
 #include "render/cockpit.hpp"
 #include "render/frame.hpp"
 #include "render/theme.hpp"
+#include "sampling/footprint.hpp"
 #include "sampling/sampler.hpp"
 #include "terminal/capabilities.hpp"
 #include "terminal/driver.hpp"
@@ -116,6 +117,8 @@ std::string stale_age(std::optional<std::chrono::steady_clock::time_point>& sinc
       std::chrono::duration_cast<std::chrono::seconds>(now - *since));
 }
 
+constexpr std::size_t kHistoryByteBudget = 96U << 20;
+
 }
 
 int run_monitor(const MonitorOptions& options) {
@@ -152,7 +155,7 @@ int run_monitor(const MonitorOptions& options) {
   History net_rx_history{history_cap};
   History net_tx_history{history_cap};
 
-  SnapshotRing<Snapshot> history{history_cap};
+  SnapshotRing<Snapshot> history{history_cap, kHistoryByteBudget};
   std::shared_ptr<const Snapshot> live;
   std::shared_ptr<const Snapshot> shown;
   std::shared_ptr<const Snapshot> baseline_snapshot;
@@ -283,7 +286,9 @@ int run_monitor(const MonitorOptions& options) {
 
     if (auto latest = sampler.latest(); latest != nullptr && latest != live) {
       live = std::move(latest);
-      if (auto evicted = history.push(live)) sampler.retire(std::move(evicted));
+      if (auto evicted = history.push(live, footprint_bytes(*live)); !evicted.empty()) {
+        for (auto& old : evicted) sampler.retire(std::move(old));
+      }
       if (!state.paused && !state.replay) {
         shown = live;
         ensure_core_selection(state, *shown);
