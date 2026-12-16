@@ -584,15 +584,18 @@ std::vector<ProcRow> build_process_rows(const Snapshot& snapshot, const CockpitS
         }
       }
     }
+    std::unordered_set<std::string_view> expanded_keys;
+    if (!state.expanded_apps.empty()) {
+      expanded_keys.reserve(state.expanded_apps.size());
+      for (const auto& app : state.expanded_apps) expanded_keys.insert(app);
+    }
     for (auto& group : groups) {
       group.row.fd_grouped = group.member_count > 1;
       group.row.worst_fd_ratio = group.worst_fd_ratio;
       group.row.has_children =
           (state.lens == Lens::Apps || state.lens == Lens::Services) && group.member_count > 1;
       group.row.expanded =
-          group.row.has_children &&
-          std::find(state.expanded_apps.begin(), state.expanded_apps.end(), group.row.name) !=
-              state.expanded_apps.end();
+          group.row.has_children && expanded_keys.contains(std::string_view(group.row.name));
     }
     std::vector<std::pair<std::string, bool>> group_meta;
     group_meta.reserve(groups.size());

@@ -7,6 +7,7 @@
 #include <format>
 #include <optional>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #include "core/diagnostics.hpp"
@@ -667,20 +668,22 @@ void ensure_selection(CockpitState& state, const Snapshot& snapshot, CockpitMode
   if (snapshot.processes.available()) {
     const auto& all = (*snapshot.processes)->all;
     if (!state.expanded_apps.empty()) {
+      std::unordered_set<std::string_view> visible;
+      visible.reserve(all.size());
+      for (const auto& p : all) {
+        visible.insert(p.name);
+        visible.insert(shared_str(p.service));
+        visible.insert(shared_str(p.container));
+      }
       std::erase_if(state.expanded_apps, [&](const std::string& app) {
-        for (const auto& p : all) {
-          if (p.name == app || shared_str(p.service) == app || shared_str(p.container) == app) return false;
-        }
-        return true;
+        return !visible.contains(std::string_view(app));
       });
     }
     if (!state.locked_order.empty()) {
-      std::erase_if(state.locked_order, [&](Pid pid) {
-        for (const auto& p : all) {
-          if (p.pid.v == pid.v) return false;
-        }
-        return true;
-      });
+      std::unordered_set<int> pids;
+      pids.reserve(all.size());
+      for (const auto& p : all) pids.insert(p.pid.v);
+      std::erase_if(state.locked_order, [&](Pid pid) { return !pids.contains(pid.v); });
     }
   }
   if (state.focus == PanelId::Gpu) {
