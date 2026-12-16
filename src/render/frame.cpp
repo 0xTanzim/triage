@@ -81,7 +81,13 @@ void Frame::put_text(int x, int y, std::string_view text, Style style) {
   while (i < text.size()) {
     const Utf8Unit unit = decode_at(text, i);
     const std::size_t bytes = unit.valid ? unit.bytes : 1;
-    const bool control = unit.valid && (unit.cp < 0x20 || (unit.cp >= 0x7f && unit.cp < 0xa0));
+    const bool control =
+        unit.valid && (unit.cp < 0x20 || (unit.cp >= 0x7f && unit.cp < 0xa0) ||
+                       (unit.cp >= 0x202A && unit.cp <= 0x202E) ||
+                       (unit.cp >= 0x2066 && unit.cp <= 0x2069) ||
+                       (unit.cp >= 0x2060 && unit.cp <= 0x2064) || unit.cp == 0x200E ||
+                       unit.cp == 0x200F || unit.cp == 0x061C || unit.cp == 0xFEFF ||
+                       unit.cp == 0x00AD);
     const int cell_width = control ? 1 : (unit.valid ? cp_width(unit.cp) : 1);
 
     if (cell_width == 0) {
