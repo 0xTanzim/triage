@@ -178,6 +178,24 @@ bounded (items 6–20 in `07` §6.8; churn and thread floods measured
 clear). Verification: 328 tests dev, pty smoke via suite runs in
 E5; strict/sanitizer re-runs recorded with this commit.
 
+## E7 — Strict algorithmic audit (O(n) ceiling): three kept, one reverted
+
+Full matrix: `07` §6.9. Cases, in order:
+
+| Case | Original → optimized (worst-case) | Evidence | Decision |
+|---|---|---|---|
+| A1 double-sort tag dedupe | 2·O(t log t) → O(t log t) | MEASURED −3.4% @18k ws1 (962.2M→929.8M/16 s, 2 runs/arm) | KEPT |
+| A2/A3 set membership (selection + grouping) | O(e·p), O(g·e) → O(p+e), O(g+e) avg | PROVEN + micro-bench 3.1× (200×3,000) | KEPT |
+| A4 cgroup cache index | O(p·d) compares → O(p) avg beyond 128 distinct | MEASURED micro-bench 39× @d=2,000 | KEPT |
+| A5 port-row radix sort | O(r log r) → O(r) key order | MEASURED A/B @20k rows: inside variance, no gain | REVERTED |
+
+Justified ceiling exceptions (display sort for navigation semantics,
+ordered grouping, pid-index sorts, tiny bounded sorts) are recorded
+in `07` §6.9 with reasons — not silently accepted. Hash-indexed
+worst cases (flooding) are likewise documented residuals; inputs are
+kernel-generated. Verification: 328 tests dev/strict/ASan/UBSan/TSan
+plus pty smoke and musl-container build re-run with this batch.
+
 ## Standing conclusions
 
 - Steady marginal churn ≈287 allocs / 53 temporaries / 363 kB per tick

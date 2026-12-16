@@ -305,7 +305,15 @@ void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& 
     CgroupEntry* entries{nullptr};
     std::size_t count{0};
     std::size_t capacity{0};
-    const CgroupInfo* find(std::string_view key) const {
+    std::unordered_map<std::string_view, std::size_t> index;
+    bool indexed{false};
+    enum : std::size_t { kIndexThreshold = 128 };
+
+    [[nodiscard]] const CgroupInfo* find(std::string_view key) const {
+      if (indexed) {
+        const auto it = index.find(key);
+        return it == index.end() ? nullptr : &entries[it->second].info;
+      }
       for (std::size_t i = 0; i < count; ++i) {
         if (entries[i].key == key) return &entries[i].info;
       }
@@ -319,10 +327,18 @@ void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& 
         entries = grown;
         capacity = next;
       }
-      entries[count++] = CgroupEntry{key, info};
+      entries[count] = CgroupEntry{key, info};
+      if (indexed) {
+        index.emplace(key, count);
+      } else if (count + 1 == kIndexThreshold) {
+        index.reserve(kIndexThreshold * 2);
+        for (std::size_t i = 0; i <= count; ++i) index.emplace(entries[i].key, i);
+        indexed = true;
+      }
+      ++count;
     }
   };
-  CgroupCache cgroup_cache{baselines.scratch};
+  CgroupCache cgroup_cache{baselines.scratch, nullptr, 0, 0, {}, false};
   bool ports_dirty = false;
 
   ProcessSummary summary;
@@ -438,15 +454,14 @@ void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& 
               detail.ports.push_back(":" + std::to_string(port->port));
               detail.socket_inodes.push_back(inode);
             }
-            std::sort(detail.ports.begin(), detail.ports.end());
-            detail.ports.erase(std::unique(detail.ports.begin(), detail.ports.end()),
-                               detail.ports.end());
             std::sort(detail.ports.begin(), detail.ports.end(),
                       [](std::string_view a, std::string_view b) {
                         const auto pa = parse_port_tag(a);
                         const auto pb = parse_port_tag(b);
                         return pa != pb ? pa < pb : a < b;
                       });
+            detail.ports.erase(std::unique(detail.ports.begin(), detail.ports.end()),
+                               detail.ports.end());
           }
         } else {
           detail.fds.reset();

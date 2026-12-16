@@ -453,7 +453,11 @@ std::vector<ProcRow> build_process_rows(const Snapshot& snapshot, const CockpitS
         entries[count++] = tag;
       }
       void dedupe() {
-        std::sort(entries, entries + count);
+        std::sort(entries, entries + count, [](std::string_view a, std::string_view b) {
+          const auto pa = parse_port_tag(a);
+          const auto pb = parse_port_tag(b);
+          return pa != pb ? pa < pb : a < b;
+        });
         count = static_cast<std::size_t>(std::unique(entries, entries + count) - entries);
       }
       [[nodiscard]] std::span<const std::string_view> span() const { return {entries, count}; }
@@ -553,14 +557,6 @@ std::vector<ProcRow> build_process_rows(const Snapshot& snapshot, const CockpitS
     }
     for (auto& group : groups) {
       group.all_ports.dedupe();
-      if (group.all_ports.size() > 1) {
-        const auto ports = group.all_ports.mutable_span();
-        std::sort(ports.begin(), ports.end(), [](std::string_view a, std::string_view b) {
-          const auto pa = parse_port_tag(a);
-          const auto pb = parse_port_tag(b);
-          return pa != pb ? pa < pb : a < b;
-        });
-      }
       group.row.port = visible_port_badge(group.all_ports.span());
     }
 
@@ -588,15 +584,18 @@ std::vector<ProcRow> build_process_rows(const Snapshot& snapshot, const CockpitS
         }
       }
     }
+    std::unordered_set<std::string_view> expanded_keys;
+    if (!state.expanded_apps.empty()) {
+      expanded_keys.reserve(state.expanded_apps.size());
+      for (const auto& app : state.expanded_apps) expanded_keys.insert(app);
+    }
     for (auto& group : groups) {
       group.row.fd_grouped = group.member_count > 1;
       group.row.worst_fd_ratio = group.worst_fd_ratio;
       group.row.has_children =
           (state.lens == Lens::Apps || state.lens == Lens::Services) && group.member_count > 1;
       group.row.expanded =
-          group.row.has_children &&
-          std::find(state.expanded_apps.begin(), state.expanded_apps.end(), group.row.name) !=
-              state.expanded_apps.end();
+          group.row.has_children && expanded_keys.contains(std::string_view(group.row.name));
     }
     std::vector<std::pair<std::string, bool>> group_meta;
     group_meta.reserve(groups.size());
