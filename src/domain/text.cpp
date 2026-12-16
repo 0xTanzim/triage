@@ -124,7 +124,10 @@ std::string sanitize_for_display(std::string_view s) {
       ++i;
       continue;
     }
-    const bool control = u.cp < 0x20 || u.cp == 0x7F || in_range(u.cp, 0x80, 0x9F);
+    const bool control = u.cp < 0x20 || u.cp == 0x7F || in_range(u.cp, 0x80, 0x9F) ||
+                         in_range(u.cp, 0x202A, 0x202E) || in_range(u.cp, 0x2066, 0x2069) ||
+                         in_range(u.cp, 0x2060, 0x2064) || u.cp == 0x200E || u.cp == 0x200F ||
+                         u.cp == 0x061C || u.cp == 0xFEFF || u.cp == 0x00AD;
     if (control) {
       out.push_back('?');
     } else {

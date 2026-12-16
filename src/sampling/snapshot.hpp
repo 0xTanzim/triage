@@ -1,11 +1,13 @@
 #pragma once
 
 #include <chrono>
+#include <limits>
 #include <map>
 #include <memory>
 #include <cstdint>
 #include <optional>
 #include <set>
+#include <stop_token>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -486,7 +488,7 @@ struct Baselines {
     }
     if (it->second.failures == 0) it->second.since = now;
     it->second.why = why;
-    ++it->second.failures;
+    if (it->second.failures < std::numeric_limits<int>::max()) ++it->second.failures;
   }
 
 };
@@ -519,6 +521,7 @@ std::vector<CoreSample> build_core_samples(const CpuStat& current, const CpuStat
                                            const std::map<int, int>* numa,
                                            const std::set<int>* cpuset, bool cpuset_known);
 
-Snapshot collect(const CollectOptions& options, Baselines& baselines);
+Snapshot collect(const CollectOptions& options, Baselines& baselines,
+                 const std::stop_token& stop = std::stop_token{});
 
 }

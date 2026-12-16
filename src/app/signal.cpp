@@ -19,6 +19,7 @@
 #include <flat_set>
 #endif
 
+#include "platform/fd.hpp"
 #include "platform/linux/sources.hpp"
 
 namespace vt {
@@ -26,7 +27,11 @@ namespace {
 
 int pidfd_open_syscall(pid_t pid) {
 #if defined(SYS_pidfd_open)
+#if defined(PIDFD_CLOEXEC)
+  return static_cast<int>(::syscall(SYS_pidfd_open, pid, PIDFD_CLOEXEC));
+#else
   return static_cast<int>(::syscall(SYS_pidfd_open, pid, 0));
+#endif
 #else
   errno = ENOSYS;
   return -1;
@@ -81,22 +86,19 @@ std::expected<void, std::string> send_process_signal(Pid pid,
   }
   const int sig = signal_number(kind);
 
-  const int fd = pidfd_open_syscall(pid.v);
-  if (fd < 0) return std::unexpected(reason_from_errno(errno));
+  platform::UniqueFd fd{pidfd_open_syscall(pid.v)};
+  if (!fd.valid()) return std::unexpected(reason_from_errno(errno));
 
   const auto starttime = linux_sources::process_starttime(pid);
   if (!starttime.available()) {
-    ::close(fd);
     return std::unexpected(std::string("cannot verify the process identity: ") +
                            std::string(to_string(starttime.why())));
   }
   if (*starttime != expected_starttime) {
-    ::close(fd);
     return std::unexpected(std::string("process identity changed; reselect the target"));
   }
-  const int rc = pidfd_send_signal_syscall(fd, sig);
+  const int rc = pidfd_send_signal_syscall(fd.get(), sig);
   const int saved = errno;
-  ::close(fd);
   if (rc < 0) return std::unexpected(reason_from_errno(saved));
   return {};
 }
