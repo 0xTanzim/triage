@@ -438,15 +438,14 @@ void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& 
               detail.ports.push_back(":" + std::to_string(port->port));
               detail.socket_inodes.push_back(inode);
             }
-            std::sort(detail.ports.begin(), detail.ports.end());
-            detail.ports.erase(std::unique(detail.ports.begin(), detail.ports.end()),
-                               detail.ports.end());
             std::sort(detail.ports.begin(), detail.ports.end(),
                       [](std::string_view a, std::string_view b) {
                         const auto pa = parse_port_tag(a);
                         const auto pb = parse_port_tag(b);
                         return pa != pb ? pa < pb : a < b;
                       });
+            detail.ports.erase(std::unique(detail.ports.begin(), detail.ports.end()),
+                               detail.ports.end());
           }
         } else {
           detail.fds.reset();

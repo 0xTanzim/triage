@@ -453,7 +453,11 @@ std::vector<ProcRow> build_process_rows(const Snapshot& snapshot, const CockpitS
         entries[count++] = tag;
       }
       void dedupe() {
-        std::sort(entries, entries + count);
+        std::sort(entries, entries + count, [](std::string_view a, std::string_view b) {
+          const auto pa = parse_port_tag(a);
+          const auto pb = parse_port_tag(b);
+          return pa != pb ? pa < pb : a < b;
+        });
         count = static_cast<std::size_t>(std::unique(entries, entries + count) - entries);
       }
       [[nodiscard]] std::span<const std::string_view> span() const { return {entries, count}; }
@@ -553,14 +557,6 @@ std::vector<ProcRow> build_process_rows(const Snapshot& snapshot, const CockpitS
     }
     for (auto& group : groups) {
       group.all_ports.dedupe();
-      if (group.all_ports.size() > 1) {
-        const auto ports = group.all_ports.mutable_span();
-        std::sort(ports.begin(), ports.end(), [](std::string_view a, std::string_view b) {
-          const auto pa = parse_port_tag(a);
-          const auto pb = parse_port_tag(b);
-          return pa != pb ? pa < pb : a < b;
-        });
-      }
       group.row.port = visible_port_badge(group.all_ports.span());
     }
 
