@@ -42,6 +42,7 @@ constexpr SourceId kSockets{"/proc/net/tcp"};
 
 int proc_dir_fd() {
   thread_local platform::UniqueFd dir = platform::open_proc_dir();
+  if (!dir.valid()) dir = platform::open_proc_dir();
   return dir.get();
 }
 
@@ -357,7 +358,7 @@ Metric<ProcessFds> process_fds(Pid pid, bool collect_drm, bool collect_sockets) 
   while (const dirent* ent = ::readdir(dir)) {
     const std::string_view name(ent->d_name);
     if (name == "." || name == "..") continue;
-    if (out.count < 65535) ++out.count;
+    ++out.count;
     if (!need_readlink) continue;
     if ((!collect_sockets || out.socket_inodes.size() >= 4096) &&
         (!collect_drm || out.drm_fds.size() >= 16)) {
