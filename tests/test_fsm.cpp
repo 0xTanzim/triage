@@ -386,6 +386,19 @@ VT_TEST(fsm_arrows_move_the_focused_panel) {
   VT_CHECK_EQ(d.state.selected_pid.v, 101);
 }
 
+VT_TEST(fsm_csi_numeric_overflow_is_rejected) {
+  Driver d;
+  d.feed("\x1b[999999999999999999999999999999u");
+  VT_CHECK(!d.state.confirm);
+  VT_CHECK_EQ(d.state.workspace, 1);
+  d.feed("\x1b[97;999999999999999999999999999u");
+  VT_CHECK(!d.state.confirm);
+  VT_CHECK_EQ(d.state.workspace, 1);
+  d.feed("\x1b[999999999999999999999999999999~");
+  VT_CHECK(!d.state.confirm);
+  VT_CHECK_EQ(d.state.workspace, 1);
+}
+
 VT_TEST(fsm_mouse_selects_rows_and_sorts_from_the_header) {
   Driver d;
   const CockpitPlan plan = d.plan();

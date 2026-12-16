@@ -580,13 +580,21 @@ InputOutcome process_cockpit_input(CockpitState& state, std::string& buffer,
         while (end < buffer.size() && !(buffer[end] >= 0x40 && buffer[end] <= 0x7e)) ++end;
         if (end >= buffer.size()) break;
         const char code = buffer[end];
-        if (code == '~') {
-          int param = 0;
-          std::size_t p = i + 2;
+        const auto scan_uint = [&](std::size_t& p) {
+          long long value = 0;
+          bool capped = false;
           while (p < end && buffer[p] >= '0' && buffer[p] <= '9') {
-            param = param * 10 + (buffer[p] - '0');
+            if (!capped) {
+              value = value * 10 + (buffer[p] - '0');
+              if (value > 1000000) capped = true;
+            }
             ++p;
           }
+          return capped ? -1 : static_cast<int>(value);
+        };
+        if (code == '~') {
+          std::size_t p = i + 2;
+          const int param = scan_uint(p);
           if (p == end && param == 5) {
             move_vertical(state, shown, -1, kPageRows);
             result.redraw = true;
@@ -596,22 +604,14 @@ InputOutcome process_cockpit_input(CockpitState& state, std::string& buffer,
           }
         } else if (code == 'u') {
 
-          int cp = 0;
           int mod = 1;
           std::size_t p = i + 2;
-          while (p < end && buffer[p] >= '0' && buffer[p] <= '9') {
-            cp = cp * 10 + (buffer[p] - '0');
-            ++p;
-          }
+          const int cp = scan_uint(p);
           if (p < end && buffer[p] == ';') {
             ++p;
-            mod = 0;
-            while (p < end && buffer[p] >= '0' && buffer[p] <= '9') {
-              mod = mod * 10 + (buffer[p] - '0');
-              ++p;
-            }
+            mod = scan_uint(p);
           }
-          if (cp >= 0x20 && cp <= 0x7e) {
+          if (cp >= 0x20 && cp <= 0x7e && mod != -1) {
             char ch = static_cast<char>(cp);
             if (((mod - 1) & 1) != 0 && ch >= 'a' && ch <= 'z') {
               ch = static_cast<char>(ch - 'a' + 'A');
