@@ -16,6 +16,8 @@ modes:
   uprof  --bin B --seconds N                SIGPROF flat-PC sampler (uprof.c)
   smaps  --pid P                            status + smaps_rollup + top regions
   rss    --bin B --seconds N [--interval S] RSS/PSS trend CSV (status+smaps_rollup)
+  record --bin B --seconds N [--skip S] [--event E] [--period P]
+                                            perf record window + flat symbol report
 common: TRIAGE_DISABLE_NVML=1 to disable NVML (state it in reports)
 output: ${TRIAGE_PERF_OUT:-build/perf}/
 EOF
@@ -68,7 +70,14 @@ start_hold() {
   local bin=$1 seconds=$2 pid_file=$3
   shift 3
   need python3
-  python3 "$PTY_HOLD" --seconds "$seconds" --pid-file "$pid_file" "$@" "$bin" &
+  local timing=()
+  if [ -n "${TRIAGE_PERF_TIMING_CSV:-}" ]; then
+    timing=(--timing-csv "$TRIAGE_PERF_TIMING_CSV")
+  fi
+  if [ -n "${TRIAGE_PERF_KEYS:-}" ]; then
+    timing+=(--keys "$TRIAGE_PERF_KEYS" --keys-at "${TRIAGE_PERF_KEYS_AT:-5}")
+  fi
+  python3 "$PTY_HOLD" --seconds "$seconds" --pid-file "$pid_file" "${timing[@]}" "$@" "$bin" &
   HOLD_PID=$!
 }
 
@@ -141,6 +150,48 @@ cmd_stat() {
   kill "$holder" 2>/dev/null || true
   wait "$holder" 2>/dev/null || true
   rm -f "$pid_file"
+}
+
+cmd_record() {
+  local bin="" seconds=30 skip=5 event="cycles:u" period=50000
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --bin) bin=$2; shift 2 ;;
+      --seconds) seconds=$2; shift 2 ;;
+      --skip) skip=$2; shift 2 ;;
+      --event) event=$2; shift 2 ;;
+      --period) period=$2; shift 2 ;;
+      *) usage ;;
+    esac
+  done
+  [ -n "$bin" ] || usage
+  bin="$(abspath "$bin")"
+  need perf
+  local stamp out holder pid_file target
+  stamp="$(date -u +%Y%m%dT%H%M%SZ)"
+  out="$OUT_DIR/record-$stamp"
+  mkdir -p "$out"
+  pid_file="$out/holder.pid"
+  start_hold "$bin" "$((seconds + skip + 3))" "$pid_file"
+  holder=$HOLD_PID
+  target="$(wait_target_pid "$pid_file" "$(basename "$bin")" "$holder")" || {
+    kill "$holder" 2>/dev/null || true
+    exit 1
+  }
+  if [ "$skip" -gt 0 ]; then
+    echo "warm-up skip: ${skip}s before window"
+    sleep "$skip"
+  fi
+  echo "recording pid=$target event=$event period=$period for ${seconds}s -> $out"
+  perf record -o "$out/perf.data" -e "$event" -c "$period" -p "$target" -- sleep "$seconds" \
+    >"$out/record.log" 2>&1 || true
+  kill "$holder" 2>/dev/null || true
+  wait "$holder" 2>/dev/null || true
+  rm -f "$pid_file"
+  perf report -i "$out/perf.data" --stdio --no-children --percent-limit 0.2 -s symbol \
+    >"$out/report.txt" 2>&1 || true
+  echo "report: $out/report.txt"
+  grep -E "^ +[0-9]" "$out/report.txt" | head -40
 }
 
 cmd_ab() {
@@ -433,6 +484,7 @@ case "$cmd" in
   heap) cmd_heap "$@" ;;
   uprof) cmd_uprof "$@" ;;
   rss) cmd_rss "$@" ;;
+  record) cmd_record "$@" ;;
   smaps) cmd_smaps "$@" ;;
   *) usage ;;
 esac

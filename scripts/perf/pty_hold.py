@@ -24,6 +24,18 @@ def main() -> int:
     parser.add_argument("--rows", type=int, default=int(os.environ.get("TRIAGE_PERF_ROWS", "54")))
     parser.add_argument("--cols", type=int, default=int(os.environ.get("TRIAGE_PERF_COLS", "180")))
     parser.add_argument(
+        "--timing-csv",
+        default="",
+        help="Append read_time_epoch_s,chunk_bytes to this CSV (tick cadence)",
+    )
+    parser.add_argument("--keys", default="", help="Literal key bytes to send to the child")
+    parser.add_argument(
+        "--keys-at",
+        type=float,
+        default=5.0,
+        help="Send --keys this many seconds after start",
+    )
+    parser.add_argument(
         "--pid-file",
         default="",
         help="Write the child (target) PID here so profilers can attach to it",
@@ -59,16 +71,33 @@ def main() -> int:
         with open(ns.pid_file, "w", encoding="utf-8") as fh:
             fh.write(f"{pid}\n")
 
+    timing = None
+    if ns.timing_csv:
+        existing = os.path.exists(ns.timing_csv) and os.path.getsize(ns.timing_csv) > 0
+        timing = open(ns.timing_csv, "a", encoding="utf-8")
+        if not existing:
+            timing.write("t_epoch_s,chunk_bytes\n")
     deadline = time.time() + ns.seconds
+    started = time.time()
+    keys_sent = not ns.keys
     child_status: int | None = None
     try:
         while time.time() < deadline:
-            ready, _, _ = select.select([fd], [], [], 0.5)
+            if not keys_sent and time.time() - started >= ns.keys_at:
+                try:
+                    os.write(fd, ns.keys.encode())
+                    keys_sent = True
+                except OSError:
+                    keys_sent = True
+            ready, _, _ = select.select([fd], [], [], 0.05)
             if ready:
                 try:
-                    os.read(fd, 65536)
+                    chunk = os.read(fd, 65536)
                 except OSError:
                     break
+                if timing is not None and chunk:
+                    timing.write(f"{time.time():.6f},{len(chunk)}\n")
+                    timing.flush()
             try:
                 wpid, status = os.waitpid(pid, os.WNOHANG)
             except ChildProcessError:
@@ -78,6 +107,8 @@ def main() -> int:
                 child_status = status
                 break
     finally:
+        if timing is not None:
+            timing.close()
         if child_status is None:
             if ns.notify_usr1:
                 try:
