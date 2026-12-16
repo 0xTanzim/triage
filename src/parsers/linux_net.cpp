@@ -244,6 +244,7 @@ Result<std::vector<TcpSocket>> parse_proc_net_sockets(std::string_view text, boo
     return fail(Availability::ParseFailure, id, "input too large");
   }
   std::vector<TcpSocket> out;
+  out.reserve(std::min<std::size_t>(text.size() / 128 + 1, 65536));
   bool saw_header = false;
   for_each_line(text, [&](std::string_view line) {
     std::array<std::string_view, 12> t{};
@@ -281,6 +282,8 @@ Result<bool> parse_proc_net_sockets_summary(std::string_view text, bool udp, boo
   if (text.size() > kMaxSocketBytes) {
     return fail(Availability::ParseFailure, id, "input too large");
   }
+  out.sockets.reserve(
+      out.sockets.size() + std::min<std::size_t>(text.size() / 128 + 1, 65536));
   bool saw_header = false;
   for_each_line(text, [&](std::string_view line) {
     std::array<std::string_view, 10> t{};

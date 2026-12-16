@@ -117,6 +117,43 @@ double counting; 328 suite on dev/strict, ASan/UBSan/TSan, pty smoke
 all green.
 
 
+## E5 — Socket-scale quadratic dedupe + shared port table (KEPT)
+
+Hypothesis tested at 18,008 listeners in one process (`07` §6.7
+socket scaling): the ~165× instruction cliff vs ambient was a
+quadratic, not socket-table parsing volume. Evidence chain: count
+sweep discontinuous between 1k and 3.9k sockets (0.505B → 5.400B per
+20 s) then sublinear — the signature of the 4,096 per-process
+socket-inode cap squared; frame-pointer profiles put ≈61% under
+`build_process_rows` string compares. Three linear-scan dedupes were
+the mechanism: renderer `PortList::add`, sampler detail port-tag
+refresh (`collect_processes`), and owner-sweep appends
+(`collect_ports`). E1's `port_counts` gate is not implicated
+(listening rows never touch `port_counts`) and stays reverted.
+
+Fixes, in measurement order (18k listeners, instructions/20 s):
+
+| Step | ws1 | ws4 | Note |
+|---|---|---|---|
+| pre-fix | 6.79B | 2.95B | cliff |
+| sort+unique dedupe (3 sites) | 1.476B (−78%) | 3.251B | ws4 unchanged: separate driver |
+| shared immutable `PortTable` (`Metric<shared_ptr<const PortTable>>`, baselines + snapshots share one table) | 1.259B (−15%) | 2.604B (−20%) | kills the per-tick 18k-row deep copy (was 12% `memmove` on ws1) |
+| index sort of rows; size-estimate parser reserve; shared-table footprint cache | 1.188B (−6%) | 1.642B (−38%) | direct struct sort was ~9% on ws4; `std::count` reserve scan was 17% on ws1 and was replaced by `size/128` |
+
+Memory: shared-table ws1 RSS ends at 24.4 MB vs pre-fix 130.8 MB at
+35 s (default history); ws4 rebuilds live tables, so the E4 budget
+bounds retention at 109.6 MB by trimming depth. Frame cadence holds
+(p50 998 ms both workspaces; ws4 p95 1,039 ms). The footprint
+estimator still counts the shared table per snapshot (conservative,
+same policy as E4) — the cache only avoids recomputing its bytes for
+the last-seen table, it does not change accounting.
+
+Residuals are diffuse (parse summary, row construction, hash maps,
+malloc) with no remaining quadratic found; further surgery targets
+single-digit percentages of a ~2–3%-of-one-core absolute cost.
+Verification: 328 tests on dev/strict/fallbacks builds, ASan/UBSan/
+TSan 328 each, pty smoke green.
+
 ## Standing conclusions
 
 - Steady marginal churn ≈287 allocs / 53 temporaries / 363 kB per tick
@@ -125,6 +162,7 @@ all green.
 - RSS plateaus after warm-up (`07` §6.3): retention/fragmentation is
   not a live problem at minute scale; slower drift remains bounded
   only by longer trends (extend the §6.3 sampler when needed).
-- Next justified targets require firmer attribution (`10` §Phase 4)
-  or a different workload class (high nproc / high socket count /
-  high FD counts), where the `07` suspects would measurably grow.
+- High-nproc scaling is linear and cadence-clean; high-socket scaling
+  had one real quadratic (E5 dedupes), now fixed, with residuals
+  diffuse. Remaining justified targets need a new workload class
+  (high FD counts, churn) or firmer attribution (`10` §Phase 4).

@@ -600,10 +600,9 @@ VT_TEST(cockpit_tree_renders_branch_connectors) {
 
 VT_TEST(cockpit_ports_lens_renders_socket_ownership) {
   Snapshot s = fake_snapshot();
-  s.ports = Metric<std::vector<PortSample>>::ok(
+  s.ports = fake_ports(
       {port_sample(8080, Pid{101}, 1000, "alpha", "tester"),
-       port_sample(3000, Pid{}, 0, "root (perm)", "root", false, false)},
-      kFakeSource);
+       port_sample(3000, Pid{}, 0, "root (perm)", "root", false, false)});
   CockpitState state = fake_state();
   state.workspace = 2;
   state.lens = Lens::Ports;
@@ -621,10 +620,9 @@ VT_TEST(cockpit_ports_lens_renders_socket_ownership) {
 
 VT_TEST(cockpit_port_table_shows_tcp_and_udp_separately) {
   Snapshot s = fake_snapshot();
-  s.ports = Metric<std::vector<PortSample>>::ok(
+  s.ports = fake_ports(
       {port_sample(53, Pid{}, 0, "root (perm)", "root", false, false),
-       port_sample(53, Pid{}, 0, "root (perm)", "root", true, false)},
-      kFakeSource);
+       port_sample(53, Pid{}, 0, "root (perm)", "root", true, false)});
   CockpitState state = fake_state();
   state.workspace = 2;
   state.lens = Lens::Ports;
@@ -658,7 +656,7 @@ VT_TEST(cockpit_port_lens_dev_exposed_all_and_ifaces) {
   PortSample lan = port_sample(9000, Pid{102}, 1000, "chrome", "tester");
   lan.app = "api";
   lan.bind_address = "192.168.0.101";
-  s.ports = Metric<std::vector<PortSample>>::ok({web, mdns, local, lan}, kFakeSource);
+  s.ports = fake_ports({web, mdns, local, lan});
 
   CockpitState state = fake_state();
   state.workspace = 4;
@@ -728,7 +726,7 @@ VT_TEST(cockpit_multicast_binds_are_not_exposed_services) {
   ssdp.bind_address = "239.255.255.250";
   PortSample ws = port_sample(3702, Pid{102}, 1000, "chrome", "tester");
   ws.bind_address = "ff02::c";
-  s.ports = Metric<std::vector<PortSample>>::ok({ssdp, ws}, kFakeSource);
+  s.ports = fake_ports({ssdp, ws});
   CockpitState state = fake_state();
   state.workspace = 4;
   state.focus = PanelId::Ports;
@@ -743,7 +741,7 @@ VT_TEST(cockpit_port_lens_all_merges_identical_sockets) {
   PortSample first = port_sample(3000, Pid{101}, 1000, "node", "tester");
   first.app = "node";
   PortSample second = first;
-  s.ports = Metric<std::vector<PortSample>>::ok({first, second}, kFakeSource);
+  s.ports = fake_ports({first, second});
   CockpitState state = fake_state();
   state.workspace = 4;
   state.focus = PanelId::Ports;
@@ -773,7 +771,7 @@ VT_TEST(cockpit_inspect_port_owner_shows_workbench_context) {
   web.established = 3;
   web.time_wait = 1;
   web.close_wait = 1;
-  s.ports = Metric<std::vector<PortSample>>::ok({web}, kFakeSource);
+  s.ports = fake_ports({web});
   auto all = (*s.processes)->all;
   all.push_back(process(120, "worker", 0.0, 10, 'S'));
   all.back().ppid = 101;
@@ -1051,7 +1049,7 @@ VT_TEST(cockpit_ports_show_close_wait_badge) {
   p.bind_loopback = true;
   p.established = 2;
   p.close_wait = 3;
-  s.ports = Metric<std::vector<PortSample>>::ok({p}, kFakeSource);
+  s.ports = fake_ports({p});
   CockpitState state = fake_state();
   state.workspace = 4;
   const std::string text = build_cockpit(180, 54, s, state, GlyphMode::Unicode).to_text();

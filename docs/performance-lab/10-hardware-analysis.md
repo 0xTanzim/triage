@@ -56,8 +56,17 @@ this evidence**. This is a measurement result, not an omission.
   in this class was **memory**: the count-only replay ring grew
   unbounded (+580 kB/s at `--history 600`), now capped at 96 MiB
   (`09` E4).
-- **Many-socket hosts** (E1 gate in `09`) — still unmeasured; the
-  next experiment.
+- **Many-socket hosts — measured and fixed (2026-12-16, `07` §6.7
+  socket scaling, `09` E5).** The cliff was real but it was a
+  quadratic dedupe (capped at 4,096² by the per-process fd sweep), not
+  socket-table volume and not E1's `port_counts`. After sort+unique
+  dedupes, a shared immutable port table, an index sort, and a
+  size-estimate parser reserve, 18k listeners cost 1.19B (ws1) /
+  1.64B (ws4) instructions per 20 s — ≈59M/s and ≈82M/s, ~2–3% of one
+  core — with cadence holding at p50 998 ms and RSS bounded by the
+  E4 budget (ws4 109.6 MB at 35 s by depth trim; shared ws1 24.4 MB).
+  Residuals are diffuse parse/build costs; no further surgery clears
+  the significance bar.
 - Counter availability: raw LLC events (`cpu/event=…/`) unprobed;
   Cachegrind remains the hypervisor-independent cache fallback.
 
@@ -71,12 +80,13 @@ mechanisms modeled above (L1–L5); this lab claims nothing at circuit level.
 
 1. Extended RSS trend (≥30 min) to bound slow-leak detection below
    kB/min class (`07` §6.3 caveat) — cheapest open correctness item.
-2. High-socket synthetic workload (one process × 20k listeners) to
-   re-test the E1 gate and the ports path under the class that should
-   make them measurable (`07` §6.7 method; `09` E1).
-3. Per-workspace cost split (pty-driven workspace switching); tail
-   tick cadence at 3.2k processes is already measured clean
-   (`07` §6.7).
+2. Per-workspace cost split for ws2/ws3 (pty-driven workspace
+   switching); ws1/ws4 are measured at ambient and at 18k listeners
+   (`07` §6.7), including the persistent ambient inversion (ws1
+   ≈43.4M vs ws4 ≈29.0M per 20 s — overview breadth, not ports).
+3. New workload classes only if a suspect measurably grows: high FD
+   counts per process (beyond the 4,096 socket cap) and rapid
+   process/port churn (owner-miss sweep retries every 10 s).
 4. drgn debuginfo (ddebs pocket) and BCC header compatibility are
    toolchain decisions, not optimizations — tracked in `08`, zero
    budget until approved/updated.

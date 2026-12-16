@@ -33,7 +33,7 @@ bool critical_process_name(std::string_view name) {
 
 const PortSample* selected_port_sample(const Snapshot& snapshot, const CockpitState& state) {
   if (!snapshot.ports.available()) return nullptr;
-  for (const auto& port : *snapshot.ports) {
+  for (const auto& port : ports_of(snapshot)) {
     if (port.pid.v == state.selected_pid.v && port.port == state.selected_port &&
         port.udp == state.selected_udp) {
       return &port;

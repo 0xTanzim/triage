@@ -679,11 +679,10 @@ VT_TEST(fsm_apps_enter_h_l_expand_and_collapse) {
 
 VT_TEST(fsm_port_rows_are_keyed_by_pid_and_port) {
   Driver d;
-  d.snapshot.ports = Metric<std::vector<PortSample>>::ok(
+  d.snapshot.ports = fake_ports(
       {port_sample(3000, Pid{102}, 1000, "chrome", "tester"),
        port_sample(8080, Pid{101}, 1000, "alpha", "tester"),
-       port_sample(8081, Pid{101}, 1000, "alpha", "tester")},
-      kFakeSource);
+       port_sample(8081, Pid{101}, 1000, "alpha", "tester")});
   d.state.focus = PanelId::Processes;
   d.state.lens = Lens::Ports;
   d.state.selected_pid = Pid{101};
@@ -702,10 +701,9 @@ VT_TEST(fsm_port_rows_are_keyed_by_pid_and_port) {
 
 VT_TEST(fsm_port_selection_prefers_an_actionable_owner) {
   Driver d;
-  d.snapshot.ports = Metric<std::vector<PortSample>>::ok(
+  d.snapshot.ports = fake_ports(
       {port_sample(3306, Pid{}, 0, "root (perm)", "root", false, false),
-       port_sample(8080, Pid{101}, 1000, "alpha", "tester")},
-      kFakeSource);
+       port_sample(8080, Pid{101}, 1000, "alpha", "tester")});
   d.state.workspace = 4;
   d.state.focus = PanelId::Ports;
   d.state.port_lens = PortLens::Dev;
@@ -762,7 +760,7 @@ VT_TEST(fsm_smart_free_captures_the_port_and_managed_commands) {
   sample.parent = "\u2190 npm run dev";
   sample.system_service = true;
   sample.stop_command = "sudo systemctl stop web.service";
-  d.snapshot.ports = Metric<std::vector<PortSample>>::ok({sample}, kFakeSource);
+  d.snapshot.ports = fake_ports({sample});
   d.state.workspace = 2;
   d.state.focus = PanelId::Processes;
   d.state.lens = Lens::Ports;
@@ -792,7 +790,7 @@ VT_TEST(fsm_smart_free_captures_the_port_and_managed_commands) {
   sample.system_service = false;
   sample.container_managed = false;
   sample.stop_command.clear();
-  d.snapshot.ports = Metric<std::vector<PortSample>>::ok({sample}, kFakeSource);
+  d.snapshot.ports = fake_ports({sample});
   d.state.selected_port = 3000;
   d.feed("x");
   VT_CHECK(d.state.confirm);
@@ -822,7 +820,7 @@ VT_TEST(fsm_smart_free_walks_to_the_watcher_but_counts_owner_children) {
   PortSample sample = port_sample(3000, Pid{200}, 1000, "node", "tester");
   sample.app = "node";
   sample.parent = "\u2190 npm run dev";
-  d.snapshot.ports = Metric<std::vector<PortSample>>::ok({sample}, kFakeSource);
+  d.snapshot.ports = fake_ports({sample});
   d.state.workspace = 2;
   d.state.focus = PanelId::Processes;
   d.state.lens = Lens::Ports;

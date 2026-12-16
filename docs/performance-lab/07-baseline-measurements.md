@@ -696,6 +696,62 @@ accounted ≈1.11 MiB/snapshot versus ≈0.58 MiB/snapshot unique at
 at 3.2k procs (+0.44%; A/B control 663.7M/663.9M vs budget
 666.6M/667.1M, two runs each), ≈0.03% at 200 processes.
 
+**Socket scaling — 18,008 listeners in one process (MEASURED,
+2026-12-16; `loadgen 1 18000`, 8 ambient listeners included).** The
+first 20 s arms jumped from ambient 65M (ws1) / 45M (ws4) instructions
+per 30 s to ≈10.7B (ws1) / ≈5.2B (ws4) — a ~165× cliff, far beyond
+any nproc effect. A count sweep showed the signature of a capped
+quadratic: 1,008 sockets 0.505B, 3,908 sockets 5.400B, 6,008 sockets
+6.045B, 17,125 sockets 7.159B instructions per 20 s (discontinuity
+between 1k and 3.9k, sublinear above). Frame-pointer `perf record`
+attributed ≈61% to `build_process_rows` string compares
+(`ensure_selection → cached_workload_rows`). Root cause: linear-scan
+dedupes — the renderer's `PortList::add` scanned the group's
+accumulated port tags per insertion, and the sampler did the same in
+`collect_processes` (detail port tags) and `collect_ports` (owner
+sweep appends). With the 4,096 socket-inode cap per process, one app
+group carries 4,096 tags ⇒ ≈8.4M compares per rebuild at 1 Hz.
+
+Fixes (sort + `unique` at all three sites; see `09` E5) and the
+follow-on shared-table change measured, per 20 s at 18k listeners:
+
+| build | ws1 instr/20 s | ws4 instr/20 s |
+|---|---|---|
+| pre-fix | 6.785B / 6.795B | 2.946B |
+| dedupe fixes | 1.476B / 1.476B (−78%) | 3.251B (≈unchanged) |
+| + shared `PortTable` | 1.259B / 1.259B (−15% vs dedupe) | 2.604B (−20%) |
+| + index sort, size-estimate reserve, footprint cache | 1.188B / 1.188B (−6%) | 1.642B (−38% vs shared) |
+
+End-to-end vs pre-fix: ws1 −82% (5.7×), ws4 −44%. Residual profiles
+are diffuse and inherent: ws4 `PortSample` construction +
+`collect_ports` + malloc/hash ≈10% each with the socket summary parse
+at 7.7%; ws1 summary parse 22.6% (`split_ws_fixed`/`parse_u64` per
+row). No remaining quadratic found; absolute cost is now ≈59M/s (ws1)
+and ≈82M/s (ws4) — ~2–3% of one core at an absurd 18k listeners in a
+single process. Two process notes: (1) the parser `reserve` first
+used `std::count` over the table text and itself cost 17% on ws1 —
+replaced by a `size/128` estimate; (2) sorting 392-byte `PortSample`
+rows directly cost ~9% on ws4 — rows now sort by index and permute
+once.
+
+**RSS and cadence at 18k listeners** (default `--history 30`, 35 s
+`measure.sh rss` + pty timing): pre-fix ws1 grew to 130.8 MB RSS
+(copied tables retained by the ring); shared-table ws1 ends at
+24.4 MB (HWM 29.3 MB) because the unrebuilt table is retained once.
+Ws4 rebuilds the live table every second, so the ring retains ~12
+distinct tables: 109.6 MB at 35 s — bounded by the 96 MiB accounted
+budget plus live/baseline copies, i.e. the budget trims depth instead
+of exploding. Frame gaps hold: shared ws1 p50 998 ms / p95 1,003 ms /
+max 1,007 ms; ws4 p50 998 ms / p95 1,039 ms / max 1,102 ms.
+
+**Ambient ws1/ws4 inversion persists** under interleaving in both
+orders (shared build, 20 s windows): ws1 43.32M / 43.56M vs ws4
+29.10M / 28.90M instructions. It is not measurement noise. Socket
+parsing is absent from both ambient top-10 profiles (top symbols are
+`parse_proc_pid_stat`, `Frame::reset`, `footprint_bytes`,
+`build_process_rows`), so at 8 listeners the gap is overview breadth,
+not ports work.
+
 ### 6.6 §4 gap closure status
 
 Rate-truth note (Phase 5 independent re-measurement): §6.1's 2.32M/s
@@ -710,10 +766,12 @@ Closed: steady CPU/instructions (item 2, via §6.1), steady alloc rates
 (item 3, marginal estimator), RSS trend (leak verdict §6.3), syscall
 profile (launch-under-strace method), nproc scaling + high-nproc
 attribution + tick-cadence distribution at 3.2k processes + replay
-memory scaling (§6.7). Still open: precise per-stage timing, per-
-workspace costs, tail tick latency under pathological load (3.2k
-processes measured clean), high-socket workloads, raw LLC events,
-drgn symbols, BCC headers.
+memory scaling (§6.7), high-socket scaling + quadratic-dedupe fix +
+18k-listener RSS/cadence (§6.7 socket scaling). Still open: precise
+per-stage timing, per-workspace costs for ws2/ws3 (ws1/ws4 measured
+in §6.7), tail tick latency under pathological load (3.2k processes
+and 18k listeners measured clean), raw LLC events, drgn symbols, BCC
+headers.
 
 ---
 *Phase 0 + Phase 2 baseline. Companion context:

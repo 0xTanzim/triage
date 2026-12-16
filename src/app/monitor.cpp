@@ -321,7 +321,7 @@ int run_monitor(const MonitorOptions& options) {
         if (elapsed >= std::chrono::milliseconds{500}) {
           const PortSample* holder = nullptr;
           if (live->ports.available()) {
-            for (const auto& candidate : *live->ports) {
+            for (const auto& candidate : ports_of(*live)) {
               if (candidate.port == state.pending_free_port &&
                   candidate.udp == state.pending_free_udp) {
                 holder = &candidate;

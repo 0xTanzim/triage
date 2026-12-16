@@ -13,6 +13,11 @@ namespace vt::test {
 
 inline constexpr SourceId kFakeSource{"fake"};
 
+inline Metric<std::shared_ptr<const PortTable>> fake_ports(std::vector<PortSample> rows) {
+  return Metric<std::shared_ptr<const PortTable>>::ok(
+      std::make_shared<const PortTable>(std::move(rows)), kFakeSource);
+}
+
 inline ProcessSample process(int pid, std::string name, double cpu, std::uint64_t rss_mb,
                              char state = 'S') {
   ProcessSample p;

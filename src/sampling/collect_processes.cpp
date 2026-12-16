@@ -435,13 +435,12 @@ void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& 
             for (const auto inode : fds->socket_inodes) {
               const PortTagEntry* port = find_port(inode);
               if (port == nullptr) continue;
-              const std::string tag = ":" + std::to_string(port->port);
-              if (std::find(detail.ports.begin(), detail.ports.end(), tag) ==
-                  detail.ports.end()) {
-                detail.ports.push_back(tag);
-              }
+              detail.ports.push_back(":" + std::to_string(port->port));
               detail.socket_inodes.push_back(inode);
             }
+            std::sort(detail.ports.begin(), detail.ports.end());
+            detail.ports.erase(std::unique(detail.ports.begin(), detail.ports.end()),
+                               detail.ports.end());
             std::sort(detail.ports.begin(), detail.ports.end(),
                       [](std::string_view a, std::string_view b) {
                         const auto pa = parse_port_tag(a);

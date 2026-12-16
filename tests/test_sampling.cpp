@@ -654,7 +654,8 @@ VT_TEST(snapshot_footprint_counts_process_and_port_storage) {
   Snapshot ported;
   std::vector<PortSample> ports(3);
   ports.front().cmdline = std::string(4096, 'c');
-  ported.ports = Metric<std::vector<PortSample>>::ok(std::move(ports), SourceId{"/proc/net/tcp"});
+  ported.ports = Metric<std::shared_ptr<const PortTable>>::ok(
+      std::make_shared<const PortTable>(std::move(ports)), SourceId{"/proc/net/tcp"});
   const std::size_t with_ports = footprint_bytes(ported);
   VT_CHECK(with_ports >= base + 3 * sizeof(PortSample) + 4096);
   VT_CHECK(with_ports <= base + 3 * sizeof(PortSample) + 8192);

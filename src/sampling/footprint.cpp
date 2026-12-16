@@ -34,6 +34,19 @@ std::size_t metric_bytes(const Metric<std::vector<T>>& metric, PerItem&& per_ite
   return array_bytes(*metric, per_item);
 }
 
+template <class T, class PerItem>
+std::size_t metric_bytes(const Metric<std::shared_ptr<const std::vector<T>>>& metric,
+                         PerItem&& per_item) noexcept {
+  if (!metric.available() || !*metric) return 0;
+  const std::shared_ptr<const std::vector<T>>& table = *metric;
+  thread_local std::shared_ptr<const std::vector<T>> cached_table;
+  thread_local std::size_t cached_bytes = 0;
+  if (cached_table.get() == table.get()) return cached_bytes;
+  cached_bytes = array_bytes(*table, per_item);
+  cached_table = table;
+  return cached_bytes;
+}
+
 std::size_t process_bytes(const ProcessSample& process) noexcept {
   std::size_t total = 0;
   total += string_heap(process.name);

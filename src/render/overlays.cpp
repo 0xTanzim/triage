@@ -259,7 +259,7 @@ void draw_inspect(Frame& frame, const Box& box, const Snapshot& snapshot,
       (state.focus == PanelId::Processes && state.lens == Lens::Ports);
   const PortSample* port = nullptr;
   if (port_context && snapshot.ports.available()) {
-    for (const auto& candidate : *snapshot.ports) {
+    for (const auto& candidate : ports_of(snapshot)) {
       if (candidate.pid.v == state.selected_pid.v && candidate.port == state.selected_port &&
           candidate.udp == state.selected_udp) {
         port = &candidate;

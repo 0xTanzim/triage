@@ -197,6 +197,8 @@ struct PortSample {
   bool system_service{false};
 };
 
+using PortTable = std::vector<PortSample>;
+
 struct DeviceSample {
   std::string name;
   std::string model;
@@ -261,7 +263,7 @@ struct Snapshot {
   Metric<std::vector<NetSample>> net;
   Metric<std::shared_ptr<const ProcessSummary>> processes;
 
-  Metric<std::vector<PortSample>> ports;
+  Metric<std::shared_ptr<const PortTable>> ports;
   Metric<std::vector<ConnectionSample>> connections;
   std::optional<TcpHealthStats> tcp_health;
   std::optional<DefaultRoute> default_route;
@@ -280,6 +282,10 @@ struct Snapshot {
   std::chrono::milliseconds sensors_age{0};
   std::chrono::milliseconds ports_age{0};
 };
+
+[[nodiscard]] inline const PortTable& ports_of(const Snapshot& snapshot) {
+  return **snapshot.ports;
+}
 
 inline constexpr int kFailureThreshold = 3;
 
@@ -346,7 +352,7 @@ struct Baselines {
   std::unordered_map<std::uint64_t, ProcessDetail> process_details;
   std::chrono::steady_clock::time_point process_details_at{};
 
-  std::optional<Metric<std::vector<PortSample>>> ports;
+  std::optional<Metric<std::shared_ptr<const PortTable>>> ports;
   std::chrono::steady_clock::time_point ports_at{};
   bool ports_built_live{false};
   std::optional<TcpHealthStats> tcp_health;

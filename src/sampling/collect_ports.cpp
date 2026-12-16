@@ -68,7 +68,8 @@ void collect_ports(Snapshot& s, Baselines& baselines, const CollectOptions& opti
           : (fallback_sockets = linux_sources::socket_summary(baselines.collect_connections),
              *fallback_sockets);
   if (!sockets.available()) {
-    baselines.ports = Metric<std::vector<PortSample>>::absent(sockets.why(), sockets.source());
+    baselines.ports =
+        Metric<std::shared_ptr<const PortTable>>::absent(sockets.why(), sockets.source());
     baselines.ports_at = now;
     baselines.ports_built_live = ports_wanted;
     s.ports = *baselines.ports;
@@ -147,16 +148,19 @@ void collect_ports(Snapshot& s, Baselines& baselines, const CollectOptions& opti
             (process.starttime & 0xFFFFFFFFULL);
         const auto detail_it = baselines.process_details.find(key);
         if (detail_it == baselines.process_details.end()) continue;
+        bool appended = false;
         for (const auto inode : fds->socket_inodes) {
           const auto want = missing.find(inode);
           if (want == missing.end()) continue;
-          if (std::find(detail_it->second.socket_inodes.begin(),
-                        detail_it->second.socket_inodes.end(),
-                        inode) == detail_it->second.socket_inodes.end()) {
-            detail_it->second.socket_inodes.push_back(inode);
-          }
+          detail_it->second.socket_inodes.push_back(inode);
+          appended = true;
           baselines.socket_owner_misses.erase(inode);
           missing.erase(want);
+        }
+        if (appended) {
+          auto& inodes = detail_it->second.socket_inodes;
+          std::sort(inodes.begin(), inodes.end());
+          inodes.erase(std::unique(inodes.begin(), inodes.end()), inodes.end());
         }
       }
     };
@@ -375,14 +379,24 @@ void collect_ports(Snapshot& s, Baselines& baselines, const CollectOptions& opti
       }
     }
   }
-  std::sort(rows.begin(), rows.end(), [](const PortSample& a, const PortSample& b) {
+  std::vector<std::size_t> order(rows.size());
+  for (std::size_t i = 0; i < order.size(); ++i) order[i] = i;
+  std::sort(order.begin(), order.end(), [&rows](std::size_t ia, std::size_t ib) {
+    const PortSample& a = rows[ia];
+    const PortSample& b = rows[ib];
     if (a.port != b.port) return a.port < b.port;
     if (a.udp != b.udp) return !a.udp;
     if (a.mapped != b.mapped) return a.mapped;
-    return a.process < b.process;
+    if (a.process != b.process) return a.process < b.process;
+    return ia < ib;
   });
-  baselines.ports = Metric<std::vector<PortSample>>::ok(
-      std::move(rows), SourceId{"/proc/net/tcp + /proc/<pid>/fd"});
+  std::vector<PortSample> sorted_rows;
+  sorted_rows.reserve(rows.size());
+  for (const std::size_t idx : order) sorted_rows.push_back(std::move(rows[idx]));
+  rows.swap(sorted_rows);
+  baselines.ports = Metric<std::shared_ptr<const PortTable>>::ok(
+      std::make_shared<const PortTable>(std::move(rows)),
+      SourceId{"/proc/net/tcp + /proc/<pid>/fd"});
   baselines.ports_at = now;
   baselines.ports_built_live = ports_wanted;
   s.ports = *baselines.ports;

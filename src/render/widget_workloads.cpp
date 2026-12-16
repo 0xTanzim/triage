@@ -156,7 +156,7 @@ void render_processes(Frame& frame, const Box& box, const Snapshot& snapshot,
       (!ports_panel && state.lens == Lens::Ports);
   if (need_hidden_ports && !state.show_hidden && state.filter.empty() &&
       snapshot.ports.available()) {
-    for (const auto& port : *snapshot.ports) {
+    for (const auto& port : ports_of(snapshot)) {
       if (port.hidden_default && port_matches(port, state.filter)) ++hidden_ports;
     }
   }

@@ -199,7 +199,7 @@ std::vector<ProcRow> build_port_rows(const Snapshot& snapshot, const CockpitStat
   };
 
   if (snapshot.ports.available()) {
-    for (const auto& port : *snapshot.ports) {
+    for (const auto& port : ports_of(snapshot)) {
       if (!port_matches(port, state.filter)) continue;
       if (lens == PortLens::Dev && !search && !reveal && port.hidden_default) continue;
       if (lens == PortLens::Exposed) {
@@ -437,9 +437,6 @@ std::vector<ProcRow> build_process_rows(const Snapshot& snapshot, const CockpitS
       std::size_t capacity{0};
 
       void add(std::string_view tag) {
-        for (std::size_t i = 0; i < count; ++i) {
-          if (entries[i] == tag) return;
-        }
         if (count == capacity) {
           const std::size_t next = capacity == 0 ? 4 : capacity * 2;
           auto* grown = arena.allocate_array<std::string_view>(next);
@@ -448,6 +445,10 @@ std::vector<ProcRow> build_process_rows(const Snapshot& snapshot, const CockpitS
           capacity = next;
         }
         entries[count++] = tag;
+      }
+      void dedupe() {
+        std::sort(entries, entries + count);
+        count = static_cast<std::size_t>(std::unique(entries, entries + count) - entries);
       }
       [[nodiscard]] std::span<const std::string_view> span() const { return {entries, count}; }
       [[nodiscard]] std::span<std::string_view> mutable_span() { return {entries, count}; }
@@ -545,6 +546,7 @@ std::vector<ProcRow> build_process_rows(const Snapshot& snapshot, const CockpitS
       }
     }
     for (auto& group : groups) {
+      group.all_ports.dedupe();
       if (group.all_ports.size() > 1) {
         const auto ports = group.all_ports.mutable_span();
         std::sort(ports.begin(), ports.end(), [](std::string_view a, std::string_view b) {
