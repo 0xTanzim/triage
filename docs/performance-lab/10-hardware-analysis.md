@@ -84,9 +84,8 @@ mechanisms modeled above (L1–L5); this lab claims nothing at circuit level.
    switching); ws1/ws4 are measured at ambient and at 18k listeners
    (`07` §6.7), including the persistent ambient inversion (ws1
    ≈43.4M vs ws4 ≈29.0M per 20 s — overview breadth, not ports).
-3. New workload classes only if a suspect measurably grows: high FD
-   counts per process (beyond the 4,096 socket cap) and rapid
-   process/port churn (owner-miss sweep retries every 10 s).
-4. drgn debuginfo (ddebs pocket) and BCC header compatibility are
+   High-FD, churn, thread, and connection floods were audited in
+   `07` §6.8 — linear or pruned, no further experiments queued.
+3. drgn debuginfo (ddebs pocket) and BCC header compatibility are
    toolchain decisions, not optimizations — tracked in `08`, zero
    budget until approved/updated.

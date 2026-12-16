@@ -154,6 +154,30 @@ single-digit percentages of a ~2–3%-of-one-core absolute cost.
 Verification: 328 tests on dev/strict/fallbacks builds, ASan/UBSan/
 TSan 328 each, pty smoke green.
 
+## E6 — Runtime-explosion audit fixes: descendant memoization + fill pid map (KEPT)
+
+Full candidate list and verdicts: `07` §6.8 (20 items). Two further
+fixes landed from that audit:
+
+- `descendant_count` (item 4): the per-row subtree walk re-ran for
+  every mapped row of the same owner, with a linear `seen` scan —
+  a 600-deep chain owning 2,000 listeners cost 6.71B instr/18 s vs
+  83M (depth only) + 270M (sockets only). Memoized per build
+  (distinct roots only; instrumentation showed 2 misses vs 1,999
+  hits per build, 261k compares) plus an inner-loop cap break.
+  Combined load: 5.8B → 1.9B instr/16 s; phase timing afterwards:
+  ports build ≈12 ms, whole collect ≈27 ms per 2 s cycle.
+- `build_port_rows` fill (item 5): per-row linear scan over all
+  processes replaced by a per-build pid→sample map. No measurable
+  delta at 20k rows × 1.2k processes (inside the 2.20–2.65B/16 s
+  run-to-run band) — kept as an asymptotic guard, honestly not a
+  measured win.
+
+Everything else audited was linear, pruned, gated, or already
+bounded (items 6–20 in `07` §6.8; churn and thread floods measured
+clear). Verification: 328 tests dev, pty smoke via suite runs in
+E5; strict/sanitizer re-runs recorded with this commit.
+
 ## Standing conclusions
 
 - Steady marginal churn ≈287 allocs / 53 temporaries / 363 kB per tick
@@ -164,5 +188,7 @@ TSan 328 each, pty smoke green.
   only by longer trends (extend the §6.3 sampler when needed).
 - High-nproc scaling is linear and cadence-clean; high-socket scaling
   had one real quadratic (E5 dedupes), now fixed, with residuals
-  diffuse. Remaining justified targets need a new workload class
-  (high FD counts, churn) or firmer attribution (`10` §Phase 4).
+  diffuse. A 20-candidate explosion audit (`07` §6.8, E6) found one
+  more product-term blowup (deep tree × mapped rows) and otherwise
+  linear/pruned/gated paths. Remaining justified targets need firmer
+  attribution (`10` §Phase 4) or a genuinely new workload class.

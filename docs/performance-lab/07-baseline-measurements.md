@@ -752,6 +752,42 @@ parsing is absent from both ambient top-10 profiles (top symbols are
 `build_process_rows`), so at 8 listeners the gap is overview breadth,
 not ports work.
 
+### 6.8 Runtime-explosion audit — 20 candidates (MEASURED, 2026-12-16)
+
+Systematic hunt for E5-class blowups beyond the socket cliff: static
+audit of every nested loop / linear-scan / bulk-copy site in
+sampling+render+input, then a synthetic overload per candidate class
+(chainload deep-tree × listeners, loadgen many-owners, connflood,
+fdflood+latebind, churn, threads, long-cmdline). Verdicts:
+
+| # | Candidate | Verdict |
+|---|---|---|
+| 1 | Renderer `PortList` dedupe scan | CONFIRMED O(k²) — fixed (E5) |
+| 2 | Sampler detail port-tag dedupe scan | CONFIRMED O(k²) — fixed (E5) |
+| 3 | Owner-sweep inode append `find` | CONFIRMED O(k²) — fixed (E5) |
+| 4 | `descendant_count` re-walk per mapped row × deep tree | CONFIRMED product explosion: depth-only 83M, sockets-only 270M, combined 6.71B instr/18 s → fixed by per-build memoization (5.8B→1.9B/16 s combined; residual inherent, collect wall ≈27 ms/2 s) |
+| 5 | `build_port_rows` `fill_process` scan O(rows×nproc) | LATENT — fixed with per-build pid map; no measurable delta at 20k rows×1.2k procs (2.61B vs 2.20–2.65B/16 s variance) |
+| 6 | Long cmdline copied per port row | CLEAR — `process_cmdline` truncates to 1,024 chars; 100 KB argv × 4,000 listeners costs the plain 4k-socket rate (448M/16 s) |
+| 7 | Owner sweep scans every process's fds | LATENT bounded — ≤1 sweep per inode batch per 10 s retry; measured burst ≈200k readlinks ≈ +22M instr once (~60 ms sampler stall, UI unaffected) |
+| 8 | `process_fds` readlink-per-fd on detail refresh | LINEAR in Σfds per 30 s stagger; first-detail wave measured once (+22M instr). Latent |
+| 9 | Socket-summary parse regardless of demand | LINEAR in rows (≈13M/s residue at 18k listeners, ws1). Counts-only mode judged invasive/not justified |
+| 10 | `port_counts` hash updates per active row | LINEAR; keys bounded by port space (≤131k). Clear |
+| 11 | Connections merge/sort (Conns lens) | LINEAR measured: 12k conns (~16k tcp rows) 520M/16 s, RSS 11 MB, cadence p50 999 ms. Clear |
+| 12 | Churn → `process_details`/`process_ticks` growth | CLEAR — pruned/swapped per scan; 256,799 churned processes in 38 s, RSS 7.5→12.0 MB (ring warmup only) |
+| 13 | Thread floods | CLEAR — no `/task` reads in collect path; 2,000-thread process costs ambient-identical (34.4M/16 s) |
+| 14 | `ensure_selection` expanded/locked nested loops | LATENT trivial — O(apps×nproc) per snapshot, bounded by user interaction |
+| 15 | Filter matching over tags/cmdline | LATENT user-triggered — O(total tags + rows×≤1 KB cmdline) per rebuild while a filter is active |
+| 16 | Disk `statfs` per mount | CLEAR — mounts cached 30 s, usage period 2 s; linear in mounts |
+| 17 | Netdev/sysfs per-interface reads | CLEAR — linear in ifaces per tick |
+| 18 | Sensor/hwmon enumeration | CLEAR — 10 s gated, linear in devices |
+| 19 | GPU/NVML enumeration | CLEAR — demand-gated (ws3/zoom only) |
+| 20 | Replay-ring retention growth | FIXED (E4, 96 MiB); re-verified at socket scale in §6.7 |
+
+Also checked and clear: footprint recomputation (shared-table cache,
+E5), `users` map (bounded by distinct uids), `socket_owner_misses`
+(pruned to current listeners per build), frame reset O(w×h) (bounded
+by terminal size), grouped-row port badge scans (inherent O(tags)).
+
 ### 6.6 §4 gap closure status
 
 Rate-truth note (Phase 5 independent re-measurement): §6.1's 2.32M/s
