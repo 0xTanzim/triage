@@ -1,5 +1,5 @@
 #pragma once
-// Minimal test harness. Zero third-party dependencies by project policy.
+
 #include <exception>
 #include <functional>
 #include <iostream>
@@ -58,7 +58,7 @@ inline int run_all(int argc, char** argv) {
   return failed == 0 ? 0 : 1;
 }
 
-}  // namespace vt::test
+}
 
 #define VT_DETAIL_CAT2(a, b) a##b
 #define VT_DETAIL_CAT(a, b) VT_DETAIL_CAT2(a, b)

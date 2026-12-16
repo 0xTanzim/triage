@@ -12,8 +12,6 @@
 #include <optional>
 #include <string>
 #include <string_view>
-#include <unordered_map>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -40,8 +38,7 @@ int draw_core_grid(Frame& frame, const PanelContent& area, const CpuSample& cpu,
                          std::any_of(cpu.cores.begin(), cpu.cores.end(), [](const CoreSample& c) {
                            return c.temp_celsius.has_value();
                          });
-  // Reserve prefix ("c00 " = 4 or "c100 " = 5), bar space (1), percent ("100.0%" = 6),
-  // optional temp (" 58C" = 5), and right margin (1): 12/13 or 17/18 cells total.
+
   const int temp_reserve = show_temp ? 5 : 0;
   const int bar_w = cell_w - (n >= 100 ? 13 : 12) - temp_reserve;
   int drawn_rows = 0;
@@ -102,8 +99,6 @@ void draw_heatmap(Frame& frame, const PanelContent& area, const CpuSample& cpu,
   const int right_x = area.x + left_w + 2;
   const int right_w = std::max(0, area.x + area.w - right_x);
 
-  // Group by NUMA node when the kernel exposes it; otherwise draw chunks of
-  // eight so the CCX/CCD pattern is visible on a uniform topology.
   const int label_w = 8;
   const int max_per_row = std::max(8, ((left_w - label_w - 2) / 2 / 8) * 8);
   std::vector<std::pair<std::string, std::vector<const CoreSample*>>> groups;
@@ -170,12 +165,11 @@ void draw_heatmap(Frame& frame, const PanelContent& area, const CpuSample& cpu,
                                 : (cursor ? (ascii ? "#" : "\u258f") : " "));
       frame.at(x, y).width = 1;
       frame.at(x, y).continuation = false;
-      x += 2;  // one cell per core plus a gap
+      x += 2;
     }
     ++y;
   }
 
-  // Outlier column.
   int right_y = area.y;
   int pinned = 0;
   int idle = 0;
@@ -234,9 +228,8 @@ void draw_cpu_table(Frame& frame, const PanelContent& area, const CpuSample& cpu
     const auto* core = sorted[static_cast<std::size_t>(i)];
     const double pct = core->percent.value_or(0.0);
     Pen row(frame, area.x, area.y + 1 + i, area.w, ascii);
-    row.add(pad_field(pad_core(core->index, n), 4, ascii), make_style(ColorRole::Default));
-    row.add(pad_field("  N" + std::to_string(core->numa_node.value_or(0)), 5, ascii),
-            make_style(ColorRole::Dim));
+    row.add_padded(pad_core(core->index, n), 4, make_style(ColorRole::Default));
+    row.add_padded("  N" + std::to_string(core->numa_node.value_or(0)), 5, make_style(ColorRole::Dim));
     const std::string total_text = fmt_percent(core->percent, ascii);
     const int total_pad = std::max(0, 5 - display_width(total_text));
     std::string total_field(static_cast<std::size_t>(total_pad), ' ');
@@ -275,7 +268,7 @@ void draw_cpu_numeric(Frame& frame, const PanelContent& area, const CpuSample& c
     pen.add(std::format(" {:>3.0f}%", pct), make_style(cpu_color(pct)));
   }
 }
-}  // namespace
+}
 
 void render_cpu(Frame& frame, const Box& box, const Snapshot& snapshot, const CockpitState& state,
                 bool ascii, const Snapshot* baseline) {
@@ -305,7 +298,6 @@ void render_cpu(Frame& frame, const Box& box, const Snapshot& snapshot, const Co
   const auto& cpu = *snapshot.cpu;
   if (area.h <= 0) return;
 
-  // Row 0: total, split, sparkline.
   Pen row(frame, area.x, area.y, area.w, ascii);
   row.add(std::format("{:.1f}%", cpu.total_percent.value_or(0.0)),
           make_style(ColorRole::Bright, ColorRole::Panel, true));
@@ -361,7 +353,7 @@ void render_cpu(Frame& frame, const Box& box, const Snapshot& snapshot, const Co
     } else if (body_rows >= 4) {
       draw_heatmap(frame, PanelContent{area.x, area.y + 1, area.w, body_rows - 1}, cpu, state,
                    body_rows - 1, ascii);
-      // Telemetry strip for the selected core.
+
       const int position = core_position(cpu, state.selected_core);
       if (position >= 0) {
         const auto& core = cpu.cores[static_cast<std::size_t>(position)];
@@ -484,8 +476,7 @@ void render_gpu(Frame& frame, const Box& box, const Snapshot& snapshot, const Co
       util.col += bar_w + 1;
       util.add(fmt_percent(gpu.util_percent, ascii), make_style(ColorRole::Default));
     } else if (gpu.freq_mhz.has_value()) {
-      // i915 reports a real GT frequency but no busyness percentage. Showing
-      // the frequency beats drawing a 0% bar for an absent measurement.
+
       util.add("FREQ ", make_style(ColorRole::Dim));
       if (workbench && gpu.min_freq_mhz.has_value() && gpu.max_freq_mhz.has_value()) {
         util.add(std::format("{:.0f} MHz ({:.0f}-{:.0f})", *gpu.freq_mhz, *gpu.min_freq_mhz,
@@ -585,12 +576,9 @@ void render_gpu(Frame& frame, const Box& box, const Snapshot& snapshot, const Co
     }
     Pen line(frame, area.x, y++, area.w, ascii);
     line.add(std::format("{:>7} ", proc.pid.v), make_style(ColorRole::Dim, bg));
-    line.add(pad_field(proc.name.empty() ? "?" : proc.name, proc_w, ascii) + " ",
-             make_style(ColorRole::Default, bg, selected));
-    line.add(pad_field(proc.type.empty() ? "-" : proc.type, 6, ascii) + " ",
-             make_style(ColorRole::Dim, bg));
-    line.add(pad_field(proc.gpu_name.empty() ? "-" : proc.gpu_name, 4, ascii) + " ",
-             make_style(ColorRole::Dim, bg));
+    line.add_padded(proc.name.empty() ? "?" : proc.name, proc_w, make_style(ColorRole::Default, bg, selected));
+    line.add_padded(proc.type.empty() ? "-" : proc.type, 6, make_style(ColorRole::Dim, bg));
+    line.add_padded(proc.gpu_name.empty() ? "-" : proc.gpu_name, 4, make_style(ColorRole::Dim, bg));
     line.add(std::format("{:>6} ", fmt_percent(proc.engine_percent, ascii)),
              make_style(ColorRole::Default, bg));
     line.add(std::format("{:>7}", proc.vram_bytes.has_value()
@@ -644,7 +632,7 @@ void render_memory(Frame& frame, const Box& box, const Snapshot& snapshot,
     auto mem_row = [&](int y, std::string_view label, double frac, ColorRole fill,
                        bool split, std::string_view right_text) {
       Pen row(frame, area.x, y, area.w, ascii);
-      row.add(pad_field(label, 6, ascii), make_style(ColorRole::Dim));
+      row.add_padded(label, 6, make_style(ColorRole::Dim));
       if (split) {
         draw_split_meter(frame, row.col, row.y, bar_w, used_frac, cache_frac, ascii);
       } else {
@@ -721,4 +709,4 @@ void render_memory(Frame& frame, const Box& box, const Snapshot& snapshot,
             make_style(hot_swap ? ColorRole::Critical : ColorRole::Dim));
   }
 }
-}  // namespace vt::render_internal
+}

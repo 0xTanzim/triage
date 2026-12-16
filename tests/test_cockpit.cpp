@@ -1,6 +1,3 @@
-// Cockpit contract: layout tiles the workspace without overlap, overlays
-// replace the panels, and the workload table's grouping/filter/sort is a pure
-// function of the snapshot and state.
 #include <algorithm>
 #include <memory>
 #include <string>
@@ -55,7 +52,7 @@ void check_tiles(const CockpitPlan& plan, const Box& workspace) {
   }
 }
 
-}  // namespace
+}
 
 VT_TEST(cockpit_breakpoints_match_the_spec) {
   VT_CHECK(breakpoint_for(200, 60) == Breakpoint::XL);
@@ -83,7 +80,7 @@ VT_TEST(cockpit_xl_plan_tiles_every_panel_once) {
   }
   VT_CHECK_EQ(plan.regions.size(), std::size_t{7});
   VT_CHECK_EQ(focus_order(plan).size(), std::size_t{7});
-  // The health banner appears only when the engine has a non-nominal verdict.
+
   VT_CHECK(!plan.has_triage);
   Snapshot thrash = s;
   PressureReading pressure;
@@ -118,7 +115,7 @@ VT_TEST(cockpit_sm_and_xs_shed_panels_in_priority_order) {
     VT_CHECK(find_region(plan, PanelId::Cpu) != nullptr);
     VT_CHECK(find_region(plan, PanelId::Memory) != nullptr);
     VT_CHECK(find_region(plan, PanelId::Disk) != nullptr);
-    // The GPU and the thermals strip are XL/MD luxuries.
+
     VT_CHECK(find_region(plan, PanelId::Gpu) == nullptr);
     VT_CHECK(find_region(plan, PanelId::Thermals) == nullptr);
   }
@@ -184,7 +181,7 @@ VT_TEST(cockpit_workspaces_have_their_own_geometry) {
     const PanelRegion* ports = find_region(plan, PanelId::Ports);
     VT_CHECK(disk != nullptr);
     VT_CHECK(ports != nullptr);
-    VT_CHECK_EQ(disk->box.y, ports->box.y);  // side by side on a wide terminal
+    VT_CHECK_EQ(disk->box.y, ports->box.y);
   }
 }
 
@@ -196,22 +193,22 @@ VT_TEST(cockpit_region_hit_testing_is_exact) {
                        region.box.x + region.box.w - 1) == &region);
     VT_CHECK(region_at(plan, region.box.y - 1, region.box.x) != &region);
   }
-  VT_CHECK(region_at(plan, 0, 0) == nullptr);  // topbar is not a focusable panel
+  VT_CHECK(region_at(plan, 0, 0) == nullptr);
 }
 
 VT_TEST(cockpit_rows_group_apps_and_hide_kernel_threads) {
   const Snapshot s = fake_snapshot();
   CockpitState state = fake_state();
   const std::vector<ProcRow> rows = build_process_rows(s, state);
-  VT_CHECK_EQ(rows.size(), std::size_t{3});  // alpha, chrome (2), zzsentinel
-  // Sorted by CPU descending by default; chrome aggregates 4 + 2.
+  VT_CHECK_EQ(rows.size(), std::size_t{3});
+
   VT_CHECK_EQ(rows[0].name, std::string{"alpha"});
   VT_CHECK_EQ(rows[1].name, std::string{"chrome"});
   VT_CHECK_EQ(rows[1].count, 2);
   VT_CHECK(rows[1].cpu.has_value());
   VT_CHECK_NEAR(*rows[1].cpu, 6.0, 1e-9);
   VT_CHECK_EQ(rows[1].mem.v, 800ULL * 1024 * 1024);
-  // The kernel thread ("idle") is hidden until show_kernel.
+
   VT_CHECK(std::none_of(rows.begin(), rows.end(),
                         [](const ProcRow& row) { return row.name == "idle"; }));
   state.show_kernel = true;
@@ -239,8 +236,8 @@ VT_TEST(cockpit_rows_filter_by_name_pid_user_port_and_container) {
 VT_TEST(cockpit_rows_lenses_containers_ports_tree) {
   Snapshot s = fake_snapshot();
   std::vector<ProcessSample> all = (*s.processes)->all;
-  all[0].container = "alpha";
-  all[1].container = "alpha";
+  all[0].container = std::make_shared<const std::string>("alpha");
+  all[1].container = std::make_shared<const std::string>("alpha");
   all[1].ppid = 101;
   all[2].ppid = 101;
   auto summary = std::make_shared<ProcessSummary>();
@@ -251,7 +248,7 @@ VT_TEST(cockpit_rows_lenses_containers_ports_tree) {
   CockpitState state = fake_state();
   state.lens = Lens::Containers;
   auto rows = build_process_rows(s, state);
-  // Processes sharing a cgroup are one container row, not one row each.
+
   VT_CHECK_EQ(rows.size(), std::size_t{1});
   VT_CHECK_EQ(rows[0].name, std::string{"alpha"});
   VT_CHECK_EQ(rows[0].count, 2);
@@ -270,7 +267,7 @@ VT_TEST(cockpit_rows_lenses_containers_ports_tree) {
   VT_CHECK(rows[1].pid.v == 102 || rows[1].pid.v == 103);
   VT_CHECK_EQ(rows[1].depth, 1);
   VT_CHECK_EQ(rows[2].depth, 1);
-  // The two children of alpha are siblings; the second one closes the branch.
+
   VT_CHECK(rows[1].last_child != rows[2].last_child);
 }
 
@@ -299,7 +296,7 @@ VT_TEST(cockpit_shared_sort_hit_testing_matches_the_column_contract) {
   const int width = 140;
   VT_CHECK(process_sort_column_at(width, 0) == Pid);
   VT_CHECK(process_sort_column_at(width, 12) == Name);
-  const int state_start = 9 + 88 + 2;  // name width at 140 with I/O and FDs
+  const int state_start = 9 + 88 + 2;
   VT_CHECK(process_sort_column_at(width, state_start) == State);
   VT_CHECK(process_sort_column_at(width, state_start + 4) == Cpu);
   VT_CHECK(process_sort_column_at(width, state_start + 12) == Memory);
@@ -358,7 +355,7 @@ VT_TEST(cockpit_baseline_adds_a_delta_column) {
   Snapshot baseline = fake_snapshot();
   auto processes = std::make_shared<ProcessSummary>();
   *processes = *(*baseline.processes);
-  // The baseline saw chrome using 400 MiB; live shows 500 MiB.
+
   for (auto& process : processes->all) {
     if (process.pid.v == 102) process.rss = Bytes{400ULL * 1024 * 1024};
   }
@@ -382,7 +379,23 @@ VT_TEST(cockpit_selected_row_and_ensure_selection_stay_valid) {
   ensure_selection(state, s);
   VT_CHECK(state.selected_pid.v == 101);
   ensure_selection(state, s);
-  VT_CHECK(state.selected_pid.v == 101);  // a valid selection is not stolen
+  VT_CHECK(state.selected_pid.v == 101);
+}
+
+VT_TEST(cockpit_order_lock_puts_locked_group_first_and_prunes_dead_pids) {
+  Snapshot s = fake_snapshot();
+  CockpitState state = fake_state();
+  state.workspace = 2;
+  auto rows = build_process_rows(s, state);
+  VT_CHECK_EQ(rows.front().pid.v, 101);
+  state.order_locked = true;
+  state.locked_order = {Pid{102}, Pid{9999}};
+  rows = build_process_rows(s, state);
+  VT_CHECK_EQ(rows.front().pid.v, 102);
+  ensure_selection(state, s);
+  VT_CHECK_EQ(state.locked_order.size(), std::size_t{1});
+  VT_CHECK_EQ(state.locked_order.front().v, 102);
+  VT_CHECK(state.order_locked);
 }
 
 VT_TEST(cockpit_port_rows_share_the_filter_and_hide_kernel_threads) {
@@ -400,8 +413,8 @@ VT_TEST(cockpit_port_rows_share_the_filter_and_hide_kernel_threads) {
   s.processes = Metric<std::shared_ptr<const ProcessSummary>>::ok(summary, kFakeSource);
   CockpitState state = fake_state();
   auto rows = build_port_rows(s, state);
-  VT_CHECK_EQ(rows.size(), std::size_t{2});  // kernel thread hidden
-  VT_CHECK_EQ(rows[0].port, std::string{":3000"});  // sorted by port
+  VT_CHECK_EQ(rows.size(), std::size_t{2});
+  VT_CHECK_EQ(rows[0].port, std::string{":3000"});
   state.filter = "8080";
   rows = build_port_rows(s, state);
   VT_CHECK_EQ(rows.size(), std::size_t{1});
@@ -415,7 +428,7 @@ VT_TEST(cockpit_process_cpu_absence_is_not_zero) {
   Snapshot s = fake_snapshot();
   std::vector<ProcessSample> all = (*s.processes)->all;
   all[0].cpu_percent.reset();
-  all[2].cpu_percent.reset();  // one member of the chrome group has no window
+  all[2].cpu_percent.reset();
   auto summary = std::make_shared<ProcessSummary>();
   summary->total = all.size();
   summary->all = std::move(all);
@@ -426,8 +439,7 @@ VT_TEST(cockpit_process_cpu_absence_is_not_zero) {
     if (row.name == "alpha") {
       VT_CHECK(!row.cpu.has_value());
     } else if (row.name == "chrome") {
-      // One member is sampled; the group keeps the sampled member's CPU%
-      // instead of wiping the entire group to absent.
+
       VT_CHECK(row.cpu.has_value());
       VT_CHECK(*row.cpu > 0.0);
     }
@@ -438,7 +450,7 @@ VT_TEST(cockpit_filter_tokens_match_port_and_container_semantics) {
   Snapshot s = fake_snapshot();
   std::vector<ProcessSample> all = (*s.processes)->all;
   all[0].ports = {":8080"};
-  all[0].container = "/docker/alpha";
+  all[0].container = std::make_shared<const std::string>("/docker/alpha");
   auto summary = std::make_shared<ProcessSummary>();
   summary->total = all.size();
   summary->all = std::move(all);
@@ -465,7 +477,7 @@ VT_TEST(cockpit_workloads_title_is_a_lens_tab_bar) {
   state.focus = PanelId::Cpu;
   text = build_cockpit(180, 54, s, state, GlyphMode::Unicode).to_text();
   VT_CHECK(text.find("WORKLOADS Apps \u00b7") != std::string::npos);
-  VT_CHECK(text.find("[\u25c0") == std::string::npos);  // brackets only while focused
+  VT_CHECK(text.find("[\u25c0") == std::string::npos);
   state.lens = Lens::Containers;
   text = build_cockpit(180, 54, s, state, GlyphMode::Unicode).to_text();
   VT_CHECK(text.find("CONTAINER") != std::string::npos);
@@ -477,7 +489,7 @@ VT_TEST(cockpit_default_sort_is_cpu_descending) {
   VT_CHECK(state.sort == SortColumn::Cpu);
   VT_CHECK(state.sort_descending);
   const auto rows = build_process_rows(s, state);
-  VT_CHECK_EQ(rows.front().name, std::string{"alpha"});  // 12.5% beats chrome 6.0%
+  VT_CHECK_EQ(rows.front().name, std::string{"alpha"});
   const std::string text = build_cockpit(180, 54, s, state, GlyphMode::Unicode).to_text();
   VT_CHECK(text.find("CPU%\u25bc") != std::string::npos);
 }
@@ -500,7 +512,7 @@ VT_TEST(cockpit_apps_expansion_inserts_child_rows) {
       VT_CHECK(i + 1 < rows.size());
       if (i + 1 < rows.size()) {
         VT_CHECK(rows[i + 1].child);
-        VT_CHECK_EQ(rows[i + 1].pid.v, 103);  // leader 102 stays as the parent row
+        VT_CHECK_EQ(rows[i + 1].pid.v, 103);
       }
     } else {
       saw_child = true;
@@ -511,6 +523,62 @@ VT_TEST(cockpit_apps_expansion_inserts_child_rows) {
   const std::string text = build_cockpit(180, 54, s, state, GlyphMode::Unicode).to_text();
   VT_CHECK(text.find("\u25be chrome (2)") != std::string::npos);
   VT_CHECK(text.find("\u2514\u2500") != std::string::npos);
+}
+
+VT_TEST(cockpit_apps_group_leader_and_merge_invariants) {
+  Snapshot s = fake_snapshot();
+  CockpitState state = fake_state();
+  state.workspace = 2;
+
+  const auto rebuild = [&s](std::vector<ProcessSample> all) {
+    auto summary = std::make_shared<ProcessSummary>();
+    summary->total = all.size();
+    summary->all = std::move(all);
+    s.processes = Metric<std::shared_ptr<const ProcessSummary>>::ok(summary, kFakeSource);
+  };
+  const auto chrome_group = [&]() {
+    const auto rows = build_process_rows(s, state);
+    for (const auto& row : rows) {
+      if (!row.child && row.name == "chrome") return row;
+    }
+    return ProcRow{};
+  };
+
+  auto group = chrome_group();
+  VT_CHECK_EQ(group.pid.v, 102);
+  VT_CHECK_EQ(group.count, 2);
+  VT_CHECK_EQ(group.cpu.value_or(-1.0), 6.0);
+  VT_CHECK_EQ(group.mem.v, 800ull * 1024 * 1024);
+
+  auto all = (*s.processes)->all;
+  all[2].cpu_percent = 4.0;
+  all[2].rss = Bytes{900ull * 1024 * 1024};
+  rebuild(all);
+  VT_CHECK_EQ(chrome_group().pid.v, 103);
+
+  all = (*s.processes)->all;
+  all[2].rss = Bytes{500ull * 1024 * 1024};
+  rebuild(all);
+  VT_CHECK_EQ(chrome_group().pid.v, 102);
+
+  all = (*s.processes)->all;
+  all[2].cpu_percent.reset();
+  rebuild(all);
+  group = chrome_group();
+  VT_CHECK_EQ(group.pid.v, 102);
+  VT_CHECK_EQ(group.cpu.value_or(-1.0), 4.0);
+
+  all = (*s.processes)->all;
+  all[1].cpu_percent = 4.0;
+  all[2].cpu_percent = 2.0;
+  all[2].fds = 90;
+  all[2].fd_limit = 100;
+  all[2].state_char = 'D';
+  rebuild(all);
+  group = chrome_group();
+  VT_CHECK_EQ(group.fd_limit.value_or(0), 100);
+  VT_CHECK_EQ(group.worst_fd_ratio, 0.9);
+  VT_CHECK_EQ(group.state, 'D');
 }
 
 VT_TEST(cockpit_tree_renders_branch_connectors) {
@@ -532,10 +600,9 @@ VT_TEST(cockpit_tree_renders_branch_connectors) {
 
 VT_TEST(cockpit_ports_lens_renders_socket_ownership) {
   Snapshot s = fake_snapshot();
-  s.ports = Metric<std::vector<PortSample>>::ok(
+  s.ports = fake_ports(
       {port_sample(8080, Pid{101}, 1000, "alpha", "tester"),
-       port_sample(3000, Pid{}, 0, "root (perm)", "root", false, false)},
-      kFakeSource);
+       port_sample(3000, Pid{}, 0, "root (perm)", "root", false, false)});
   CockpitState state = fake_state();
   state.workspace = 2;
   state.lens = Lens::Ports;
@@ -553,16 +620,15 @@ VT_TEST(cockpit_ports_lens_renders_socket_ownership) {
 
 VT_TEST(cockpit_port_table_shows_tcp_and_udp_separately) {
   Snapshot s = fake_snapshot();
-  s.ports = Metric<std::vector<PortSample>>::ok(
+  s.ports = fake_ports(
       {port_sample(53, Pid{}, 0, "root (perm)", "root", false, false),
-       port_sample(53, Pid{}, 0, "root (perm)", "root", true, false)},
-      kFakeSource);
+       port_sample(53, Pid{}, 0, "root (perm)", "root", true, false)});
   CockpitState state = fake_state();
   state.workspace = 2;
   state.lens = Lens::Ports;
   const auto rows = build_process_rows(s, state);
   VT_CHECK_EQ(rows.size(), std::size_t{2});
-  VT_CHECK(!rows[0].udp);  // TCP sorts before UDP
+  VT_CHECK(!rows[0].udp);
   VT_CHECK(rows[1].udp);
   const std::string text = build_cockpit(180, 54, s, state, GlyphMode::Unicode).to_text();
   VT_CHECK(text.find(" tcp ") != std::string::npos);
@@ -590,7 +656,7 @@ VT_TEST(cockpit_port_lens_dev_exposed_all_and_ifaces) {
   PortSample lan = port_sample(9000, Pid{102}, 1000, "chrome", "tester");
   lan.app = "api";
   lan.bind_address = "192.168.0.101";
-  s.ports = Metric<std::vector<PortSample>>::ok({web, mdns, local, lan}, kFakeSource);
+  s.ports = fake_ports({web, mdns, local, lan});
 
   CockpitState state = fake_state();
   state.workspace = 4;
@@ -660,7 +726,7 @@ VT_TEST(cockpit_multicast_binds_are_not_exposed_services) {
   ssdp.bind_address = "239.255.255.250";
   PortSample ws = port_sample(3702, Pid{102}, 1000, "chrome", "tester");
   ws.bind_address = "ff02::c";
-  s.ports = Metric<std::vector<PortSample>>::ok({ssdp, ws}, kFakeSource);
+  s.ports = fake_ports({ssdp, ws});
   CockpitState state = fake_state();
   state.workspace = 4;
   state.focus = PanelId::Ports;
@@ -675,7 +741,7 @@ VT_TEST(cockpit_port_lens_all_merges_identical_sockets) {
   PortSample first = port_sample(3000, Pid{101}, 1000, "node", "tester");
   first.app = "node";
   PortSample second = first;
-  s.ports = Metric<std::vector<PortSample>>::ok({first, second}, kFakeSource);
+  s.ports = fake_ports({first, second});
   CockpitState state = fake_state();
   state.workspace = 4;
   state.focus = PanelId::Ports;
@@ -705,7 +771,7 @@ VT_TEST(cockpit_inspect_port_owner_shows_workbench_context) {
   web.established = 3;
   web.time_wait = 1;
   web.close_wait = 1;
-  s.ports = Metric<std::vector<PortSample>>::ok({web}, kFakeSource);
+  s.ports = fake_ports({web});
   auto all = (*s.processes)->all;
   all.push_back(process(120, "worker", 0.0, 10, 'S'));
   all.back().ppid = 101;
@@ -830,7 +896,7 @@ VT_TEST(cockpit_tree_orders_the_active_subtree_first) {
 VT_TEST(cockpit_container_badge_survives_a_narrow_panel) {
   Snapshot s = fake_snapshot();
   std::vector<ProcessSample> all = (*s.processes)->all;
-  all[0].container = "very-long-container-name";
+  all[0].container = std::make_shared<const std::string>("very-long-container-name");
   all[0].cgroup_mem_limit = Bytes{400ULL * 1024 * 1024};
   all[0].cgroup_memory_current = Bytes{380ULL * 1024 * 1024};
   all[0].cgroup_throttle_percent = 12.0;
@@ -983,7 +1049,7 @@ VT_TEST(cockpit_ports_show_close_wait_badge) {
   p.bind_loopback = true;
   p.established = 2;
   p.close_wait = 3;
-  s.ports = Metric<std::vector<PortSample>>::ok({p}, kFakeSource);
+  s.ports = fake_ports({p});
   CockpitState state = fake_state();
   state.workspace = 4;
   const std::string text = build_cockpit(180, 54, s, state, GlyphMode::Unicode).to_text();
@@ -1036,8 +1102,8 @@ VT_TEST(cockpit_build_into_and_render_into_match_allocating_paths) {
 
   const CockpitPlan plan1 = plan_cockpit(caps.width, caps.height, s1, state);
   const Frame expected1 = build_cockpit(caps.width, caps.height, s1, state, GlyphMode::Unicode, plan1);
-  const std::string expected_bytes1 =
-      synchronized_output(render_frame(expected1, nullptr, caps, theme));
+  std::string expected_bytes1;
+  synchronized_output_into(render_frame(expected1, nullptr, caps, theme), expected_bytes1);
 
   Frame actual1(1, 1);
   CockpitModelCache cache;
@@ -1052,8 +1118,8 @@ VT_TEST(cockpit_build_into_and_render_into_match_allocating_paths) {
   state.clock = "12:00:01";
   const CockpitPlan plan2 = plan_cockpit(caps.width, caps.height, s2, state);
   const Frame expected2 = build_cockpit(caps.width, caps.height, s2, state, GlyphMode::Unicode, plan2);
-  const std::string expected_bytes2 =
-      synchronized_output(render_frame(expected2, &expected1, caps, theme));
+  std::string expected_bytes2;
+  synchronized_output_into(render_frame(expected2, &expected1, caps, theme), expected_bytes2);
 
   Frame actual2(1, 1);
   build_cockpit_into(actual2, caps.width, caps.height, s2, state, GlyphMode::Unicode, plan2, nullptr,
@@ -1119,7 +1185,7 @@ VT_TEST(cockpit_apps_group_keeps_summed_cpu_when_new_sibling_lacks_rate) {
   newborn.name = "cc1plus";
   newborn.user = "user";
   newborn.state_char = 'R';
-  newborn.cpu_percent = std::nullopt;  // <1 scan window old
+  newborn.cpu_percent = std::nullopt;
   newborn.rss = Bytes{16ULL * 1024 * 1024};
   all.push_back(std::move(newborn));
 
@@ -1276,7 +1342,7 @@ VT_TEST(cockpit_tabs_3_and_4_render_upgraded_layout_and_ipv6_ifaces) {
 }
 
 VT_TEST(cockpit_eight_and_128_core_cpus_never_overlap_or_truncate_cores) {
-  // 8-core: all c00..c07 must appear cleanly alongside the Core 0 telemetry line.
+
   {
     const Snapshot s = fake_snapshot(8);
     const CockpitState state = fake_state();
@@ -1286,7 +1352,7 @@ VT_TEST(cockpit_eight_and_128_core_cpus_never_overlap_or_truncate_cores) {
     }
     VT_CHECK(text.find("> Core 0") != std::string::npos);
   }
-  // 128-core NUMA server: heatmap chunks NUMA nodes cleanly and numeric grid shows c127.
+
   {
     const Snapshot s = fake_snapshot(128);
     CockpitState state = fake_state();

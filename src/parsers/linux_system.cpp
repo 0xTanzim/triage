@@ -21,14 +21,14 @@ constexpr SourceId kDiskStats{"/proc/diskstats"};
 
 bool is_octal(char c) noexcept { return c >= '0' && c <= '7'; }
 
-bool parse_cpu_fields(const std::vector<std::string_view>& tokens, std::size_t from,
+bool parse_cpu_fields(std::span<const std::string_view> tokens, std::size_t from,
                       CpuTimes& out) {
   if (tokens.size() < from + 4) return false;
   const std::array<std::uint64_t*, 10> fields{
       &out.user, &out.nice, &out.system, &out.idle,  &out.iowait,
       &out.irq,  &out.softirq, &out.steal, &out.guest, &out.guest_nice};
   for (std::size_t i = 0; i < fields.size(); ++i) {
-    if (from + i >= tokens.size()) break;  // older kernels report fewer fields
+    if (from + i >= tokens.size()) break;
     const auto v = parse_u64(tokens[from + i]);
     if (!v) return false;
     *fields[i] = *v;
@@ -36,14 +36,7 @@ bool parse_cpu_fields(const std::vector<std::string_view>& tokens, std::size_t f
   return true;
 }
 
-std::optional<double> parse_double_token(std::string_view token) {
-  double value = 0.0;
-  const auto result = std::from_chars(token.data(), token.data() + token.size(), value);
-  if (result.ec != std::errc{} || result.ptr != token.data() + token.size()) return std::nullopt;
-  return value;
 }
-
-}  // namespace
 
 std::string unescape_octal(std::string_view s) {
   std::string out;
@@ -71,15 +64,16 @@ Result<CpuStat> parse_proc_stat(std::string_view text) {
   if (too_large(text)) return fail(Availability::ParseFailure, kProcStat, "input too large");
   CpuStat out;
   bool saw_total = false;
-  for (const auto line : split_lines(text)) {
-    // Cheap prefix gate before tokenising: /proc/stat carries very long lines
-    // this parser never reads (the intr line alone has ~2,000 tokens).
+  for (const auto line : lines_of(text)) {
+
     if (!line.starts_with("cpu") && !line.starts_with("ctxt") &&
         !line.starts_with("processes") && !line.starts_with("procs_")) {
       continue;
     }
-    const auto t = split_ws(line);
-    if (t.empty()) continue;
+    std::array<std::string_view, 11> storage{};
+    const std::size_t nt = split_ws_fixed(line, storage);
+    if (nt == 0) continue;
+    const std::span<const std::string_view> t(storage.data(), nt);
     const std::string_view key = t[0];
     if (key == "cpu") {
       if (!parse_cpu_fields(t, 1, out.total)) {
@@ -100,14 +94,20 @@ Result<CpuStat> parse_proc_stat(std::string_view text) {
         return fail(Availability::ParseFailure, kProcStat, "bad per-core cpu line");
       }
       out.cores.push_back(core);
-    } else if (key == "ctxt" && t.size() > 1) {
-      out.ctxt = parse_u64(t[1]).value_or(0);
-    } else if (key == "processes" && t.size() > 1) {
-      out.processes = parse_u64(t[1]).value_or(0);
-    } else if (key == "procs_running" && t.size() > 1) {
-      out.procs_running = parse_u64(t[1]).value_or(0);
-    } else if (key == "procs_blocked" && t.size() > 1) {
-      out.procs_blocked = parse_u64(t[1]).value_or(0);
+    } else if (key == "ctxt" || key == "processes" || key == "procs_running" ||
+               key == "procs_blocked") {
+      if (nt < 2) continue;
+      const auto v = parse_u64(t[1]);
+      if (!v) return fail(Availability::ParseFailure, kProcStat, "bad counter line");
+      if (key == "ctxt") {
+        out.ctxt = *v;
+      } else if (key == "processes") {
+        out.processes = *v;
+      } else if (key == "procs_running") {
+        out.procs_running = *v;
+      } else {
+        out.procs_blocked = *v;
+      }
     }
   }
   if (!saw_total) return fail(Availability::ParseFailure, kProcStat, "no aggregate cpu line");
@@ -121,16 +121,16 @@ Result<MemInfo> parse_meminfo(std::string_view text) {
   MemInfo out;
   bool saw_total = false;
   bool saw_available = false;
-  for (const auto line : split_lines(text)) {
+  for (const auto line : lines_of(text)) {
     const auto colon = line.find(':');
     if (colon == std::string_view::npos) continue;
     const auto key = trim(line.substr(0, colon));
-    const auto rest = trim(line.substr(colon + 1));
-    const auto t = split_ws(rest);
-    if (t.empty()) continue;
+    std::array<std::string_view, 2> t{};
+    const std::size_t nt = split_ws_fixed(line.substr(colon + 1), t);
+    if (nt == 0) continue;
     const auto num = parse_u64(t[0]);
     if (!num) return fail(Availability::ParseFailure, kMemInfo, "non-numeric value");
-    const bool is_kb = t.size() > 1 && t[1] == "kB";
+    const bool is_kb = nt > 1 && t[1] == "kB";
     const std::uint64_t bytes = is_kb ? sat_mul_u64(*num, 1024) : *num;
 
     if (key == "MemTotal") { out.total = bytes; saw_total = true; }
@@ -156,7 +156,9 @@ Result<MemInfo> parse_meminfo(std::string_view text) {
 
 Result<LoadAvg> parse_loadavg(std::string_view text) {
   if (too_large(text)) return fail(Availability::ParseFailure, kLoadAvg, "input too large");
-  const auto t = split_ws(text);
+  std::array<std::string_view, 5> storage{};
+  const std::size_t nt = split_ws_fixed(text, storage);
+  const std::span<const std::string_view> t(storage.data(), nt);
   if (t.size() < 3) return fail(Availability::ParseFailure, kLoadAvg, "too few fields");
   LoadAvg out;
   const auto one = parse_double(t[0]);
@@ -180,7 +182,9 @@ Result<LoadAvg> parse_loadavg(std::string_view text) {
 
 Result<double> parse_uptime_seconds(std::string_view text) {
   if (too_large(text)) return fail(Availability::ParseFailure, kUptime, "input too large");
-  const auto t = split_ws(text);
+  std::array<std::string_view, 1> storage{};
+  const std::size_t nt = split_ws_fixed(text, storage);
+  const std::span<const std::string_view> t(storage.data(), nt);
   if (t.empty()) return fail(Availability::ParseFailure, kUptime, "empty");
   const auto v = parse_double(t[0]);
   if (!v || *v < 0.0) return fail(Availability::ParseFailure, kUptime, "bad uptime");
@@ -190,8 +194,10 @@ Result<double> parse_uptime_seconds(std::string_view text) {
 Result<MountTable> parse_mountinfo(std::string_view text) {
   if (too_large(text)) return fail(Availability::ParseFailure, kMountInfo, "input too large");
   MountTable out;
-  for (const auto line : split_lines(text)) {
-    const auto t = split_ws(line);
+  for (const auto line : lines_of(text)) {
+    std::array<std::string_view, 32> storage{};
+    const std::size_t nt = split_ws_fixed(line, storage);
+    const std::span<const std::string_view> t(storage.data(), nt);
     if (t.size() < 7) continue;
     std::size_t sep = 0;
     for (std::size_t i = 0; i < t.size(); ++i) {
@@ -219,9 +225,9 @@ Result<MountTable> parse_mountinfo(std::string_view text) {
 Result<DiskStats> parse_diskstats(std::string_view text) {
   if (too_large(text)) return fail(Availability::ParseFailure, kDiskStats, "input too large");
   DiskStats out;
-  for (const auto line : split_lines(text)) {
-    const auto t = split_ws(line);
-    if (t.size() < 14) continue;
+  for (const auto line : lines_of(text)) {
+    std::array<std::string_view, 20> t{};
+    if (split_ws_fixed(line, t) < 14) continue;
     DiskStat d;
     d.name = std::string(t[2]);
     const auto val = [&](std::size_t i) { return parse_u64(t[i]).value_or(0); };
@@ -245,13 +251,14 @@ Result<PressureFile> parse_pressure(std::string_view text) {
   if (too_large(text)) return fail(Availability::ParseFailure, SourceId{"/proc/pressure"}, "input too large");
   PressureFile out;
   bool any = false;
-  for (const auto line : split_lines(text)) {
-    const auto t = split_ws(line);
-    if (t.empty() || (t[0] != "some" && t[0] != "full")) continue;
-    for (std::size_t i = 1; i < t.size(); ++i) {
+  for (const auto line : lines_of(text)) {
+    std::array<std::string_view, 16> t{};
+    const std::size_t nt = split_ws_fixed(line, t);
+    if (nt == 0 || (t[0] != "some" && t[0] != "full")) continue;
+    for (std::size_t i = 1; i < nt; ++i) {
       constexpr std::string_view kAvg10 = "avg10=";
       if (!t[i].starts_with(kAvg10)) continue;
-      const auto value = parse_double_token(t[i].substr(kAvg10.size()));
+      const auto value = parse_double(t[i].substr(kAvg10.size()));
       if (!value) return fail(Availability::ParseFailure, SourceId{"/proc/pressure"}, "bad avg10");
       if (t[0] == "some") {
         out.some_avg10 = value;
@@ -270,9 +277,9 @@ Result<VmStat> parse_vmstat(std::string_view text) {
   if (too_large(text)) return fail(Availability::ParseFailure, SourceId{"/proc/vmstat"}, "input too large");
   VmStat out;
   bool saw_in = false;
-  for (const auto line : split_lines(text)) {
-    const auto t = split_ws(line);
-    if (t.size() < 2) continue;
+  for (const auto line : lines_of(text)) {
+    std::array<std::string_view, 2> t{};
+    if (split_ws_fixed(line, t) < 2) continue;
     if (t[0] == "pswpin") {
       const auto value = parse_u64(t[1]);
       if (!value) return fail(Availability::ParseFailure, SourceId{"/proc/vmstat"}, "bad pswpin");
@@ -290,4 +297,4 @@ Result<VmStat> parse_vmstat(std::string_view text) {
   return out;
 }
 
-}  // namespace vt::parsers
+}

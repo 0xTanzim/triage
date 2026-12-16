@@ -1,15 +1,15 @@
-/*
- * Lightweight ITIMER_PROF flat-PC sampler for hosts where
- * kernel.perf_event_paranoid blocks `perf record`. LD_PRELOAD into a binary,
- * samples at ~10 kHz after a warmup, and dumps hits on SIGUSR1 / atexit.
- *
- * This records interrupted program counters only (no call stacks — backtrace()
- * is not async-signal-safe). Prefer `perf record -g` when PMU recording works.
- * Symbolize offline with `eu-addr2line -f -C -e <binary> <pc>`.
- *
- * Build: cc -O2 -shared -fPIC -o uprof.so uprof.c -ldl -lpthread
- * Run:   UPROF_WARMUP_S=4 UPROF_OUT=/tmp/uprof.txt LD_PRELOAD=./uprof.so ./bin
- */
+ 
+
+
+
+
+
+
+
+
+
+
+
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <errno.h>
@@ -27,7 +27,7 @@
 enum { UPROF_BUCKETS = 4096 };
 
 struct sample {
-  _Atomic(uintptr_t) pc;   /* 0 = empty; claim with CAS */
+  _Atomic(uintptr_t) pc;    
   _Atomic(uint64_t) hits;
 };
 
@@ -98,8 +98,8 @@ static FILE* dump_stream(void) {
 
 static void dump_samples_locked(void) {
   FILE* out = dump_stream();
-  /* hits  runtime_pc  +file_offset  dynsym  (object)
-   * file_offset = runtime_pc - dli_fbase — correct input for eu-addr2line on PIE. */
+   
+
   fprintf(out,
           "uprof: flat PC samples (hits runtime_pc +file_off sym obj)\n"
           "uprof: symbolize: eu-addr2line -f -C -e <bin> <file_off>\n");
@@ -139,13 +139,13 @@ static void dump_samples_locked(void) {
 static void dump_samples(void) {
   int expected = 0;
   if (!atomic_compare_exchange_strong(&g_dumping, &expected, 1)) {
-    return; /* another dump in progress */
+    return;  
   }
   dump_samples_locked();
   atomic_store(&g_dumping, 0);
 }
 
-/* Wait out any in-flight dump, then write the final profile. */
+ 
 static void dump_samples_force(void) {
   for (;;) {
     int expected = 0;
@@ -179,11 +179,11 @@ static void* dumper(void* arg) {
 }
 
 static void on_exit_dump(void) {
-  /* Stop the timer first so SIGPROF cannot race the final dump. */
+   
   struct itimerval it = {0};
   setitimer(ITIMER_PROF, &it, NULL);
   atomic_store_explicit(&g_armed, 0, memory_order_relaxed);
-  /* Force so we never skip the final write if a USR1 dump just started. */
+   
   dump_samples_force();
 }
 
@@ -223,8 +223,8 @@ __attribute__((constructor)) static void uprof_init(void) {
     g_hz = 100000;
   }
 
-  /* Only SIGPROF + SIGUSR1. Do not steal SIGTERM/SIGINT — TerminalGuard and
-   * normal process teardown must keep ownership of those signals. */
+   
+
   struct sigaction sa = {0};
   sa.sa_sigaction = on_prof;
   sa.sa_flags = SA_RESTART | SA_SIGINFO;

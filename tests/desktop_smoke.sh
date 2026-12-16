@@ -1,14 +1,4 @@
 #!/usr/bin/env bash
-# Real-desktop smoke test through agent-desktop (AT-SPI).
-#
-# It launches `triage` in a real terminal window, verifies that the
-# window appears and the process survives, then terminates it and verifies the
-# window is gone. Text-level rendering is verified by tests/monitor_smoke.py;
-# this script proves the app starts, runs and exits inside a real desktop
-# terminal rather than a pty.
-#
-# Skips with exit 0 and a clear message when there is no graphical session, no
-# agent-desktop, or no supported terminal.
 set -euo pipefail
 
 BIN="${1:-build/release/triage}"
@@ -35,14 +25,11 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# Remember matching processes so only the instance this script starts is
-# signalled later, never one the user is already running.
 before="$(pgrep -f -- "$BIN" 2>/dev/null || true)"
 
 "$TERMINAL" --new-window --title "$TITLE" -- bash -lc "exec '$BIN' --rate 1s" \
   >/dev/null 2>&1 &
 
-# Wait for the window to appear (AT-SPI announces it after the app maps it).
 window=""
 for _ in $(seq 1 20); do
   sleep 0.5
@@ -52,8 +39,6 @@ for _ in $(seq 1 20); do
 done
 [ -n "$window" ] || fail "the terminal window never appeared"
 
-# The window maps before the login shell has exec'd the app, so the new pid can
-# appear a moment after the window does. Poll instead of racing a single check.
 pid=""
 for _ in $(seq 1 20); do
   pid="$(comm -13 <(printf '%s\n' "$before" | sort -u) \

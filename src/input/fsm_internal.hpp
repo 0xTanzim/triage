@@ -41,4 +41,4 @@ void run_palette_action(CockpitState& state, const Snapshot* shown, PaletteActio
 std::vector<const PaletteCommand*> filtered_palette(const std::string& query);
 void handle_escape(CockpitState& state, InputOutcome& result);
 
-}  // namespace vt::fsm_internal
+}

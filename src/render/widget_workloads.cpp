@@ -12,8 +12,6 @@
 #include <optional>
 #include <string>
 #include <string_view>
-#include <unordered_map>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -59,8 +57,7 @@ void draw_workload_title(Frame& frame, const Box& box, const CockpitState& state
     x += width;
   };
   add(" WORKLOADS ", title);
-  // The full strip with arrows is the intended look at normal widths; the
-  // compact strip keeps every lens reachable at the 50-column floor.
+
   const bool roomy = limit - x >= 44;
   if (focused) add(" [", bracket);
   if (focused && roomy) add(ascii ? "< " : "\u25c0 ", bracket);
@@ -140,7 +137,7 @@ void add_pid_col(Pen& line, Pid pid, Style style) {
   add_right_col(line, 7, digits, style, false);
   line.add("  ", style);
 }
-}  // namespace
+}
 
 void render_processes(Frame& frame, const Box& box, const Snapshot& snapshot,
                       const CockpitState& state, bool ascii, bool ports_panel,
@@ -159,7 +156,7 @@ void render_processes(Frame& frame, const Box& box, const Snapshot& snapshot,
       (!ports_panel && state.lens == Lens::Ports);
   if (need_hidden_ports && !state.show_hidden && state.filter.empty() &&
       snapshot.ports.available()) {
-    for (const auto& port : *snapshot.ports) {
+    for (const auto& port : ports_of(snapshot)) {
       if (port.hidden_default && port_matches(port, state.filter)) ++hidden_ports;
     }
   }
@@ -175,8 +172,7 @@ void render_processes(Frame& frame, const Box& box, const Snapshot& snapshot,
       }
     } else if (state.port_lens == PortLens::Dev) {
       meta = std::format("{} dev", rows.size());
-      // A search deliberately reveals matching hidden sockets, so claiming
-      // they are still hidden would be false.
+
       if (hidden_ports > 0 && !state.show_hidden && state.filter.empty()) {
         meta += std::format(" \u00b7 +{} sys/ipc (:all)", hidden_ports);
       }
@@ -215,11 +211,9 @@ void render_processes(Frame& frame, const Box& box, const Snapshot& snapshot,
     }
     draw_port_title(frame, box, state, ascii, meta_start);
   } else {
-    // The lens strip outranks the count/status meta: at the 50-column floor
-    // the meta would clip "Tree" into "T-", so it is shed first.
+
     const std::string panel_meta = box.w >= 56 ? meta : std::string{};
-    // The title is painted as styled segments (active lens, dim inactive
-    // lenses), so draw_panel leaves it empty and only carves out the meta.
+
     area = draw_panel(frame, box, "", panel_meta, focused, ascii);
     int meta_start = box.x + box.w - 1;
     if (!panel_meta.empty()) {
@@ -258,9 +252,6 @@ void render_processes(Frame& frame, const Box& box, const Snapshot& snapshot,
     return;
   }
 
-  // Workloads table. Width selects the column set, mirroring the prototype's
-  // breakpoint shedding: FDs goes first, then disk I/O. Header and rows share
-  // one width contract so a value can never shift its column.
   const ProcColumnLayout columns =
       proc_columns(area.w, baseline != nullptr && baseline->processes.available());
   const bool show_delta = columns.show_delta;
@@ -282,7 +273,7 @@ void render_processes(Frame& frame, const Box& box, const Snapshot& snapshot,
     Pen hdr(frame, area.x, area.y, area.w, ascii);
     add_right_col(hdr, 7, sort_label("PID", SortColumn::Pid), dim, false);
     hdr.add("  ", dim);
-    hdr.add(pad_field(sort_label(name_header, SortColumn::Name), name_width, ascii), dim);
+    hdr.add_padded(sort_label(name_header, SortColumn::Name), name_width, dim);
     hdr.add("  ", dim);
     add_right_col(hdr, 2, sort_label("ST", SortColumn::State), dim, false);
     add_right_col(hdr, 7, sort_label("CPU%", SortColumn::Cpu), dim);
@@ -327,9 +318,7 @@ void render_processes(Frame& frame, const Box& box, const Snapshot& snapshot,
     const bool structural =
         state.lens == Lens::Tree || row.child ||
         (state.lens == Lens::Apps && row.has_children);
-    // The selection is already carried by the row background and bright PID.
-    // A second triangle next to a group's expand glyph or a tree connector
-    // made the hierarchy noisy.
+
     if (selected && !structural) name_prefix = ascii ? "> " : "\u25b8 ";
     if (state.lens == Lens::Tree) {
       name_prefix += tree_prefix(row, ascii);
@@ -365,8 +354,7 @@ void render_processes(Frame& frame, const Box& box, const Snapshot& snapshot,
         make_style(row.state == 'D' ? ColorRole::Critical : ColorRole::Default, row_bg, selected);
     const int base_name_w = display_width(base_name);
     if (base_name_w + badge_width + port_width <= name_width) {
-      // Gestalt proximity: place :port immediately after the process name rather
-      // than detached across empty padding.
+
       line.add(base_name, name_style);
       if (port_width > 0) {
         line.add(" ", make_style(ColorRole::Default, row_bg));
@@ -382,15 +370,15 @@ void render_processes(Frame& frame, const Box& box, const Snapshot& snapshot,
       }
     } else if ((base_name_w + badge_width <= name_width) ||
                (badge_width > 0 && badge_width < name_width)) {
-      // The container limit badge is diagnostic data; shed the port tag first.
-      line.add(pad_field(base_name, name_width - badge_width, ascii), name_style);
+
+      line.add_padded(base_name, name_width - badge_width, name_style);
       line.add(container_badge, make_style(badge_role, row_bg, selected));
     } else if (base_name_w + port_width <= name_width) {
-      line.add(pad_field(base_name, name_width - port_width, ascii), name_style);
+      line.add_padded(base_name, name_width - port_width, name_style);
       line.add(" ", make_style(ColorRole::Default, row_bg));
       line.add(port_tag, make_style(ColorRole::Accent, row_bg, selected));
     } else {
-      line.add(pad_field(base_name, name_width, ascii), name_style);
+      line.add_padded(base_name, name_width, name_style);
     }
     line.add("  ", make_style(state_color(row.state), row_bg));
     add_right_col(line, 2, cpu_state_text(row.state, ascii),
@@ -416,7 +404,7 @@ void render_processes(Frame& frame, const Box& box, const Snapshot& snapshot,
           long long sum = 0;
           bool found = false;
           for (const auto& process : (*baseline->processes)->all) {
-            if (process.container != row.name) continue;
+            if (shared_str(process.container) != row.name) continue;
             sum += static_cast<long long>(process.rss.v);
             found = true;
           }
@@ -468,4 +456,4 @@ void render_processes(Frame& frame, const Box& box, const Snapshot& snapshot,
     }
   }
 }
-}  // namespace vt::render_internal
+}

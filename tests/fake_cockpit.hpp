@@ -1,7 +1,5 @@
 #pragma once
-// Synthetic snapshots for the cockpit tests. Every field is explicit so a test
-// names the exact evidence it is asserting on; nothing is sampled from the test
-// host.
+
 #include <chrono>
 #include <cstdint>
 #include <memory>
@@ -14,6 +12,11 @@
 namespace vt::test {
 
 inline constexpr SourceId kFakeSource{"fake"};
+
+inline Metric<std::shared_ptr<const PortTable>> fake_ports(std::vector<PortSample> rows) {
+  return Metric<std::shared_ptr<const PortTable>>::ok(
+      std::make_shared<const PortTable>(std::move(rows)), kFakeSource);
+}
 
 inline ProcessSample process(int pid, std::string name, double cpu, std::uint64_t rss_mb,
                              char state = 'S') {
@@ -201,4 +204,4 @@ inline CockpitState fake_state() {
   return state;
 }
 
-}  // namespace vt::test
+}

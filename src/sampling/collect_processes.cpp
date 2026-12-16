@@ -35,19 +35,14 @@
 namespace vt {
 namespace collect_internal {
 std::string container_name(std::string_view cgroup) {
-  // Container workloads live in a runtime scope such as
-  // /system.slice/docker-<id>.scope,
-  // .../cri-containerd-<id>.scope, or /user.slice/.../libpod-<id>.scope.
-  // A host daemon's cgroup is a .service unit and is not a container.
+
   std::string_view scope;
   std::size_t pos = 0;
   while (pos <= cgroup.size()) {
     const auto slash = cgroup.find('/', pos);
     const auto segment = cgroup.substr(
         pos, slash == std::string_view::npos ? cgroup.size() - pos : slash - pos);
-    // A .service ancestor is normal for rootless Podman
-    // (user@1000.service/user.slice/libpod-<id>.scope); only the absence of a
-    // runtime scope marks a host daemon.
+
     if (segment.find(".service") != std::string_view::npos) {
       if (slash == std::string_view::npos) break;
       pos = slash + 1;
@@ -60,7 +55,7 @@ std::string container_name(std::string_view cgroup) {
       }
     }
     if (segment.starts_with("lxc.payload.")) scope = segment;
-    // Non-systemd cgroupfs drivers (e.g., Alpine/WSL2 Docker) use /docker/<id>.
+
     if (scope.empty() && segment.size() >= 12) {
       const bool looks_hex = std::all_of(segment.begin(), segment.end(), [](unsigned char c) {
         return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
@@ -86,9 +81,7 @@ std::string container_name(std::string_view cgroup) {
       break;
     }
   }
-  // /proc/<pid>/cgroup carries the runtime id, not the container name.
-  // Reject the infra pause scopes and implausibly short fragments; a row
-  // labelled "c" would be worse than leaving the process in Apps.
+
   if (leaf.size() < 6 || leaf.find("pause") != std::string::npos) return {};
   if (leaf.size() > 16) leaf.resize(16);
   return leaf;
@@ -99,8 +92,6 @@ static std::string base_name(std::string_view path) {
   return std::string(slash == std::string_view::npos ? path : path.substr(slash + 1));
 }
 
-// First argv element (or the comm) is the actionable app name. The full
-// command line stays available in the Inspect drawer.
 std::string app_name_from(std::string_view cmdline, std::string_view comm) {
   while (!cmdline.empty() && cmdline.front() == ' ') cmdline.remove_prefix(1);
   const auto space = cmdline.find(' ');
@@ -121,7 +112,6 @@ std::string home_shortened(std::string_view path) {
   return std::string(path);
 }
 
-// Leaf *.service of a cgroup path, excluding the per-user session manager.
 std::string service_from_cgroup(std::string_view cgroup) {
   std::string_view service;
   std::size_t pos = 0;
@@ -203,8 +193,7 @@ long effective_clock_ticks(const CollectOptions& options) {
 }
 void apply_last_tasks(Snapshot& s, const Baselines& baselines) {
   if (!s.cpu.available()) return;
-  // Metric deliberately exposes only a const view; rebuild the sample instead
-  // of mutating it through a back door.
+
   const SourceId source = s.cpu.source();
   CpuSample cpu = *s.cpu;
   for (auto& core : cpu.cores) {
@@ -239,68 +228,113 @@ void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& 
 
   const long hz = effective_clock_ticks(options);
   const long page_size = effective_page_size(options);
-  // The rate window is the time since the previous scan of this tier, not the
-  // tick: a four-second tier must not divide by one second.
+
   const double seconds = baselines.processes_at == std::chrono::steady_clock::time_point{}
                              ? 0.0
                              : std::chrono::duration<double>(proc_now - baselines.processes_at).count();
 
-  // Listening sockets are shared from the single-pass scan in collect().
-  std::unordered_map<std::uint64_t, std::string> port_of_inode;
-  if (shared_sockets != nullptr && shared_sockets->available()) {
-    port_of_inode.reserve((*shared_sockets)->sockets.size());
-    for (const auto& socket : (*shared_sockets)->sockets) {
-      if (socket.listening) {
-        port_of_inode.emplace(socket.inode, ":" + std::to_string(socket.local_port));
-      }
+  baselines.scratch.reset();
+  struct PortTagEntry {
+    std::uint64_t inode;
+    std::uint16_t port;
+  };
+  PortTagEntry* port_tags = nullptr;
+  std::size_t port_count = 0;
+  const auto fill_port_tags = [&](const auto& sockets) {
+    std::size_t n = 0;
+    for (const auto& socket : sockets) {
+      if (socket.listening) ++n;
     }
+    port_tags = baselines.scratch.allocate_array<PortTagEntry>(n);
+    std::size_t i = 0;
+    for (const auto& socket : sockets) {
+      if (socket.listening) port_tags[i++] = PortTagEntry{socket.inode, socket.local_port};
+    }
+    port_count = n;
+    std::sort(port_tags, port_tags + port_count,
+              [](const PortTagEntry& a, const PortTagEntry& b) { return a.inode < b.inode; });
+  };
+  if (shared_sockets != nullptr && shared_sockets->available()) {
+    fill_port_tags((*shared_sockets)->sockets);
   } else if (shared_sockets == nullptr) {
     if (const auto listening = linux_sources::listening_sockets(); listening.available()) {
-      port_of_inode.reserve(listening->size());
-      for (const auto& socket : *listening) {
-        port_of_inode.emplace(socket.inode, ":" + std::to_string(socket.local_port));
-      }
+      fill_port_tags(*listening);
     }
   }
+  const auto find_port = [&](std::uint64_t inode) -> const PortTagEntry* {
+    const auto it =
+        std::lower_bound(port_tags, port_tags + port_count, inode,
+                         [](const PortTagEntry& e, std::uint64_t value) { return e.inode < value; });
+    return (it != port_tags + port_count && it->inode == inode) ? it : nullptr;
+  };
   bool has_unmapped_listening = false;
-  if (!port_of_inode.empty() && !baselines.need_live_ports && !baselines.collect_connections) {
-    std::unordered_set<std::uint64_t> mapped_inodes;
-    mapped_inodes.reserve(port_of_inode.size());
+  if (port_count > 0 && !baselines.need_live_ports && !baselines.collect_connections) {
+    std::size_t mapped_total = 0;
     for (const auto& [k, d] : baselines.process_details) {
       (void)k;
-      for (const auto inode : d.socket_inodes) mapped_inodes.insert(inode);
+      mapped_total += d.socket_inodes.size();
     }
-    for (const auto& [inode, tag] : port_of_inode) {
-      (void)tag;
-      if (!mapped_inodes.contains(inode) && !baselines.socket_owner_misses.contains(inode)) {
+    std::uint64_t* mapped_inodes = baselines.scratch.allocate_array<std::uint64_t>(mapped_total);
+    std::size_t mi = 0;
+    for (const auto& [k, d] : baselines.process_details) {
+      (void)k;
+      for (const auto inode : d.socket_inodes) mapped_inodes[mi++] = inode;
+    }
+    std::sort(mapped_inodes, mapped_inodes + mapped_total);
+    for (std::size_t i = 0; i < port_count; ++i) {
+      const std::uint64_t inode = port_tags[i].inode;
+      if (!std::binary_search(mapped_inodes, mapped_inodes + mapped_total, inode) &&
+          !baselines.socket_owner_misses.contains(inode)) {
         has_unmapped_listening = true;
         break;
       }
     }
   }
-  // One cgroup read per path, not per process. A process can own several
-  // sockets; ownership is joined after the scan.
+
   struct CgroupInfo {
     std::optional<std::uint64_t> current;
     std::optional<std::uint64_t> limit;
     std::optional<double> throttle_percent;
   };
-  std::unordered_map<std::string, CgroupInfo> cgroup_info;
+  struct CgroupEntry {
+    std::string_view key;
+    CgroupInfo info;
+  };
+  struct CgroupCache {
+    BumpArena& arena;
+    CgroupEntry* entries{nullptr};
+    std::size_t count{0};
+    std::size_t capacity{0};
+    const CgroupInfo* find(std::string_view key) const {
+      for (std::size_t i = 0; i < count; ++i) {
+        if (entries[i].key == key) return &entries[i].info;
+      }
+      return nullptr;
+    }
+    void add(std::string_view key, const CgroupInfo& info) {
+      if (count == capacity) {
+        const std::size_t next = capacity == 0 ? 16 : capacity * 2;
+        CgroupEntry* grown = arena.allocate_array<CgroupEntry>(next);
+        for (std::size_t i = 0; i < count; ++i) grown[i] = entries[i];
+        entries = grown;
+        capacity = next;
+      }
+      entries[count++] = CgroupEntry{key, info};
+    }
+  };
+  CgroupCache cgroup_cache{baselines.scratch};
   bool ports_dirty = false;
 
   ProcessSummary summary;
   summary.dropped = scan->dropped;
   std::vector<ProcessSample> all;
   all.reserve(scan->records.size());
-  auto& ticks_now = baselines.process_ticks_scratch;
-  ticks_now.clear();
-  ticks_now.reserve(scan->records.size());
-  auto& uids_now = baselines.process_uids_scratch;
-  uids_now.clear();
-  uids_now.reserve(scan->records.size());
-  auto& seen_details = baselines.seen_details_scratch;
-  seen_details.clear();
-  seen_details.reserve(scan->records.size());
+  ArenaHashMap<std::uint64_t, std::uint64_t> ticks_now;
+  ticks_now.init(baselines.scratch, scan->records.size());
+  ArenaHashMap<std::uint64_t, std::int32_t> uids_now;
+  uids_now.init(baselines.scratch, scan->records.size());
+  ArenaHashMap<std::uint64_t, std::uint8_t> seen_details;
+  seen_details.init(baselines.scratch, scan->records.size());
   struct BestCpuTask {
     bool set{false};
     double score{0.0};
@@ -312,41 +346,39 @@ void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& 
   for (const auto& record : scan->records) {
     ++summary.total;
     const auto key = process_key(record.stat);
-    ticks_now[key] = record.stat.utime + record.stat.stime;
+    ticks_now.insert_or_assign(key, record.stat.utime + record.stat.stime);
 
     std::optional<std::uint64_t> previous;
-    if (const auto it = baselines.process_ticks.find(key); it != baselines.process_ticks.end()) {
-      previous = it->second;
-    }
+    if (const std::uint64_t* prev = baselines.process_ticks.find(key)) previous = *prev;
     ProcessSample sample = make_process_sample(record, previous, seconds, hz, page_size);
     sample.starttime = record.stat.starttime;
     sample.ppid = record.stat.ppid;
     sample.state_char = record.stat.state;
-    // Kernel threads have no /proc/<pid>/io or fd table of interest, and their
-    // ppid is kthreadd (2). PID 1 is init, not a kernel thread: hiding it broke
-    // the process tree and the Apps grouping.
+
     sample.kernel_thread = record.stat.ppid == 2 || record.stat.pid.v == 2;
-    // The owner is resolved once per process identity, not once per scan.
-    auto uid_it = baselines.process_uids.find(key);
-    std::int32_t uid = uid_it != baselines.process_uids.end() ? uid_it->second : -1;
-    if (uid_it == baselines.process_uids.end() || uid < 0) {
+
+    const std::int32_t* uid_prev = baselines.process_uids.find(key);
+    std::int32_t uid = uid_prev != nullptr ? *uid_prev : -1;
+    if (uid_prev == nullptr || uid < 0) {
       if (const auto fresh = linux_sources::process_uid(record.stat.pid)) uid = *fresh;
     }
-    uids_now.emplace(key, uid);
+    uids_now.insert_or_assign(key, uid);
     if (uid >= 0) sample.user = username_of(uid, baselines.users);
 
     if (!sample.kernel_thread) {
-      seen_details.insert(key);
-      // The detail map is mutated in place: copying 400 entries (with strings)
-      // every scan was measurable work, and the map is owned by this worker.
+      seen_details.insert_or_assign(key, std::uint8_t{1});
+
       Baselines::ProcessDetail& detail = baselines.process_details[key];
       detail.pid = sample.pid;
       detail.starttime = sample.starttime;
       if (detail.name != sample.name) detail.name = sample.name;
       if (detail.user != sample.user) detail.user = sample.user;
-      // I/O counters are one small read per process; refresh them with every
-      // process scan so the DISK I/O column and culprit table share a window.
-      if (!detail.io_denied) {
+
+      if (!detail.io_denied && baselines.collect_io) {
+        if (detail.io_at != std::chrono::steady_clock::time_point{} &&
+            now - detail.io_at > std::chrono::seconds{10}) {
+          detail.io_baseline_set = false;
+        }
         if (const auto io = linux_sources::process_io(record.stat.pid); io.available()) {
           if (detail.io_baseline_set && seconds > 0.0 && io->read_bytes >= detail.read_bytes) {
             detail.io_read_bps =
@@ -372,6 +404,7 @@ void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& 
           }
           detail.read_bytes = io->read_bytes;
           detail.write_bytes = io->write_bytes;
+          detail.io_at = now;
         } else if (io.why() == Availability::PermissionDenied) {
           detail.io_denied = true;
           detail.io_bps.reset();
@@ -379,9 +412,7 @@ void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& 
           detail.io_write_bps.reset();
         }
       }
-      // The fd walk is staggered across process scans after initial discovery so
-      // 150+ PIDs never burst in a single 30 s tick; newly spawned PIDs scan
-      // immediately.
+
       const bool first_detail = detail.fds_at == std::chrono::steady_clock::time_point{};
       const bool fd_due =
           first_detail ||
@@ -402,14 +433,14 @@ void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& 
             detail.ports.clear();
             detail.socket_inodes.clear();
             for (const auto inode : fds->socket_inodes) {
-              const auto port = port_of_inode.find(inode);
-              if (port == port_of_inode.end()) continue;
-              if (std::find(detail.ports.begin(), detail.ports.end(), port->second) ==
-                  detail.ports.end()) {
-                detail.ports.push_back(port->second);
-              }
+              const PortTagEntry* port = find_port(inode);
+              if (port == nullptr) continue;
+              detail.ports.push_back(":" + std::to_string(port->port));
               detail.socket_inodes.push_back(inode);
             }
+            std::sort(detail.ports.begin(), detail.ports.end());
+            detail.ports.erase(std::unique(detail.ports.begin(), detail.ports.end()),
+                               detail.ports.end());
             std::sort(detail.ports.begin(), detail.ports.end(),
                       [](std::string_view a, std::string_view b) {
                         const auto pa = parse_port_tag(a);
@@ -442,65 +473,64 @@ void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& 
             detail.fd_limit.reset();
           }
           if (const auto cg = linux_sources::process_cgroup(record.stat.pid); cg.available()) {
-            detail.cgroup = cg->path;
-            detail.container = container_name(cg->path);
-            detail.service = service_from_cgroup(cg->path);
+            detail.cgroup = baselines.intern_string(cg->path);
+            detail.container = baselines.intern_string(container_name(cg->path));
+            detail.service = baselines.intern_string(service_from_cgroup(cg->path));
             detail.stop_command =
-                stop_command_for(cg->path, detail.service, detail.container);
+                stop_command_for(cg->path, shared_str(detail.service), shared_str(detail.container));
           } else {
-            detail.cgroup.clear();
-            detail.container.clear();
-            detail.service.clear();
+            detail.cgroup.reset();
+            detail.container.reset();
+            detail.service.reset();
             detail.stop_command.clear();
           }
           detail.limits_cgroup_at = now;
         }
-        if (!detail.container.empty() && !detail.cgroup.empty()) {
-          auto cached = cgroup_info.find(detail.cgroup);
-          if (cached == cgroup_info.end()) {
+        if (!shared_str(detail.container).empty() && !shared_str(detail.cgroup).empty()) {
+          const CgroupInfo* cached = cgroup_cache.find(shared_str(detail.cgroup));
+          if (cached == nullptr) {
             CgroupInfo info;
-            if (const auto read = linux_sources::cgroup_memory_max(detail.cgroup);
+            if (const auto read = linux_sources::cgroup_memory_max(shared_str(detail.cgroup));
                 read.available()) {
               info.limit = *read;
             }
-            if (const auto read = linux_sources::cgroup_memory_current(detail.cgroup);
+            if (const auto read = linux_sources::cgroup_memory_current(shared_str(detail.cgroup));
                 read.available()) {
               info.current = *read;
             }
-            if (const auto read = linux_sources::cgroup_cpu_throttle_percent(detail.cgroup);
+            if (const auto read = linux_sources::cgroup_cpu_throttle_percent(shared_str(detail.cgroup));
                 read.available()) {
               info.throttle_percent = *read;
             }
-            cached = cgroup_info.emplace(detail.cgroup, info).first;
+            cgroup_cache.add(shared_str(detail.cgroup), info);
+            cached = cgroup_cache.find(shared_str(detail.cgroup));
           }
-          detail.cgroup_mem_current = cached->second.current;
-          detail.cgroup_mem_limit = cached->second.limit;
-          detail.cgroup_throttle_percent = cached->second.throttle_percent;
+          detail.cgroup_mem_current = cached->current;
+          detail.cgroup_mem_limit = cached->limit;
+          detail.cgroup_throttle_percent = cached->throttle_percent;
         } else {
-          // A process that left a container scope must not keep its old
-          // memory limit or throttle badge.
+
           detail.cgroup_mem_current.reset();
           detail.cgroup_mem_limit.reset();
           detail.cgroup_throttle_percent.reset();
         }
         ports_dirty = true;
       }
-      // Refresh per-container cgroup memory & windowed CPU throttle on every
-      // process scan (1 read per active container cgroup, avoiding 28s FD lag).
-      if (!detail.container.empty() && !detail.cgroup.empty()) {
-        auto cached = cgroup_info.find(detail.cgroup);
-        if (cached == cgroup_info.end()) {
+
+      if (!shared_str(detail.container).empty() && !shared_str(detail.cgroup).empty()) {
+        const CgroupInfo* cached = cgroup_cache.find(shared_str(detail.cgroup));
+        if (cached == nullptr) {
           CgroupInfo info;
-          if (const auto read = linux_sources::cgroup_memory_max(detail.cgroup);
+          if (const auto read = linux_sources::cgroup_memory_max(shared_str(detail.cgroup));
               read.available()) {
             info.limit = *read;
           }
-          if (const auto read = linux_sources::cgroup_memory_current(detail.cgroup);
+          if (const auto read = linux_sources::cgroup_memory_current(shared_str(detail.cgroup));
               read.available()) {
             info.current = *read;
           }
-          if (const auto stat = linux_sources::cgroup_cpu_stat(detail.cgroup); stat.available()) {
-            const auto prev = baselines.cgroup_cpu_prev.find(detail.cgroup);
+          if (const auto stat = linux_sources::cgroup_cpu_stat(shared_str(detail.cgroup)); stat.available()) {
+            const auto prev = baselines.cgroup_cpu_prev.find(shared_str(detail.cgroup));
             if (prev != baselines.cgroup_cpu_prev.end() &&
                 stat->nr_periods > prev->second.nr_periods &&
                 stat->nr_throttled >= prev->second.nr_throttled) {
@@ -515,18 +545,17 @@ void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& 
                       static_cast<double>(stat->nr_periods),
                   0.0, 100.0);
             }
-            baselines.cgroup_cpu_prev[detail.cgroup] =
+            baselines.cgroup_cpu_prev[shared_str(detail.cgroup)] =
                 Baselines::CgroupCpuBaseline{stat->nr_periods, stat->nr_throttled};
           }
-          cached = cgroup_info.emplace(detail.cgroup, info).first;
+          cgroup_cache.add(shared_str(detail.cgroup), info);
+          cached = cgroup_cache.find(shared_str(detail.cgroup));
         }
-        detail.cgroup_mem_current = cached->second.current;
-        detail.cgroup_mem_limit = cached->second.limit;
-        detail.cgroup_throttle_percent = cached->second.throttle_percent;
+        detail.cgroup_mem_current = cached->current;
+        detail.cgroup_mem_limit = cached->limit;
+        detail.cgroup_throttle_percent = cached->throttle_percent;
       }
-      // cmdline/cwd are only paid for socket owners, and only on the 10 s
-      // context tier. The app name is what a developer recognizes; comm is the
-      // fallback when cmdline is unreadable.
+
       if (!detail.socket_inodes.empty() &&
           (detail.context_at == std::chrono::steady_clock::time_point{} ||
            now - detail.context_at >= options.context_period)) {
@@ -567,8 +596,6 @@ void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& 
       sample.cgroup_throttle_percent = detail.cgroup_throttle_percent;
     }
 
-    // Which task last ran on a CPU is the kernel's own accounting (field 39),
-    // not a live assignment; the UI labels it "last".
     if (record.stat.processor >= 0) {
       const auto cpu_idx = static_cast<std::size_t>(record.stat.processor);
       if (cpu_idx < 4096) {
@@ -591,19 +618,15 @@ void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& 
   baselines.processes = s.processes;
   baselines.processes_at = proc_now;
 
-  // The port table is rebuilt by collect_ports on its short tier. A detail or
-  // context refresh invalidates the cached rows immediately.
   if (ports_dirty) baselines.ports_at = {};
-  // The first scan has no previous counters, so it cannot show a rate. Mark it
-  // unprimed and rescan on the next tick to get a real window.
+
   baselines.processes_primed = seconds > 0.0;
   baselines.process_ticks.swap(ticks_now);
   baselines.process_uids.swap(uids_now);
-  ticks_now.clear();
-  uids_now.clear();
+  std::swap(baselines.scratch, baselines.scratch_prev);
   if (details_due) baselines.process_details_at = now;
   for (auto it = baselines.process_details.begin(); it != baselines.process_details.end();) {
-    if (seen_details.contains(it->first)) {
+    if (seen_details.find(it->first) != nullptr) {
       ++it;
     } else {
       it = baselines.process_details.erase(it);
@@ -617,7 +640,7 @@ void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& 
   }
   apply_last_tasks(s, baselines);
 }
-}  // namespace collect_internal
+}
 
 using namespace collect_internal;
 
@@ -627,8 +650,7 @@ std::vector<CoreSample> build_core_samples(const CpuStat& current, const CpuStat
                                            const std::set<int>* cpuset, bool cpuset_known) {
   std::vector<CoreSample> out;
   out.reserve(current.cores.size());
-  // /proc/stat and /proc/cpuinfo are both ascending; walk both once with zero
-  // heap allocations instead of building a per-tick std::map.
+
   std::size_t prev_index = 0;
   std::size_t info_index = 0;
   for (const auto& core : current.cores) {
@@ -700,4 +722,4 @@ ProcessSample make_process_sample(const ProcessRecord& record,
   return sample;
 }
 
-}  // namespace vt
+}

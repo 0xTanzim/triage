@@ -21,9 +21,7 @@ std::string format_duration(std::chrono::seconds s) {
 std::string format_clock(std::chrono::system_clock::time_point tp) {
   const std::time_t t = std::chrono::system_clock::to_time_t(tp);
   std::tm tm{};
-  // Human-facing clocks are local time: a monitor whose footer disagrees with
-  // the desktop clock erodes trust in every other number. When the timezone is
-  // unusable the fallback is UTC, explicitly labelled.
+
   if (localtime_r(&t, &tm) != nullptr) {
     return std::format("{:02}:{:02}:{:02}", tm.tm_hour, tm.tm_min, tm.tm_sec);
   }
@@ -31,4 +29,4 @@ std::string format_clock(std::chrono::system_clock::time_point tp) {
   return std::format("{:02}:{:02}:{:02} UTC", tm.tm_hour, tm.tm_min, tm.tm_sec);
 }
 
-}  // namespace vt
+}

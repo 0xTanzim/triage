@@ -43,6 +43,7 @@ struct Pen {
 
   Pen(Frame& f, int x0, int y0, int width, bool ascii_mode);
   void add(std::string_view text, Style style);
+  void add_padded(std::string_view text, int width, Style style);
   void right(std::string_view text, Style style);
 };
 
@@ -55,9 +56,6 @@ struct PanelContent {
 
 PanelContent draw_panel(Frame& frame, const Box& box, std::string_view title,
                         std::string_view meta, bool focused, bool ascii);
-void draw_bar(Frame& frame, int x, int y, int length, double fraction, ColorRole fill, bool ascii);
-void draw_split_bar(Frame& frame, int x, int y, int length, double used_fraction,
-                    double cache_fraction, bool ascii);
 void draw_meter(Frame& frame, int x, int y, int length, double fraction, ColorRole fill, bool ascii,
                 ColorRole bg = ColorRole::Panel);
 void draw_split_meter(Frame& frame, int x, int y, int length, double used_fraction,
@@ -81,6 +79,7 @@ std::string cpu_state_text(char state, bool ascii);
 std::string fmt_ratio(int used, int limit, bool ascii);
 std::string fmt_fd_ratio(std::optional<int> fds, std::optional<int> limit, bool ascii);
 std::string pad_field(std::string_view text, int width, bool ascii);
+void append_padded(std::string& out, std::string_view text, int width, bool ascii);
 
 struct ProcColumnLayout {
   bool show_io{false};
@@ -143,4 +142,4 @@ void draw_inspect(Frame& frame, const Box& box, const Snapshot& snapshot,
                   const CockpitState& state, bool ascii);
 void draw_toast(Frame& frame, const Box& area, const CockpitState& state, bool ascii);
 
-}  // namespace vt::render_internal
+}

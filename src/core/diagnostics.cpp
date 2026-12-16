@@ -10,7 +10,7 @@ namespace {
 const ProcessSample* top_by(const ProcessSummary& processes, auto better) {
   const ProcessSample* best = nullptr;
   for (const auto& process : processes.all) {
-    if (process.kernel_thread) continue;  // a kworker cannot be focused or paused
+    if (process.kernel_thread) continue;
     if (best == nullptr || better(&process, best)) best = &process;
   }
   return best;
@@ -50,11 +50,10 @@ Diagnosis nominal(const Snapshot& snapshot) {
   return d;
 }
 
-}  // namespace
+}
 
 Diagnosis diagnose(const Snapshot& snapshot) {
-  // "NOMINAL" is a claim about the system. With no health-bearing source it
-  // would be a claim about nothing, so the verdict is explicitly Unknown.
+
   const bool any_health_evidence =
       snapshot.cpu.available() || snapshot.mem.available() || snapshot.pressure.available() ||
       snapshot.processes.available() || snapshot.sensors.available();
@@ -263,4 +262,4 @@ Diagnosis diagnose(const Snapshot& snapshot) {
   return nominal(snapshot);
 }
 
-}  // namespace vt
+}

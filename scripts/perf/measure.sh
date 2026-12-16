@@ -1,13 +1,4 @@
 #!/usr/bin/env bash
-# Dual A/B + single-process measurement harness for triage release binaries.
-#
-# Examples:
-#   ./scripts/perf/measure.sh stat --bin build/release/triage --seconds 10
-#   ./scripts/perf/measure.sh ab --bin-a build/old/triage --bin-b build/release/triage --seconds 20
-#   ./scripts/perf/measure.sh strace --bin build/release/triage --seconds 10 --skip 4
-#   ./scripts/perf/measure.sh heap --bin build/release/triage --seconds 15
-#   ./scripts/perf/measure.sh uprof --bin build/release/triage --seconds 20
-#   ./scripts/perf/measure.sh smaps --pid 12345
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -15,7 +6,21 @@ OUT_DIR="${TRIAGE_PERF_OUT:-$ROOT/build/perf}"
 PTY_HOLD="$ROOT/scripts/perf/pty_hold.py"
 
 usage() {
-  sed -n '2,12p' "$0"
+  cat >&2 <<'EOF'
+usage: measure.sh <mode> [options]
+modes:
+  stat   --bin B --seconds N [--skip S]     perf stat window (skip = warm-up)
+  ab     --bin-a A --bin-b B --seconds N    simultaneous dual perf stat
+  strace --bin B --seconds N [--skip S]     strace -c attach, post-warm-up
+  heap   --bin B --seconds N                heaptrack recording
+  uprof  --bin B --seconds N                SIGPROF flat-PC sampler (uprof.c)
+  smaps  --pid P                            status + smaps_rollup + top regions
+  rss    --bin B --seconds N [--interval S] RSS/PSS trend CSV (status+smaps_rollup)
+  record --bin B --seconds N [--skip S] [--event E] [--period P]
+                                            perf record window + flat symbol report
+common: TRIAGE_DISABLE_NVML=1 to disable NVML (state it in reports)
+output: ${TRIAGE_PERF_OUT:-build/perf}/
+EOF
   exit 2
 }
 
@@ -38,7 +43,6 @@ abspath() {
   esac
 }
 
-# Find a descendant of $root whose /proc/pid/exe basename matches $want_base.
 find_descendent_by_exe() {
   local root=$1 want_base=$2
   local queue=("$root") i=0
@@ -54,21 +58,26 @@ find_descendent_by_exe() {
     local kids=""
     kids="$(pgrep -P "$cur" 2>/dev/null || true)"
     if [ -n "$kids" ]; then
-      # shellcheck disable=SC2086
-      queue+=($kids)
+      local -a new_kids=()
+      read -ra new_kids <<< "$kids"
+      queue+=("${new_kids[@]}")
     fi
   done
   return 1
 }
 
-# Launch target under PTY; write the direct child PID to pid_file.
-# IMPORTANT: do not call this inside $() — background jobs must stay in this shell.
-# Sets HOLD_PID to the python holder PID.
 start_hold() {
   local bin=$1 seconds=$2 pid_file=$3
   shift 3
   need python3
-  python3 "$PTY_HOLD" --seconds "$seconds" --pid-file "$pid_file" "$@" "$bin" &
+  local timing=()
+  if [ -n "${TRIAGE_PERF_TIMING_CSV:-}" ]; then
+    timing=(--timing-csv "$TRIAGE_PERF_TIMING_CSV")
+  fi
+  if [ -n "${TRIAGE_PERF_KEYS:-}" ]; then
+    timing+=(--keys "$TRIAGE_PERF_KEYS" --keys-at "${TRIAGE_PERF_KEYS_AT:-5}")
+  fi
+  python3 "$PTY_HOLD" --seconds "$seconds" --pid-file "$pid_file" "${timing[@]}" "$@" "$bin" &
   HOLD_PID=$!
 }
 
@@ -101,11 +110,12 @@ mkdir -p "$OUT_DIR"
 OUT_DIR="$(cd "$OUT_DIR" && pwd)"
 
 cmd_stat() {
-  local bin="" seconds=10
+  local bin="" seconds=10 skip=0
   while [ $# -gt 0 ]; do
     case "$1" in
       --bin) bin=$2; shift 2 ;;
       --seconds) seconds=$2; shift 2 ;;
+      --skip) skip=$2; shift 2 ;;
       *) usage ;;
     esac
   done
@@ -117,25 +127,71 @@ cmd_stat() {
   out="$OUT_DIR/perf-stat-$stamp.txt"
   pid_file="$OUT_DIR/perf-stat-$stamp.pid"
   echo "writing $out"
-  start_hold "$bin" "$((seconds + 3))" "$pid_file"
+  start_hold "$bin" "$((seconds + skip + 3))" "$pid_file"
   holder=$HOLD_PID
   target="$(wait_target_pid "$pid_file" "$(basename "$bin")" "$holder")" || {
     kill "$holder" 2>/dev/null || true
     exit 1
   }
+  if [ "$skip" -gt 0 ]; then
+    echo "warm-up skip: ${skip}s before window"
+    sleep "$skip"
+  fi
   {
-    echo "# pid=$target seconds=$seconds exe=$(readlink -f "/proc/$target/exe" 2>/dev/null || true)"
+    echo "# pid=$target seconds=$seconds skip=$skip exe=$(readlink -f "/proc/$target/exe" 2>/dev/null || true)"
     grep -E '^(Name|Pid|voluntary_ctxt_switches|nonvoluntary_ctxt_switches|VmRSS)' "/proc/$target/status" || true
     echo "# /proc/$target/schedstat (run_time wait_time timeslices)"
     cat "/proc/$target/schedstat" 2>/dev/null || true
     echo
     perf stat -p "$target" \
-      -e task-clock:u,cycles:u,instructions:u,branches:u,branch-misses:u,cache-references:u,cache-misses:u,L1-dcache-load-misses:u,minor-faults:u,context-switches:u \
+      -e task-clock:u,cycles:u,instructions:u,branches:u,branch-misses:u,L1-dcache-load-misses:u,minor-faults:u,context-switches \
       -- sleep "$seconds" 2>&1 || true
   } | tee "$out"
   kill "$holder" 2>/dev/null || true
   wait "$holder" 2>/dev/null || true
   rm -f "$pid_file"
+}
+
+cmd_record() {
+  local bin="" seconds=30 skip=5 event="cycles:u" period=50000
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --bin) bin=$2; shift 2 ;;
+      --seconds) seconds=$2; shift 2 ;;
+      --skip) skip=$2; shift 2 ;;
+      --event) event=$2; shift 2 ;;
+      --period) period=$2; shift 2 ;;
+      *) usage ;;
+    esac
+  done
+  [ -n "$bin" ] || usage
+  bin="$(abspath "$bin")"
+  need perf
+  local stamp out holder pid_file target
+  stamp="$(date -u +%Y%m%dT%H%M%SZ)"
+  out="$OUT_DIR/record-$stamp"
+  mkdir -p "$out"
+  pid_file="$out/holder.pid"
+  start_hold "$bin" "$((seconds + skip + 3))" "$pid_file"
+  holder=$HOLD_PID
+  target="$(wait_target_pid "$pid_file" "$(basename "$bin")" "$holder")" || {
+    kill "$holder" 2>/dev/null || true
+    exit 1
+  }
+  if [ "$skip" -gt 0 ]; then
+    echo "warm-up skip: ${skip}s before window"
+    sleep "$skip"
+  fi
+  echo "recording pid=$target event=$event period=$period for ${seconds}s -> $out"
+  perf record -o "$out/perf.data" -e "$event" -c "$period" -p "$target" -- sleep "$seconds" \
+    >"$out/record.log" 2>&1 || true
+  kill "$holder" 2>/dev/null || true
+  wait "$holder" 2>/dev/null || true
+  rm -f "$pid_file"
+  perf report -i "$out/perf.data" --stdio --no-children --percent-limit 0.2 -s symbol \
+    >"$out/report.txt" 2>&1 || true
+  echo "report: $out/report.txt"
+  grep -E "^ +[0-9]" "$out/report.txt" | head -40
 }
 
 cmd_ab() {
@@ -171,9 +227,9 @@ cmd_ab() {
     exit 1
   }
   echo "simultaneous A/B: A=$pida ($(basename "$a")) B=$pidb ($(basename "$b")) for ${seconds}s"
-  perf stat -p "$pida" -e task-clock:u,cycles:u,instructions:u,branches:u,branch-misses:u,cache-references:u,cache-misses:u,L1-dcache-load-misses:u,minor-faults:u -- sleep "$seconds" 2>"$out_a" &
+  perf stat -p "$pida" -e task-clock:u,cycles:u,instructions:u,branches:u,branch-misses:u,L1-dcache-load-misses:u,minor-faults:u -- sleep "$seconds" 2>"$out_a" &
   sa=$!
-  perf stat -p "$pidb" -e task-clock:u,cycles:u,instructions:u,branches:u,branch-misses:u,cache-references:u,cache-misses:u,L1-dcache-load-misses:u,minor-faults:u -- sleep "$seconds" 2>"$out_b" &
+  perf stat -p "$pidb" -e task-clock:u,cycles:u,instructions:u,branches:u,branch-misses:u,L1-dcache-load-misses:u,minor-faults:u -- sleep "$seconds" 2>"$out_b" &
   sb=$!
   wait "$sa" "$sb" || true
   kill "$pa" "$pb" 2>/dev/null || true
@@ -232,17 +288,36 @@ cmd_heap() {
   mkdir -p "$out"
   out="$(cd "$out" && pwd)"
   wrap="$out/wrap.sh"
-  # heaptrack must be the parent of triage (it strips LD_PRELOAD across exec).
-  # Put heaptrack inside the PTY child so the profiled process is triage.
+  app_exe="$(readlink -f "$bin" || printf '%s' "$bin")"
   cat >"$wrap" <<EOF
-#!/bin/sh
+#!/usr/bin/env bash
 cd $(printf '%q' "$out")
-exec heaptrack --record-only -- $(printf '%q' "$bin") "\$@"
+heaptrack --record-only -- $(printf '%q' "$bin") "\$@" 0<&0 &
+HT=\$!
+APP_EXE=$(printf '%q' "$app_exe")
+APP_BASE=$(printf '%q' "$(basename "$bin")")
+stop_app() {
+  tries=0
+  while [ "\$tries" -lt 20 ]; do
+    for c in \$(pgrep -P "\$HT" 2>/dev/null); do
+      exe=\$(readlink "/proc/\$c/exe" 2>/dev/null || true)
+      if [ "\$exe" = "\$APP_EXE" ] || [ "\${exe##*/}" = "\$APP_BASE" ]; then
+        kill -TERM "\$c" 2>/dev/null
+        return 0
+      fi
+    done
+    tries=\$((tries + 1))
+    sleep 0.1
+  done
+  kill -TERM "\$HT" 2>/dev/null || true
+}
+trap 'stop_app; wait "\$HT" 2>/dev/null; exit 0' TERM INT
+wait "\$HT"
 EOF
   chmod +x "$wrap"
   python3 "$PTY_HOLD" --seconds "$seconds" "$wrap"
   echo "heaptrack data under $out"
-  ls -1 "$out"/heaptrack.*.gz 2>/dev/null || true
+  ls -1 "$out"/heaptrack.* 2>/dev/null || true
 }
 
 cmd_uprof() {
@@ -277,9 +352,6 @@ EOF
     cat "$out"
     if command -v eu-addr2line >/dev/null 2>&1; then
       local top="$out.top"
-      # Sort by hits (col 1); take hottest 20. Prefer PIE file_offset (+0x…) for
-      # addr2line against the dump's object (libc/libstdc++/triage), not always
-      # $bin — same low offsets collide across PIEs. Avoid `head` under pipefail.
       awk '
         /^[[:space:]]*[0-9]+[[:space:]]+0x/ {
           hits=$1; pc=$2; off=$3;
@@ -312,6 +384,57 @@ EOF
     echo "uprof produced no output at $out" >&2
     exit 1
   fi
+}
+
+cmd_rss() {
+  local bin="" seconds=120 interval=5
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --bin) bin=$2; shift 2 ;;
+      --seconds) seconds=$2; shift 2 ;;
+      --interval) interval=$2; shift 2 ;;
+      *) usage ;;
+    esac
+  done
+  [ -n "$bin" ] || usage
+  bin="$(abspath "$bin")"
+  local stamp out holder pid_file target
+  stamp="$(date -u +%Y%m%dT%H%M%SZ)"
+  out="$OUT_DIR/rss-$stamp.csv"
+  pid_file="$OUT_DIR/rss-$stamp.pid"
+  echo "writing $out (every ${interval}s for ${seconds}s)"
+  start_hold "$bin" "$((seconds + 3))" "$pid_file"
+  holder=$HOLD_PID
+  target="$(wait_target_pid "$pid_file" "$(basename "$bin")" "$holder")" || {
+    kill "$holder" 2>/dev/null || true
+    exit 1
+  }
+  echo "t_sec,VmRSS_kB,VmHWM_kB,RssAnon_kB,RssFile_kB,Pss_kB,Private_Dirty_kB,Shared_Clean_kB,voluntary,nonvoluntary" >"$out"
+  local t=0
+  while [ "$t" -le "$seconds" ]; do
+    if [ -d "/proc/$target" ]; then
+      local vmrss vmhwm anon file pss privdirty sharedc volg nvolg
+      vmrss="$(awk '$1=="VmRSS:"{print $2}' "/proc/$target/status" 2>/dev/null || true)"
+      vmhwm="$(awk '$1=="VmHWM:"{print $2}' "/proc/$target/status" 2>/dev/null || true)"
+      anon="$(awk '$1=="RssAnon:"{print $2}' "/proc/$target/status" 2>/dev/null || true)"
+      file="$(awk '$1=="RssFile:"{print $2}' "/proc/$target/status" 2>/dev/null || true)"
+      volg="$(awk '$1=="voluntary_ctxt_switches:"{print $2}' "/proc/$target/status" 2>/dev/null || true)"
+      nvolg="$(awk '$1=="nonvoluntary_ctxt_switches:"{print $2}' "/proc/$target/status" 2>/dev/null || true)"
+      pss="$(awk '$1=="Pss:"{print $2}' "/proc/$target/smaps_rollup" 2>/dev/null || true)"
+      privdirty="$(awk '$1=="Private_Dirty:"{print $2}' "/proc/$target/smaps_rollup" 2>/dev/null || true)"
+      sharedc="$(awk '$1=="Shared_Clean:"{print $2}' "/proc/$target/smaps_rollup" 2>/dev/null || true)"
+      echo "$t,${vmrss:-},${vmhwm:-},${anon:-},${file:-},${pss:-},${privdirty:-},${sharedc:-},${volg:-},${nvolg:-}" >>"$out"
+    fi
+    t=$((t + interval))
+    [ "$t" -gt "$seconds" ] || sleep "$interval"
+  done
+  kill "$holder" 2>/dev/null || true
+  wait "$holder" 2>/dev/null || true
+  rm -f "$pid_file"
+  echo "summary (first/last/min/max per column):"
+  awk -F, 'NR>1 { for (i=2;i<=6;i++) { if (!(i in mn) || $i<mn[i]) mn[i]=$i; if (!(i in mx) || $i>mx[i]) mx[i]=$i; last[i]=$i; if (NR==2) first[i]=$i } }
+    END { split("VmRSS,VmHWM,RssAnon,RssFile,Pss", names, ",");
+      for (i=2;i<=6;i++) printf "  %-10s first=%s last=%s min=%s max=%s\n", names[i-1], first[i], last[i], mn[i], mx[i] }' "$out"
 }
 
 cmd_smaps() {
@@ -360,6 +483,8 @@ case "$cmd" in
   strace) cmd_strace "$@" ;;
   heap) cmd_heap "$@" ;;
   uprof) cmd_uprof "$@" ;;
+  rss) cmd_rss "$@" ;;
+  record) cmd_record "$@" ;;
   smaps) cmd_smaps "$@" ;;
   *) usage ;;
 esac

@@ -12,8 +12,6 @@
 #include <optional>
 #include <string>
 #include <string_view>
-#include <unordered_map>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -54,20 +52,20 @@ std::string ascii_fold(std::string_view text) {
     if (unit.valid && unit.bytes > 1) {
       switch (unit.cp) {
         case 0x00b7:
-        case 0x2014: out += '-'; break;           // middle dot / em dash
-        case 0x2192: out += "->"; break;          // right arrow
-        case 0x2190: out += "<-"; break;          // left arrow
-        case 0x2191: out += '^'; break;           // up arrow
-        case 0x2193: out += 'v'; break;           // down arrow
-        case 0x25cf: out += '*'; break;           // black circle
-        case 0x258f: out += '#'; break;           // left block (cursor)
-        case 0x23f8: out += "||"; break;          // pause sign
-        case 0x00b0: break;                       // degree sign
-        case 0x2026: out += ".."; break;          // ellipsis
-        case 0x25bc: out += 'v'; break;           // sort down
-        case 0x25b2: out += '^'; break;           // sort up
-        case 0x2502: out += '|'; break;           // vertical rule
-        case 0x2500: out += '-'; break;           // horizontal rule
+        case 0x2014: out += '-'; break;
+        case 0x2192: out += "->"; break;
+        case 0x2190: out += "<-"; break;
+        case 0x2191: out += '^'; break;
+        case 0x2193: out += 'v'; break;
+        case 0x25cf: out += '*'; break;
+        case 0x258f: out += '#'; break;
+        case 0x23f8: out += "||"; break;
+        case 0x00b0: break;
+        case 0x2026: out += ".."; break;
+        case 0x25bc: out += 'v'; break;
+        case 0x25b2: out += '^'; break;
+        case 0x2502: out += '|'; break;
+        case 0x2500: out += '-'; break;
         case 0x256d: case 0x256e: case 0x2570: case 0x256f: out += '+'; break;
         default: out += '?'; break;
       }
@@ -87,9 +85,6 @@ std::string clip_text(std::string_view text, int width, bool ascii) {
   return truncate_to_width(folded, width, ascii ? ".." : "\u2026");
 }
 
-// Paths are more useful with their tail visible. Keep the beginning and the
-// project/directory tail, and only fall back to end clipping for non-ASCII
-// strings where byte offsets are unsafe.
 std::string clip_middle(std::string_view text, int width, bool ascii) {
   if (width <= 0) return {};
   if (display_width(text) <= width) return std::string(text);
@@ -116,8 +111,7 @@ bool plain_ascii(std::string_view text) {
 void put(Frame& frame, int x, int y, int max_width, std::string_view text, Style style,
          bool ascii) {
   if (max_width <= 0 || y < 0 || y >= frame.height() || x < 0 || x >= frame.width()) return;
-  // Untrusted labels are sanitized before width/clipping math so an escape byte
-  // cannot distort measurement; Frame::put_text repeats the check defensively.
+
   if (std::any_of(text.begin(), text.end(), [](char raw) {
         const auto byte = static_cast<unsigned char>(raw);
         return byte < 0x20 || byte == 0x7f;
@@ -160,6 +154,30 @@ void Pen::add(std::string_view text, Style style) {
   col += display_width(clipped);
 }
 
+void Pen::add_padded(std::string_view text, int width, Style style) {
+  if (width <= 0) return;
+  const int room = end - col;
+  if (room <= 0) return;
+  const int field = std::min(width, room);
+  if (plain_ascii(text) && static_cast<int>(text.size()) <= field) {
+    const int n = static_cast<int>(text.size());
+    if (n > 0) {
+      frame.put_text(col, y, text, style);
+      col += n;
+    }
+    int pad = field - n;
+    static constexpr std::string_view kSpaces = "                                ";
+    while (pad > 0) {
+      const int chunk = std::min(pad, static_cast<int>(kSpaces.size()));
+      frame.put_text(col, y, kSpaces.substr(0, static_cast<std::size_t>(chunk)), style);
+      col += chunk;
+      pad -= chunk;
+    }
+    return;
+  }
+  add(pad_field(text, width, ascii), style);
+}
+
 void Pen::right(std::string_view text, Style style) {
   const std::string clipped = clip_text(text, end - col, ascii);
   const int w = display_width(clipped);
@@ -177,8 +195,6 @@ PanelContent draw_panel(Frame& frame, const Box& box, std::string_view title,
   const Style title_style = make_style(title_role, ColorRole::Panel, focused);
   const Style meta_style = make_style(ColorRole::Dim, ColorRole::Panel);
 
-  // Borders are the hottest drawing path; write cells directly instead of
-  // running each glyph through clipping and a temporary string.
   const auto border_cell = [&](int x, int y, std::string_view glyph) {
     if (x < 0 || y < 0 || x >= frame.width() || y >= frame.height()) return;
     Cell& cell = frame.at(x, y);
@@ -200,7 +216,6 @@ PanelContent draw_panel(Frame& frame, const Box& box, std::string_view title,
     border_cell(box.x + box.w - 1, y, line_v(ascii));
   }
 
-  // Embedded title and right-aligned meta, both carved out of the top border.
   int meta_start = box.x + box.w - 1;
   if (!meta.empty()) {
     const std::string meta_text = " " + std::string(meta) + " ";
@@ -218,34 +233,6 @@ PanelContent draw_panel(Frame& frame, const Box& box, std::string_view title,
     }
   }
   return PanelContent{box.x + 2, box.y + 1, std::max(0, box.w - 4), std::max(0, box.h - 2)};
-}
-
-void draw_bar(Frame& frame, int x, int y, int length, double fraction, ColorRole fill,
-              bool ascii) {
-  if (length <= 0) return;
-  frame.bar(x, y, length, fraction, make_style(fill, ColorRole::Panel),
-            make_style(ColorRole::BarEmpty, ColorRole::BarEmpty), ascii);
-}
-
-void draw_split_bar(Frame& frame, int x, int y, int length, double used_fraction,
-                    double cache_fraction, bool ascii) {
-  if (length <= 0) return;
-  frame.bar(x, y, length, used_fraction,
-            make_style(ColorRole::Bar, ColorRole::Panel),
-            make_style(ColorRole::BarEmpty, ColorRole::BarEmpty), ascii);
-  const int used_cells = used_fraction <= 0.0
-                             ? 0
-                             : std::clamp(static_cast<int>(std::lround(used_fraction *
-                                                                       static_cast<double>(length))),
-                                          1, length);
-  const int cache_cells = cache_fraction <= 0.0
-                              ? 0
-                              : static_cast<int>(std::lround(cache_fraction *
-                                                             static_cast<double>(length)));
-  const int begin = std::max(0, used_cells - cache_cells);
-  for (int i = begin; i < used_cells; ++i) {
-    frame.at(x + i, y).style = make_style(ColorRole::Ghost, ColorRole::Panel);
-  }
 }
 
 void draw_meter(Frame& frame, int x, int y, int length, double fraction, ColorRole fill,
@@ -325,16 +312,35 @@ ColorRole cpu_color(double percent) {
   return ColorRole::Default;
 }
 
+namespace {
+
+std::string format_fixed_suffix(double value, int precision, std::string_view suffix,
+                                const char* format) {
+  std::array<char, 64> buf{};
+  const auto res =
+      std::to_chars(buf.data(), buf.data() + buf.size(), value, std::chars_format::fixed, precision);
+  if (res.ec != std::errc{}) {
+    std::string out = std::vformat(format, std::make_format_args(value));
+    out.append(suffix);
+    return out;
+  }
+  std::string out(buf.data(), res.ptr);
+  out.append(suffix);
+  return out;
+}
+
+}
+
 std::string fmt_compact_bytes(std::uint64_t bytes) {
   constexpr double kib = 1024.0;
   constexpr double mib = 1024.0 * kib;
   constexpr double gib = 1024.0 * mib;
   const double v = static_cast<double>(bytes);
   if (v <= 0.0) return std::string(dot(false));
-  if (v >= gib) return std::format("{:.1f}G", v / gib);
-  if (v >= mib) return std::format("{:.0f}M", v / mib);
-  if (v >= kib) return std::format("{:.0f}K", v / kib);
-  return std::format("{:.0f}B", v);
+  if (v >= gib) return format_fixed_suffix(v / gib, 1, "G", "{:.1f}");
+  if (v >= mib) return format_fixed_suffix(v / mib, 0, "M", "{:.0f}");
+  if (v >= kib) return format_fixed_suffix(v / kib, 0, "K", "{:.0f}");
+  return format_fixed_suffix(v, 0, "B", "{:.0f}");
 }
 
 std::string fmt_rate(std::optional<double> bytes_per_sec, bool ascii) {
@@ -343,14 +349,14 @@ std::string fmt_rate(std::optional<double> bytes_per_sec, bool ascii) {
   if (v < 1.0) return std::string(dot(ascii));
   constexpr double mib = 1024.0 * 1024.0;
   constexpr double kib = 1024.0;
-  if (v >= mib) return std::format("{:.1f}M/s", v / mib);
-  if (v >= kib) return std::format("{:.0f}K/s", v / kib);
-  return std::format("{:.0f}B/s", v);
+  if (v >= mib) return format_fixed_suffix(v / mib, 1, "M/s", "{:.1f}");
+  if (v >= kib) return format_fixed_suffix(v / kib, 0, "K/s", "{:.0f}");
+  return format_fixed_suffix(v, 0, "B/s", "{:.0f}");
 }
 
 std::string fmt_percent(std::optional<double> percent, bool ascii) {
   if (!percent.has_value()) return std::string(dash(ascii));
-  return std::format("{:.1f}%", *percent);
+  return format_fixed_suffix(*percent, 1, "%", "{:.1f}");
 }
 
 std::string fmt_replay_age(double seconds) {
@@ -439,8 +445,7 @@ std::string fmt_ratio(int used, int limit, bool ascii) {
 }
 
 std::string fmt_fd_ratio(std::optional<int> fds, std::optional<int> limit, bool ascii) {
-  // A process whose fd table is unreadable has no count, not a count of zero.
-  // Printing "-/1024" implied the former; a ghost dot says "not exposed".
+
   if (!fds.has_value()) return std::string(dot(ascii));
   if (!limit.has_value() || *limit <= 0) return std::string(dash(ascii));
   std::string cap;
@@ -454,6 +459,16 @@ std::string fmt_fd_ratio(std::optional<int> fds, std::optional<int> limit, bool 
     cap = std::to_string(*limit);
   }
   return std::to_string(*fds) + "/" + cap;
+}
+
+void append_padded(std::string& out, std::string_view text, int width, bool ascii) {
+  if (width <= 0) return;
+  if (plain_ascii(text) && static_cast<int>(text.size()) <= width) {
+    out.append(text);
+    out.append(static_cast<std::size_t>(width - static_cast<int>(text.size())), ' ');
+    return;
+  }
+  out.append(pad_field(text, width, ascii));
 }
 
 std::string pad_field(std::string_view text, int width, bool ascii) {
@@ -589,4 +604,4 @@ std::string device_short(std::string_view device) {
   if (device.starts_with("/dev/")) return std::string(device.substr(5));
   return std::string(device);
 }
-}  // namespace vt::render_internal
+}

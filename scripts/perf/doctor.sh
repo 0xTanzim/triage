@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Verify the professional performance-engineering toolkit is ready for
-# agentic CPU / heap / BPF / stress / sanitizer work on triage.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -90,6 +88,7 @@ have eu-readelf && ok "eu-readelf" || warn "elfutils missing"
 have eu-addr2line && ok "eu-addr2line (uprof PC symbolization)" || warn "eu-addr2line missing"
 have nm && ok "nm" || bad "nm missing"
 have objdump && ok "objdump" || bad "objdump missing"
+have dot && ok "graphviz dot" || warn "graphviz missing"
 
 section "Heap / allocation tracking"
 have heaptrack && ok "heaptrack" || bad "heaptrack missing"

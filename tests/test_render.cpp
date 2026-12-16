@@ -1,3 +1,5 @@
+#include <algorithm>
+#include <cmath>
 #include <limits>
 #include <optional>
 #include <string>
@@ -47,70 +49,6 @@ VT_TEST(frame_does_not_split_a_wide_glyph) {
   VT_CHECK(frame.at(2, 0).continuation || frame.at(2, 0).text_view() == " ");
 }
 
-VT_TEST(frame_bar_fills_proportionally) {
-  Frame frame(10, 1);
-  frame.fill(Style{});
-  frame.bar(0, 0, 10, 0.5, Style{ColorRole::Bar}, Style{ColorRole::BarEmpty}, false);
-  int filled = 0;
-  for (int x = 0; x < 10; ++x) {
-    if (frame.at(x, 0).style.fg == ColorRole::Bar) ++filled;
-  }
-  VT_CHECK_EQ(filled, 5);
-}
-
-VT_TEST(frame_bar_track_paints_a_solid_background) {
-  // The unfilled part of a bar is a filled strip, not a faint glyph: without
-  // it a short bar reads as a floating stub with no scale.
-  Frame frame(10, 1);
-  frame.fill(Style{});
-  frame.bar(0, 0, 10, 0.3, Style{ColorRole::Bar}, Style{ColorRole::BarEmpty}, false);
-  VT_CHECK_EQ(frame.at(0, 0).text_view(), std::string_view{"\u2588"});
-  VT_CHECK_EQ(frame.at(9, 0).text_view(), std::string_view{" "});
-  VT_CHECK(frame.at(9, 0).style.bg == ColorRole::BarEmpty);
-}
-
-VT_TEST(frame_bar_nonzero_always_lights_at_least_one_cell) {
-  // A value and its bar must never disagree about whether the value is zero.
-  // lround(0.08 * 4) is 0, which used to paint a blank bar beside "8%".
-  struct Case {
-    double fraction;
-    int length;
-    int filled;
-  };
-  const Case cases[] = {
-      {0.0, 4, 0}, {0.01, 4, 1}, {0.08, 4, 1}, {0.5, 4, 2}, {1.0, 4, 4},
-      {0.0, 11, 0}, {0.01, 11, 1}, {0.08, 11, 1}, {0.5, 11, 6}, {1.0, 11, 11},
-  };
-  for (const bool ascii : {false, true}) {
-    for (const auto& c : cases) {
-      Frame frame(c.length, 2);
-      frame.fill(Style{});
-      frame.bar(0, 0, c.length, c.fraction, Style{ColorRole::Bar}, Style{ColorRole::BarEmpty},
-                ascii);
-      const std::string on = ascii ? std::string{"#"} : std::string{"\u2588"};
-      int filled = 0;
-      for (int x = 0; x < c.length; ++x) {
-        if (frame.at(x, 0).text_view() == on) ++filled;
-      }
-      VT_CHECK_EQ(filled, c.filled);
-      VT_CHECK((c.fraction == 0.0) == (filled == 0));  // zero and empty agree
-    }
-  }
-}
-
-VT_TEST(frame_bar_clamps_out_of_range_and_nan_fractions) {
-  Frame frame(4, 1);
-  frame.fill(Style{});
-  frame.bar(0, 0, 4, -0.5, Style{ColorRole::Bar}, Style{ColorRole::BarEmpty}, false);
-  VT_CHECK_EQ(frame.at(0, 0).text_view(), std::string_view{" "});  // negative is not a value
-  frame.bar(0, 0, 4, 2.0, Style{ColorRole::Bar}, Style{ColorRole::BarEmpty}, false);
-  VT_CHECK_EQ(frame.at(3, 0).text_view(), std::string_view{"\u2588"});  // over 100% saturates
-  const double nan = std::numeric_limits<double>::quiet_NaN();
-  frame.fill(Style{});
-  frame.bar(0, 0, 4, nan, Style{ColorRole::Bar}, Style{ColorRole::BarEmpty}, false);
-  VT_CHECK_EQ(frame.at(0, 0).text_view(), std::string_view{" "});
-}
-
 VT_TEST(frame_sparkline_maps_levels) {
   Frame frame(4, 1);
   frame.fill(Style{});
@@ -121,21 +59,37 @@ VT_TEST(frame_sparkline_maps_levels) {
   VT_CHECK_EQ(frame.at(3, 0).text_view(), std::string_view{"\u2588"});
 }
 
+namespace {
+
+double wcag_channel(std::uint8_t v) {
+  const double c = static_cast<double>(v) / 255.0;
+  return c <= 0.03928 ? c / 12.92 : std::pow((c + 0.055) / 1.055, 2.4);
+}
+
+double wcag_luminance(Rgb c) {
+  return 0.2126 * wcag_channel(c.r) + 0.7152 * wcag_channel(c.g) + 0.0722 * wcag_channel(c.b);
+}
+
+double wcag_contrast(Rgb a, Rgb b) {
+  const double la = wcag_luminance(a);
+  const double lb = wcag_luminance(b);
+  return (std::max(la, lb) + 0.05) / (std::min(la, lb) + 0.05);
+}
+
+}
+
 VT_TEST(theme_contrast_meets_targets) {
-  // The dashboard paints every theme's declared background as its canvas, so
-  // text roles must clear 4.5:1 against it for every theme. Canvas, the bars
-  // and the border are paint or structure, not text, and get a visibility bar
-  // of their own instead.
+
   static constexpr ColorRole kTextRoles[] = {
       ColorRole::Default, ColorRole::Dim,  ColorRole::Accent, ColorRole::Good,
       ColorRole::Warn,    ColorRole::Critical, ColorRole::Header, ColorRole::Focus};
   const Theme* themes[] = {&dark_theme(), &light_theme(), &tty16_theme()};
   for (const Theme* theme : themes) {
     for (const ColorRole role : kTextRoles) {
-      const double ratio = contrast_ratio(theme->rgb(role), theme->background);
+      const double ratio = wcag_contrast(theme->rgb(role), theme->background);
       VT_CHECK(ratio >= 4.5);
     }
-    VT_CHECK(contrast_ratio(theme->rgb(ColorRole::Border), theme->background) >= 1.8);
+    VT_CHECK(wcag_contrast(theme->rgb(ColorRole::Border), theme->background) >= 1.8);
     VT_CHECK_EQ(theme->rgb(ColorRole::Canvas).r, theme->background.r);
     VT_CHECK_EQ(theme->rgb(ColorRole::Canvas).g, theme->background.g);
     VT_CHECK_EQ(theme->rgb(ColorRole::Canvas).b, theme->background.b);
@@ -143,10 +97,7 @@ VT_TEST(theme_contrast_meets_targets) {
 }
 
 VT_TEST(style_encoding_paints_the_canvas_not_the_text_role) {
-  // Regression: the renderer once used the near-white body-text colour as the
-  // canvas paint, leaving every Default-fg row the same colour as the panel
-  // behind it (contrast 1.0:1). A default background must resolve to the
-  // theme's canvas, never to the Default text colour.
+
   const EnvView env{[](std::string_view key) -> std::optional<std::string> {
     if (key == "COLORTERM") return std::string{"truecolor"};
     if (key == "TERM") return std::string{"xterm"};
@@ -156,9 +107,9 @@ VT_TEST(style_encoding_paints_the_canvas_not_the_text_role) {
   const std::string body = encode_style(dark_theme(), caps, Style{ColorRole::Default});
   const std::string canvas =
       encode_style(dark_theme(), caps, Style{ColorRole::Default, ColorRole::Canvas});
-  VT_CHECK(body.find("48;2;13;16;21") != std::string::npos);  // cockpit canvas
-  VT_CHECK(body.find("38;2;221;228;238") != std::string::npos);  // Ink text
-  VT_CHECK_EQ(body, canvas);  // explicit Canvas bg matches the default mapping
+  VT_CHECK(body.find("48;2;13;16;21") != std::string::npos);
+  VT_CHECK(body.find("38;2;221;228;238") != std::string::npos);
+  VT_CHECK_EQ(body, canvas);
   const auto& light = light_theme();
   const std::string light_body = encode_style(light, caps, Style{ColorRole::Default});
   VT_CHECK(light_body.find("48;2;247;249;251") != std::string::npos);
@@ -170,7 +121,7 @@ VT_TEST(theme_cycle_helpers) {
   VT_CHECK(&theme_at_index(0) == &dark_theme());
   VT_CHECK(&theme_at_index(1) == &light_theme());
   VT_CHECK(&theme_at_index(2) == &tty16_theme());
-  VT_CHECK(&theme_at_index(7) == &dark_theme());   // clamped, never out of range
+  VT_CHECK(&theme_at_index(7) == &dark_theme());
   VT_CHECK(&theme_at_index(-3) == &dark_theme());
   VT_CHECK_EQ(theme_index_by_name("light"), 1);
   VT_CHECK_EQ(theme_index_by_name("bogus"), 0);

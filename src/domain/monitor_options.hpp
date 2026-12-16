@@ -1,6 +1,5 @@
 #pragma once
-// The monitor's resolved runtime options. The cockpit is the product's only
-// command, so this type carries only what the event loop needs.
+
 #include <cstdint>
 #include <string>
 
@@ -16,4 +15,4 @@ struct MonitorOptions {
   bool no_gpu{false};
 };
 
-}  // namespace vt
+}

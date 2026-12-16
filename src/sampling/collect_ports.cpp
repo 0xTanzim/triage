@@ -43,8 +43,7 @@ void collect_ports(Snapshot& s, Baselines& baselines, const CollectOptions& opti
   const bool due =
       !baselines.ports || baselines.ports_at == std::chrono::steady_clock::time_point{} ||
       (ports_wanted && !baselines.ports_built_live) ||
-      (ports_wanted ? (options.port_period <= std::chrono::milliseconds{0} ||
-                       now - baselines.ports_at >= options.port_period)
+      (ports_wanted ? tier_due(options.port_period, baselines.ports_at, now)
                     : (shared_sockets != nullptr));
   if (!due) {
     if (baselines.ports) {
@@ -69,7 +68,8 @@ void collect_ports(Snapshot& s, Baselines& baselines, const CollectOptions& opti
           : (fallback_sockets = linux_sources::socket_summary(baselines.collect_connections),
              *fallback_sockets);
   if (!sockets.available()) {
-    baselines.ports = Metric<std::vector<PortSample>>::absent(sockets.why(), sockets.source());
+    baselines.ports =
+        Metric<std::shared_ptr<const PortTable>>::absent(sockets.why(), sockets.source());
     baselines.ports_at = now;
     baselines.ports_built_live = ports_wanted;
     s.ports = *baselines.ports;
@@ -86,10 +86,10 @@ void collect_ports(Snapshot& s, Baselines& baselines, const CollectOptions& opti
   s.tcp_health = tcp_health;
 
   if (!ports_wanted && baselines.ports) {
-    baselines.ports_at = now;
     baselines.ports_built_live = false;
     s.ports = *baselines.ports;
-    s.ports_age = std::chrono::milliseconds{0};
+    s.ports_age =
+        std::chrono::duration_cast<std::chrono::milliseconds>(now - baselines.ports_at);
     return;
   }
 
@@ -99,10 +99,6 @@ void collect_ports(Snapshot& s, Baselines& baselines, const CollectOptions& opti
     if (socket.listening) listening.emplace(socket.inode, &socket);
   }
 
-  // New listeners must not wait for the 30 s fd-detail tier to acquire an
-  // owner. Scan fds only when a listening inode is unknown to every cached
-  // map; in steady state this costs nothing, and a freshly started dev server
-  // becomes actionable on the next one-second port refresh.
   std::unordered_set<std::uint64_t> known_inodes;
   for (const auto& [key, detail] : baselines.process_details) {
     (void)key;
@@ -121,9 +117,7 @@ void collect_ports(Snapshot& s, Baselines& baselines, const CollectOptions& opti
   std::unordered_set<std::uint64_t> missing;
   for (const auto& [inode, socket] : listening) {
     if (known_inodes.contains(inode)) continue;
-    // A socket created by another user can never have its /proc/<pid>/fd map
-    // read by this unprivileged monitor. It is honestly reported as
-    // `root (perm)`; scanning every process again would only burn CPU.
+
     if (socket->uid != self_uid) continue;
     const auto miss = baselines.socket_owner_misses.find(inode);
     if (miss != baselines.socket_owner_misses.end() && now - miss->second < kOwnerRetry) {
@@ -134,11 +128,7 @@ void collect_ports(Snapshot& s, Baselines& baselines, const CollectOptions& opti
   const ProcessSummary* processes =
       s.processes.available() ? (*s.processes).get() : nullptr;
   if (!missing.empty() && processes != nullptr) {
-    // Sweeping every /proc/<pid>/fd on every new ephemeral socket (browsers
-    // and gvfs open them constantly) was measurable idle cost. First scan the
-    // processes already known to own sockets; that covers a new listener from
-    // an existing server. Only when that fails does a full sweep follow, and a
-    // failed identity is then cached for 10 s.
+
     std::unordered_set<int> known_servers;
     for (const auto& [key, detail] : baselines.process_details) {
       (void)key;
@@ -158,16 +148,19 @@ void collect_ports(Snapshot& s, Baselines& baselines, const CollectOptions& opti
             (process.starttime & 0xFFFFFFFFULL);
         const auto detail_it = baselines.process_details.find(key);
         if (detail_it == baselines.process_details.end()) continue;
+        bool appended = false;
         for (const auto inode : fds->socket_inodes) {
           const auto want = missing.find(inode);
           if (want == missing.end()) continue;
-          if (std::find(detail_it->second.socket_inodes.begin(),
-                        detail_it->second.socket_inodes.end(),
-                        inode) == detail_it->second.socket_inodes.end()) {
-            detail_it->second.socket_inodes.push_back(inode);
-          }
+          detail_it->second.socket_inodes.push_back(inode);
+          appended = true;
           baselines.socket_owner_misses.erase(inode);
           missing.erase(want);
+        }
+        if (appended) {
+          auto& inodes = detail_it->second.socket_inodes;
+          std::sort(inodes.begin(), inodes.end());
+          inodes.erase(std::unique(inodes.begin(), inodes.end()), inodes.end());
         }
       }
     };
@@ -181,8 +174,7 @@ void collect_ports(Snapshot& s, Baselines& baselines, const CollectOptions& opti
     (void)key;
     for (const auto inode : detail.socket_inodes) {
       if (!listening.contains(inode)) continue;
-      // When master + forked workers share a listening socket inode, prefer the
-      // lowest PID (master/listener creator) deterministically over hash order.
+
       const auto it = owner_by_inode.find(inode);
       if (it == owner_by_inode.end() || detail.pid.v < it->second->pid.v) {
         owner_by_inode[inode] = &detail;
@@ -213,7 +205,11 @@ void collect_ports(Snapshot& s, Baselines& baselines, const CollectOptions& opti
   };
   std::vector<int> desc_stack;
   std::vector<int> desc_seen;
+  std::unordered_map<int, int> descendant_cache;
   const auto descendant_count = [&](int root) {
+    if (const auto cached = descendant_cache.find(root); cached != descendant_cache.end()) {
+      return cached->second;
+    }
     int count = 0;
     desc_stack.clear();
     desc_seen.clear();
@@ -230,8 +226,10 @@ void collect_ports(Snapshot& s, Baselines& baselines, const CollectOptions& opti
         if (child.kernel_thread) continue;
         ++count;
         desc_stack.push_back(child.pid.v);
+        if (count >= 512) break;
       }
     }
+    descendant_cache.emplace(root, count);
     return count;
   };
 
@@ -273,19 +271,17 @@ void collect_ports(Snapshot& s, Baselines& baselines, const CollectOptions& opti
       row.starttime = detail.starttime;
       row.process = detail.name;
       row.user = detail.user;
-      row.container = detail.container;
+      row.container = shared_str(detail.container);
       row.app = detail.app;
       row.cwd = detail.cwd;
       row.cmdline = detail.cmdline;
-      row.service = detail.service;
+      row.service = shared_str(detail.service);
       row.stop_command = detail.stop_command;
-      row.container_managed = !detail.container.empty();
-      row.system_service = !detail.service.empty();
+      row.container_managed = !shared_str(detail.container).empty();
+      row.system_service = !shared_str(detail.service).empty();
       row.mapped = true;
       row.child_count = descendant_count(row.pid.v);
-      // Walk at most six ancestors; stop before an interactive shell,
-      // terminal multiplexer or the system manager. A runner/watcher is the
-      // actionable owner, because killing only its child respawns the server.
+
       int cursor = row.pid.v;
       for (int level = 0; level < 6; ++level) {
         const auto* proc = find_proc(cursor);
@@ -302,13 +298,12 @@ void collect_ports(Snapshot& s, Baselines& baselines, const CollectOptions& opti
         cursor = parent;
       }
       if (row.parent.empty()) {
-        if (!detail.container.empty()) {
-          row.parent = "container " + detail.container;
-        } else if (!detail.service.empty()) {
-          row.parent = "systemd (" + detail.service + ")";
+        if (!shared_str(detail.container).empty()) {
+          row.parent = "container " + shared_str(detail.container);
+        } else if (!shared_str(detail.service).empty()) {
+          row.parent = "systemd (" + shared_str(detail.service) + ")";
         } else {
-          // Walk up past sudo / session wrappers (up to 6 hops) to find a
-          // supervising systemd service or container.
+
           int anc = row.pid.v;
           for (int hop = 0; hop < 6; ++hop) {
             const auto* proc = find_proc(anc);
@@ -322,18 +317,18 @@ void collect_ports(Snapshot& s, Baselines& baselines, const CollectOptions& opti
                 (parent_proc->starttime & 0xFFFFFFFFULL);
             const auto pdet = baselines.process_details.find(pkey);
             if (pdet != baselines.process_details.end()) {
-              if (!pdet->second.service.empty()) {
-                row.service = pdet->second.service;
+              if (!shared_str(pdet->second.service).empty()) {
+                row.service = shared_str(pdet->second.service);
                 row.system_service = true;
                 row.stop_command = pdet->second.stop_command;
-                row.parent = "systemd (" + pdet->second.service + ") \u2191";
+                row.parent = "systemd (" + shared_str(pdet->second.service) + ") \u2191";
                 break;
               }
-              if (!pdet->second.container.empty()) {
-                row.container = pdet->second.container;
+              if (!shared_str(pdet->second.container).empty()) {
+                row.container = shared_str(pdet->second.container);
                 row.container_managed = true;
                 row.stop_command = pdet->second.stop_command;
-                row.parent = "container " + pdet->second.container + " \u2191";
+                row.parent = "container " + shared_str(pdet->second.container) + " \u2191";
                 break;
               }
             }
@@ -357,8 +352,7 @@ void collect_ports(Snapshot& s, Baselines& baselines, const CollectOptions& opti
       row.time_wait = count_it->second.time_wait;
       row.close_wait = count_it->second.close_wait;
     }
-    // IPv4/IPv6 duplicates, and multiple sockets of one service, are one row
-    // with a socket count. Exposure merges upward: any wildcard bind wins.
+
     const PortMergeKey key{
         row.port,
         row.mapped ? row.pid.v : 0,
@@ -391,14 +385,24 @@ void collect_ports(Snapshot& s, Baselines& baselines, const CollectOptions& opti
       }
     }
   }
-  std::sort(rows.begin(), rows.end(), [](const PortSample& a, const PortSample& b) {
+  std::vector<std::size_t> order(rows.size());
+  for (std::size_t i = 0; i < order.size(); ++i) order[i] = i;
+  std::sort(order.begin(), order.end(), [&rows](std::size_t ia, std::size_t ib) {
+    const PortSample& a = rows[ia];
+    const PortSample& b = rows[ib];
     if (a.port != b.port) return a.port < b.port;
     if (a.udp != b.udp) return !a.udp;
     if (a.mapped != b.mapped) return a.mapped;
-    return a.process < b.process;
+    if (a.process != b.process) return a.process < b.process;
+    return ia < ib;
   });
-  baselines.ports = Metric<std::vector<PortSample>>::ok(
-      std::move(rows), SourceId{"/proc/net/tcp + /proc/<pid>/fd"});
+  std::vector<PortSample> sorted_rows;
+  sorted_rows.reserve(rows.size());
+  for (const std::size_t idx : order) sorted_rows.push_back(std::move(rows[idx]));
+  rows.swap(sorted_rows);
+  baselines.ports = Metric<std::shared_ptr<const PortTable>>::ok(
+      std::make_shared<const PortTable>(std::move(rows)),
+      SourceId{"/proc/net/tcp + /proc/<pid>/fd"});
   baselines.ports_at = now;
   baselines.ports_built_live = ports_wanted;
   s.ports = *baselines.ports;
@@ -419,7 +423,7 @@ void collect_ports(Snapshot& s, Baselines& baselines, const CollectOptions& opti
       }
     }
     std::unordered_map<std::uint64_t, const ProcessSample*> owner_of_active;
-    // Reuse cached process_details socket inodes before falling back to live fd walks.
+
     for (const auto& [pkey, detail] : baselines.process_details) {
       (void)pkey;
       if (detail.socket_inodes.empty()) continue;
@@ -507,4 +511,4 @@ void collect_ports(Snapshot& s, Baselines& baselines, const CollectOptions& opti
         std::move(conns), SourceId{"/proc/net/tcp + /proc/<pid>/fd"});
   }
 }
-}  // namespace vt::collect_internal
+}

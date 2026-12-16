@@ -1,5 +1,5 @@
 #pragma once
-// What this terminal can actually do. Nothing is assumed.
+
 #include <functional>
 #include <optional>
 #include <string>
@@ -37,4 +37,4 @@ struct Capabilities {
                                                int height);
 [[nodiscard]] Capabilities detect_terminal(int fd);
 
-}  // namespace vt
+}

@@ -19,7 +19,7 @@ constexpr SourceId kPidStat{"/proc/<pid>/stat"};
 constexpr SourceId kCpuInfo{"/proc/cpuinfo"};
 constexpr SourceId kCpuSet{"/sys/devices/system/cpu"};
 
-}  // namespace
+}
 
 Result<ProcStat> parse_proc_pid_stat(Pid pid, std::string_view text) {
   if (too_large(text)) return fail(Availability::ParseFailure, kPidStat, "input too large");
@@ -32,8 +32,6 @@ Result<ProcStat> parse_proc_pid_stat(Pid pid, std::string_view text) {
   out.pid = pid;
   out.comm = std::string(text.substr(open + 1, close - open - 1));
 
-  // Scanning the fields without materialising a token vector keeps the process
-  // sweep allocation-free: 400+ stat files arrive on every scan.
   std::string_view rest = text.substr(close + 1);
   std::string_view state_token;
   std::string_view ppid_token;
@@ -72,16 +70,26 @@ Result<ProcStat> parse_proc_pid_stat(Pid pid, std::string_view text) {
   if (field < 22) return fail(Availability::ParseFailure, kPidStat, "too few fields");
   if (state_token.empty()) return fail(Availability::ParseFailure, kPidStat, "empty state");
   out.state = state_token[0];
-  out.ppid = static_cast<int>(parse_i64(ppid_token).value_or(0));
-  out.utime = parse_u64(utime_token).value_or(0);
-  out.stime = parse_u64(stime_token).value_or(0);
-  out.num_threads = parse_u64(threads_token).value_or(0);
+  const auto ppid = parse_i64(ppid_token);
+  const auto utime = parse_u64(utime_token);
+  const auto stime = parse_u64(stime_token);
+  const auto threads = parse_u64(threads_token);
+  const auto rss = parse_i64(rss_token);
+  if (!ppid || *ppid < std::numeric_limits<int>::min() ||
+      *ppid > std::numeric_limits<int>::max() || !utime || !stime || !threads || !rss) {
+    return fail(Availability::ParseFailure, kPidStat, "bad numeric field");
+  }
+  out.ppid = static_cast<int>(*ppid);
+  out.utime = *utime;
+  out.stime = *stime;
+  out.num_threads = *threads;
   const auto st = parse_u64(start_token);
   if (!st) return fail(Availability::ParseFailure, kPidStat, "bad starttime");
   out.starttime = *st;
-  out.rss_pages = parse_i64(rss_token).value_or(0);
+  out.rss_pages = *rss;
   if (!processor_token.empty()) {
-    if (const auto processor = parse_i64(processor_token); processor && *processor >= 0) {
+    if (const auto processor = parse_i64(processor_token);
+        processor && *processor >= 0 && *processor <= std::numeric_limits<int>::max()) {
       out.processor = static_cast<int>(*processor);
     }
   }
@@ -116,7 +124,7 @@ Result<CpuInfo> parse_cpuinfo(std::string_view text) {
     in_block = false;
   };
 
-  for (const auto line : split_lines(text)) {
+  for (const auto line : lines_of(text)) {
     const auto colon = line.find(':');
     if (colon == std::string_view::npos) continue;
     const auto key = trim(line.substr(0, colon));
@@ -134,9 +142,17 @@ Result<CpuInfo> parse_cpuinfo(std::string_view text) {
     } else if (key == "vendor_id") {
       if (out.vendor.empty()) out.vendor = std::string(value);
     } else if (key == "physical id") {
-      if (in_block) current.package_id = static_cast<int>(parse_u64(value).value_or(0));
+      if (in_block) {
+        if (const auto v = parse_u64(value); v && *v <= static_cast<std::uint64_t>(std::numeric_limits<int>::max())) {
+          current.package_id = static_cast<int>(*v);
+        }
+      }
     } else if (key == "core id") {
-      if (in_block) current.core_id = static_cast<int>(parse_u64(value).value_or(0));
+      if (in_block) {
+        if (const auto v = parse_u64(value); v && *v <= static_cast<std::uint64_t>(std::numeric_limits<int>::max())) {
+          current.core_id = static_cast<int>(*v);
+        }
+      }
     } else if (key == "cpu MHz") {
       if (in_block) current.mhz = parse_double(value);
     }
@@ -192,7 +208,7 @@ Result<ProcessIo> parse_proc_pid_io(std::string_view text) {
   ProcessIo out;
   bool read = false;
   bool write = false;
-  for (const auto line : split_lines(text)) {
+  for (const auto line : lines_of(text)) {
     const auto colon = line.find(':');
     if (colon == std::string_view::npos) continue;
     const auto key = trim(line.substr(0, colon));
@@ -207,10 +223,10 @@ Result<ProcessIo> parse_proc_pid_io(std::string_view text) {
 
 Result<ProcessLimits> parse_proc_pid_limits(std::string_view text) {
   if (too_large(text)) return fail(Availability::ParseFailure, SourceId{"/proc/<pid>/limits"}, "input too large");
-  for (const auto line : split_lines(text)) {
+  for (const auto line : lines_of(text)) {
     if (!line.starts_with("Max open files")) continue;
-    const auto t = split_ws(line);
-    if (t.size() < 4) break;
+    std::array<std::string_view, 6> t{};
+    if (split_ws_fixed(line, t) < 4) break;
     if (t[3] == "unlimited") return ProcessLimits{};
     const auto soft = parse_u64(t[3]);
     if (!soft) return fail(Availability::ParseFailure, SourceId{"/proc/<pid>/limits"}, "bad soft limit");
@@ -222,7 +238,7 @@ Result<ProcessLimits> parse_proc_pid_limits(std::string_view text) {
 Result<CgroupPath> parse_proc_pid_cgroup(std::string_view text) {
   if (too_large(text)) return fail(Availability::ParseFailure, SourceId{"/proc/<pid>/cgroup"}, "input too large");
   std::string fallback;
-  for (const auto line : split_lines(text)) {
+  for (const auto line : lines_of(text)) {
     const auto first = line.find(':');
     if (first == std::string_view::npos) continue;
     const auto second = line.find(':', first + 1);
@@ -247,7 +263,7 @@ Result<DrmFdInfo> parse_drm_fdinfo(std::string_view text) {
   bool saw_total = false;
   std::uint64_t vram_sum = 0;
   bool saw_vram = false;
-  for (const auto raw_line : split_lines(text)) {
+  for (const auto raw_line : lines_of(text)) {
     const auto colon = raw_line.find(':');
     if (colon == std::string_view::npos) continue;
     const auto key = trim(raw_line.substr(0, colon));
@@ -260,20 +276,22 @@ Result<DrmFdInfo> parse_drm_fdinfo(std::string_view text) {
     } else if (key == "drm-client-id") {
       if (const auto v = parse_u64(val)) info.client_id = *v;
     } else if (key.starts_with("drm-engine-") && !key.starts_with("drm-engine-capacity-")) {
-      const auto tokens = split_ws(val);
-      if (!tokens.empty()) {
+      std::array<std::string_view, 2> tokens{};
+      const std::size_t ntokens = split_ws_fixed(val, tokens);
+      if (ntokens > 0) {
         if (const auto ns = parse_u64(tokens[0])) {
           info.engine_ns = sat_add_u64(info.engine_ns, *ns);
         }
       }
     } else if (key.starts_with("drm-resident-") || key.starts_with("drm-memory-vram") ||
                key.starts_with("drm-total-")) {
-      const auto tokens = split_ws(val);
-      if (tokens.empty()) continue;
+      std::array<std::string_view, 2> tokens{};
+      const std::size_t ntokens = split_ws_fixed(val, tokens);
+      if (ntokens == 0) continue;
       const auto num = parse_u64(tokens[0]);
       if (!num) continue;
       std::uint64_t bytes = *num;
-      if (tokens.size() >= 2) {
+      if (ntokens >= 2) {
         if (tokens[1] == "KiB") bytes = sat_mul_u64(*num, 1024ULL);
         else if (tokens[1] == "MiB") bytes = sat_mul_u64(*num, 1024ULL * 1024ULL);
         else if (tokens[1] == "GiB") bytes = sat_mul_u64(*num, 1024ULL * 1024ULL * 1024ULL);
@@ -295,4 +313,4 @@ Result<DrmFdInfo> parse_drm_fdinfo(std::string_view text) {
   return info;
 }
 
-}  // namespace vt::parsers
+}

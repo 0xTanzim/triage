@@ -8,6 +8,7 @@
 #include <bit>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <limits>
 #include <numeric>
 #include <string>
@@ -19,9 +20,6 @@
 namespace vt::linux_sources {
 namespace {
 
-// Minimal ABI surface. It mirrors the stable C entry points documented by the
-// NVIDIA driver; defining the structs locally avoids shipping or parsing a
-// vendor header and keeps the zero-build-dependency rule intact.
 using NvmlDevice = void*;
 using NvmlReturn = int;
 
@@ -70,11 +68,6 @@ T symbol(void* library, const char* name) {
   return std::bit_cast<T>(::dlsym(library, name));  // NOLINT(bugprone-bitwise-pointer-cast)
 }
 
-// One library load for the whole process. The vendor library maps roughly
-// 20 MiB and, when unloaded and reloaded, leaks an eventfd per cycle (observed
-// on driver 580.196.07). It is therefore loaded once and deliberately never
-// unloaded; a host that needs the smallest possible footprint can set
-// TRIAGE_DISABLE_NVML=1 and keep the DRM/procfs identity-only path.
 struct CachedDevice {
   NvmlDevice handle{nullptr};
   std::string model;
@@ -114,15 +107,13 @@ struct Session {
   bool ready{false};
 };
 
-std::string normalize_pci_bus_id(const char* raw);
+std::string normalize_pci_bus_id(std::string_view raw);
 
 Session& session() {
   static Session loaded = [] {
     Session s;
     if (std::getenv("TRIAGE_DISABLE_NVML") != nullptr) return s;
-    // A leftover vendor library on an Intel-only host must not map ~20 MiB
-    // for nothing. The NVIDIA kernel interface creates this node when a GPU
-    // is actually usable.
+
     if (::access("/dev/nvidiactl", F_OK) != 0) return s;
     for (const char* name : {"libnvidia-ml.so.1", "libnvidia-ml.so"}) {
       s.handle = ::dlopen(name, RTLD_NOW | RTLD_LOCAL);
@@ -205,14 +196,15 @@ Session& session() {
           if (s.device_name(dev, name.data(), static_cast<unsigned int>(name.size())) ==
                   kNvmlSuccess &&
               name[0] != '\0') {
-            cd.model = name.data();
+            cd.model = std::string{name.data(), ::strnlen(name.data(), name.size())};
             cd.model_known = true;
           }
         }
         if (s.pci_info != nullptr) {
           NvmlPciInfo pci{};
           if (s.pci_info(dev, &pci) == kNvmlSuccess) {
-            cd.pci_slot = normalize_pci_bus_id(pci.busId.data());
+            cd.pci_slot = normalize_pci_bus_id(
+                std::string_view{pci.busId.data(), ::strnlen(pci.busId.data(), pci.busId.size())});
           }
         }
         if (s.max_clock_info != nullptr) {
@@ -233,16 +225,15 @@ Session& session() {
         s.devices.push_back(std::move(cd));
       }
     }
-    // Deliberately no shutdown/dlclose: unloading this library is what leaks
-    // the vendor eventfd. The process exit reclaims both mappings and fds.
+
     return s;
   }();
   return loaded;
 }
 
-std::string normalize_pci_bus_id(const char* raw) {
+std::string normalize_pci_bus_id(std::string_view raw) {
   std::string out(raw);
-  // NVML emits "00000000:01:00.0" (8 hex domain digits) while sysfs uses "0000:01:00.0".
+
   if (out.size() >= 16 && out.rfind("0000", 0) == 0 && out[8] == ':') {
     out.erase(0, 4);
   }
@@ -269,7 +260,7 @@ std::string format_throttle_reasons(unsigned long long mask) {
   return out;
 }
 
-}  // namespace
+}
 
 Metric<std::vector<GpuInfo>> nvml_gpus(bool detailed) {
   static constexpr SourceId kSource{
@@ -389,14 +380,15 @@ Metric<std::vector<GpuProcessSample>> nvml_gpu_processes() {
       if (s.device_name(device, name.data(), static_cast<unsigned int>(name.size())) ==
               kNvmlSuccess &&
           name[0] != '\0') {
-        gpu_name = name.data();
+        gpu_name = std::string{name.data(), ::strnlen(name.data(), name.size())};
       }
     }
     std::string pci_slot;
     if (s.pci_info != nullptr) {
       NvmlPciInfo pci{};
       if (s.pci_info(device, &pci) == kNvmlSuccess) {
-        pci_slot = normalize_pci_bus_id(pci.busId.data());
+        pci_slot = normalize_pci_bus_id(
+            std::string_view{pci.busId.data(), ::strnlen(pci.busId.data(), pci.busId.size())});
       }
     }
 
@@ -466,4 +458,4 @@ Metric<std::vector<GpuProcessSample>> nvml_gpu_processes() {
   return Metric<std::vector<GpuProcessSample>>::ok(std::move(out), kSource);
 }
 
-}  // namespace vt::linux_sources
+}

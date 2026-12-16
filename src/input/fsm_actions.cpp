@@ -33,7 +33,7 @@ bool critical_process_name(std::string_view name) {
 
 const PortSample* selected_port_sample(const Snapshot& snapshot, const CockpitState& state) {
   if (!snapshot.ports.available()) return nullptr;
-  for (const auto& port : *snapshot.ports) {
+  for (const auto& port : ports_of(snapshot)) {
     if (port.pid.v == state.selected_pid.v && port.port == state.selected_port &&
         port.udp == state.selected_udp) {
       return &port;
@@ -42,8 +42,6 @@ const PortSample* selected_port_sample(const Snapshot& snapshot, const CockpitSt
   return nullptr;
 }
 
-// Smart Free target set: the owner plus every descendant, and the nearest
-// runner/watcher ancestor so the operation removes the thing that respawns it.
 std::vector<ProcTarget> build_tree_targets(const Snapshot& snapshot, Pid owner_pid,
                                            std::uint64_t owner_starttime, int& child_count) {
   child_count = 0;
@@ -91,9 +89,7 @@ std::vector<ProcTarget> build_tree_targets(const Snapshot& snapshot, Pid owner_p
     if (children_it == children.end()) continue;
     for (const auto* child : children_it->second) stack.push_back(child->pid.v);
   }
-  // The dialog says "owner (+N children)", so N counts every descendant of the
-  // owner. A watcher ancestor and its other children are in the signal set but
-  // are not the owner's children and must not inflate the number shown.
+
   child_count = 0;
   std::unordered_set<int> counted;
   std::vector<int> count_stack{owner_pid.v};
@@ -110,7 +106,7 @@ std::vector<ProcTarget> build_tree_targets(const Snapshot& snapshot, Pid owner_p
   }
   return targets;
 }
-}  // namespace
+}
 
 void clear_signal_dialog(CockpitState& state) {
   state.confirm = false;
@@ -139,8 +135,7 @@ void open_signal_confirm(CockpitState& state, const Snapshot* shown) {
     set_toast(state, "Interfaces are not signal targets; choose a port lens");
     return;
   }
-  // The signal must target a row the user can actually see in the active
-  // panel. A filtered-out or scrolled-away selection is not a valid target.
+
   const bool disk_context = state.focus == PanelId::Disk;
   const bool gpu_context = state.focus == PanelId::Gpu;
   const bool port_context =
@@ -265,9 +260,6 @@ void open_signal_confirm(CockpitState& state, const Snapshot* shown) {
   }
 }
 
-// The dialog stays open only while every exact process it names is still in
-// the current snapshot. A recycled PID with a different start time is not the
-// same target and must not receive the signal.
 bool signal_target_present(const CockpitState& state, const Snapshot* shown) {
   if (shown == nullptr || !shown->processes.available() || state.signal_tree.empty()) {
     return false;
@@ -299,8 +291,7 @@ void focus_culprit(CockpitState& state, const Snapshot* shown) {
   state.selected_udp = false;
   state.filter.clear();
   Pid target = *diagnosis.culprit;
-  // When Apps collapses multiple workers into one group row, the diagnosed
-  // culprit PID may be a non-leader sibling; resolve to the visible group row.
+
   const auto rows = build_process_rows(*shown, state);
   const bool visible_direct = std::any_of(rows.begin(), rows.end(),
                                           [&](const ProcRow& r) { return r.pid.v == target.v; });
@@ -400,4 +391,4 @@ void handle_escape(CockpitState& state, InputOutcome& result) {
   }
   result.redraw = true;
 }
-}  // namespace vt::fsm_internal
+}

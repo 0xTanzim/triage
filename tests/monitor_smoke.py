@@ -57,8 +57,6 @@ class Screen:
         self.pending.clear()
 
     def feed(self, data):
-        # Escape sequences and UTF-8 characters can be split across reads; keep
-        # the tail until the next chunk completes it.
         data = self.pending + data
         self.pending = bytearray()
         i, n = 0, len(data)
@@ -243,7 +241,6 @@ def non_ascii(text):
 def main():
     truecolor = {"TERM": "xterm-256color", "COLORTERM": "truecolor"}
 
-    # --- startup, overview, colour surface -----------------------------------
     session = Session(["--rate", "250ms", "--no-mouse"], truecolor)
     session.read_for(2.2)
     raw = bytes(session.buffer)
@@ -265,7 +262,6 @@ def main():
     check("no visible cell is painted fg == bg", not session.screen.invisible_cells())
     check("the cockpit paints its own canvas", b"\x1b[48;2;" in raw)
 
-    # --- workspaces ----------------------------------------------------------
     session.send("2")
     session.read_for(0.6)
     text = session.text()
@@ -277,7 +273,6 @@ def main():
           "Ports" in text and "Tree" in text and "lens Apps" not in text)
     check("focused workloads shows the lens brackets", "[\u25c0 Apps" in text)
 
-    # Lens navigation: ] cycles Apps -> Containers -> Ports -> Tree -> Apps.
     session.send("]]")
     session.read_for(0.5)
     text = session.text()
@@ -301,8 +296,6 @@ def main():
     session.read_for(0.5)
     check("Shift+L returns to Apps", "CONTAINER" not in session.text())
 
-    # Apps expansion is exercised deterministically in test_cockpit.cpp (the
-    # selected row on a live host is whatever the user last navigated to).
 
     session.send("3")
     session.read_for(0.6)
@@ -325,8 +318,6 @@ def main():
     check("workspace 4 accounts for active disk I/O",
           "ACTIVE DISK I/O" in text)
     check("unreadable FDs render a dot, not -/limit", "-/1024" not in text)
-    # Lens chords inside [4] stay local: ] reaches Ifaces and back to Dev
-    # without leaving the I/O workspace or moving the selection row.
     session.send("\t")
     session.read_for(0.4)
     session.send("]]]]")
@@ -340,7 +331,6 @@ def main():
     session.send("1")
     session.read_for(0.5)
 
-    # --- filtering -----------------------------------------------------------
     session.send("/")
     session.read_for(0.5)
     text = session.text()
@@ -358,7 +348,6 @@ def main():
     session.read_for(0.6)
     check("Esc clears the accepted filter", "zzzz" not in session.text())
 
-    # --- sorting -------------------------------------------------------------
     session.send("2")
     session.read_for(0.4)
     check("default sort marks the CPU column", "CPU%\u25bc" in session.text())
@@ -372,7 +361,6 @@ def main():
     session.read_for(0.5)
     check("s continues to the name column", "PROCESS / APP\u25b2" in session.text())
 
-    # --- overlays ------------------------------------------------------------
     session.send("?")
     session.read_for(0.6)
     text = session.text()
@@ -442,7 +430,6 @@ def main():
     session.send(" ")
     session.read_for(0.4)
 
-    # --- focus, zoom, themes -------------------------------------------------
     session.send("z")
     session.read_for(0.5)
     text = session.text()
@@ -463,7 +450,6 @@ def main():
     session.read_for(0.5)
     check("theme cycles back to dark", "Theme: dark" in session.text())
 
-    # --- mouse (only when the terminal emulator answered the probe) ----------
     mouse_session = Session(["--rate", "250ms"], truecolor, answer_mouse=True)
     mouse_session.read_for(1.8)
     if b"\x1b[?1006h" in bytes(mouse_session.buffer) or b"\x1b[?1000h" in bytes(
@@ -483,7 +469,6 @@ def main():
     mouse_session.send("q")
     mouse_session.wait(timeout=3.0)
 
-    # --- responsive breakpoints ---------------------------------------------
     session.send("1")
     session.read_for(0.5)
     session.resize(30, 100)
@@ -520,7 +505,6 @@ def main():
     check("quit restores the cursor", b"\x1b[?25h" in tail)
     check("quit leaves the alternate screen", b"\x1b[?1049l" in tail)
 
-    # --- signals restore the terminal ---------------------------------------
     for sig, name in ((signal.SIGINT, "SIGINT"), (signal.SIGTERM, "SIGTERM"),
                       (signal.SIGHUP, "SIGHUP")):
         signalled = Session(["--rate", "250ms", "--no-mouse"], truecolor)
@@ -532,7 +516,6 @@ def main():
         check(f"{name} restores the cursor", b"\x1b[?25h" in tail)
         check(f"{name} leaves the alternate screen", b"\x1b[?1049l" in tail)
 
-    # --- ASCII fallback ------------------------------------------------------
     ascii_session = Session(["--rate", "250ms", "--no-mouse", "--ascii"], truecolor)
     ascii_session.read_for(1.6)
     check("--ascii draws no non-ASCII glyphs", not non_ascii(ascii_session.text()),
@@ -547,7 +530,6 @@ def main():
     ascii_session.send("q")
     check("ascii session exits cleanly", ascii_session.wait() == 0)
 
-    # --- CLI -----------------------------------------------------------------
     not_tty = subprocess.run([BINARY], capture_output=True, text=True, timeout=30,
                              check=False)
     check("no tty is a loud usage error", not_tty.returncode == 2 and
@@ -571,7 +553,6 @@ def main():
     check("an unknown option is a usage error",
           bad_option.returncode == 2 and "unknown option" in bad_option.stderr)
 
-    # --- startup fault injection (debug builds only) -------------------------
     failing = Session(["--rate", "250ms", "--no-mouse"],
                       {**truecolor, "TRIAGE_TEST_FAIL_AFTER_INIT": "1"})
     failing.read_for(1.2)

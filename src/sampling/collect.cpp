@@ -20,9 +20,7 @@ void attach_core_temps(Snapshot& s) {
   if (!s.cpu.available() || !s.sensors.available()) return;
   const SourceId source = s.cpu.source();
   CpuSample cpu = *s.cpu;
-  // hwmon core sensors label themselves "Core N"; the index is the kernel CPU
-  // index. Only a label with an exact index is used — a package sensor or an
-  // AMD Tccd group cannot be attributed to one core.
+
   for (const auto& temp : s.sensors->temps) {
     if (temp.category != "CPU") continue;
     const auto pos = temp.label.find("Core ");
@@ -261,7 +259,7 @@ static void collect_gpus(Snapshot& s, Baselines& baselines,
     baselines.gpu_processes.reset();
   }
 }
-}  // namespace collect_internal
+}
 
 using namespace collect_internal;
 
@@ -276,8 +274,6 @@ Snapshot collect(const CollectOptions& options, Baselines& baselines) {
   double seconds =
       baselines.valid ? std::chrono::duration<double>(now - baselines.at).count() : 0.0;
 
-  // A suspend or a long stall makes an average across the gap meaningless, so
-  // the baselines are dropped and this sample becomes a new baseline.
   if (baselines.valid && seconds > kRateGapSeconds) {
     baselines.cpu.reset();
     baselines.disks.reset();
@@ -298,27 +294,18 @@ Snapshot collect(const CollectOptions& options, Baselines& baselines) {
     seconds = 0.0;
   }
 
-  const auto tier_period = [](std::chrono::milliseconds p) {
-    return p >= std::chrono::seconds{2} ? (p - std::chrono::milliseconds{250}) : p;
-  };
   const bool process_due =
       !baselines.processes || !baselines.processes_primed ||
-      options.process_period <= std::chrono::milliseconds{0} ||
-      now - baselines.processes_at >= tier_period(options.process_period);
+      tier_due(options.process_period, baselines.processes_at, now);
   const bool sensor_due =
-      !baselines.sensors || options.sensor_period <= std::chrono::milliseconds{0} ||
-      now - baselines.sensors_at >= tier_period(options.sensor_period);
+      !baselines.sensors || tier_due(options.sensor_period, baselines.sensors_at, now);
   const bool details_due =
-      baselines.process_details_at == std::chrono::steady_clock::time_point{} ||
-      options.process_detail_period <= std::chrono::milliseconds{0} ||
-      now - baselines.process_details_at >= tier_period(options.process_detail_period);
+      tier_due(options.process_detail_period, baselines.process_details_at, now);
 
   const bool ports_wanted = baselines.need_live_ports || baselines.collect_connections;
   const bool port_due =
       !baselines.ports || baselines.ports_at == std::chrono::steady_clock::time_point{} ||
-      (ports_wanted ? (options.port_period <= std::chrono::milliseconds{0} ||
-                       now - baselines.ports_at >= tier_period(options.port_period))
-                    : process_due);
+      (ports_wanted ? tier_due(options.port_period, baselines.ports_at, now) : process_due);
 
   collect_system(snapshot, baselines);
   collect_cpu(snapshot, baselines);
@@ -367,7 +354,7 @@ Snapshot collect(const CollectOptions& options, Baselines& baselines) {
     FailingSection section;
     section.name = name;
     section.why = health.why;
-    // Convert the steady-clock instant into wall clock for display.
+
     section.since = snapshot.wall - (now - health.since);
     snapshot.failing.push_back(std::move(section));
   }
@@ -377,4 +364,4 @@ Snapshot collect(const CollectOptions& options, Baselines& baselines) {
   return snapshot;
 }
 
-}  // namespace vt
+}

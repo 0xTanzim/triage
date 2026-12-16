@@ -61,6 +61,9 @@ Product toolchain floor after install: **GCC 16.2**, **Clang 20**, **CMake 3.31*
    ```sh
    ./scripts/perf/measure.sh strace --bin build/release/triage --seconds 10 --skip 4
    ```
+   On hosts with `kernel.yama.ptrace_scope=1` (Ubuntu default) a non-root
+   tracer may only attach to its own descendants, so run the strace
+   measurement as root: `sudo ./scripts/perf/measure.sh strace ...`.
 6. **CPU call stacks** — use `perf record -g` when recording is allowed. When it
    is blocked, fall back to flat PC sampling (not stacks — `backtrace()` is not
    async-signal-safe). `uprof` dumps `hits runtime_pc +file_off` so PIE load

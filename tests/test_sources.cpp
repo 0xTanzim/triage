@@ -23,7 +23,7 @@ bool has_self(const ProcessScan& scan) {
   }
   return false;
 }
-}  // namespace
+}
 
 VT_TEST(host_cpu_stat_is_available) {
   const auto m = cpu_stat();
@@ -111,7 +111,7 @@ VT_TEST(gpu_identifiers_from_fixture_tree) {
   VT_CHECK_EQ((*m)[0].vendor, std::string{"Intel"});
   VT_CHECK_EQ((*m)[0].device_id, std::string{"0x3e9b"});
   VT_CHECK_EQ((*m)[0].driver, std::string{"i915"});
-  VT_CHECK(!(*m)[0].model_known);  // no marketing name is invented
+  VT_CHECK(!(*m)[0].model_known);
 }
 
 VT_TEST(environment_detects_container_vm_and_limits) {
@@ -150,31 +150,29 @@ VT_TEST(numa_single_node_and_absent_are_distinct) {
 }
 
 VT_TEST(cpuset_reads_v2_effective_and_v1_paths) {
-  const auto v2 = cpu_cpuset_at(fixture_root("sys/fs/cgroup"));
+  const auto v2 = cpu_cpuset_from(fixture_root("sys/fs/cgroup"), "");
   VT_CHECK(v2.available());
   const std::set<int> expected{0, 1, 3};
   VT_CHECK(*v2 == expected);
 
-  const auto v1 = cpu_cpuset_at(fixture_root("sys_cgroup_v1"));
+  const auto v1 = cpu_cpuset_from(fixture_root("sys_cgroup_v1"), "");
   VT_CHECK(v1.available());
   const std::set<int> expected_v1{0, 1, 2};
   VT_CHECK(*v1 == expected_v1);
 
-  const auto absent = cpu_cpuset_at("/nonexistent-triage-cgroup");
+  const auto absent = cpu_cpuset_from("/nonexistent-triage-cgroup", "");
   VT_CHECK(!absent.available());
   VT_CHECK_EQ(absent.why(), Availability::NotExposed);
 }
 
 VT_TEST(cpuset_resolves_the_process_cgroup_before_the_root) {
-  // The root cgroup says 0-1,3; the process's own scope says 0-1. Reading the
-  // root would overstate what this process may use.
+
   const auto scoped = cpu_cpuset_from(
       fixture_root("cgroup_v2_scoped"), "0::/user.slice/app.scope\n");
   VT_CHECK(scoped.available());
   const std::set<int> expected{0, 1};
   VT_CHECK(*scoped == expected);
 
-  // A path that does not exist in the tree falls back to the root file.
   const auto fallback =
       cpu_cpuset_from(fixture_root("sys/fs/cgroup"), "0::/missing.scope\n");
   VT_CHECK(fallback.available());
@@ -191,7 +189,7 @@ VT_TEST(cpu_frequencies_and_probe_read_the_fixture_tree) {
   VT_CHECK(m.available());
   VT_CHECK_EQ(m->size(), std::size_t{2});
   VT_CHECK_NEAR(m->at(0), 2400.0, 1e-9);
-  VT_CHECK_NEAR(m->at(1), 2600.0, 1e-9);  // cpu2 has no cpufreq and is skipped
+  VT_CHECK_NEAR(m->at(1), 2600.0, 1e-9);
 
   const auto absent = cpu_frequencies_at("/nonexistent-triage-sys");
   VT_CHECK(!absent.available());
@@ -205,24 +203,19 @@ VT_TEST(environment_without_readable_evidence_is_absent_not_bare_metal) {
   VT_CHECK(m.why() == Availability::TransientFailure);
 }
 
-VT_TEST(all_sockets_carry_states_and_the_listening_view_is_filtered) {
-  const auto all = all_sockets();
-  VT_CHECK(all.available());
-  for (const auto& socket : *all) {
-    // Every real /proc row has an address the pure formatter can render.
-    VT_CHECK(!socket.local_address.empty());
-    VT_CHECK(!socket.local_ip.empty());
-    VT_CHECK((socket.state == SocketState::Listening) == socket.listening);
-  }
+VT_TEST(listening_sockets_are_filtered_and_carry_socket_fields) {
   const auto listening = listening_sockets();
   VT_CHECK(listening.available());
   for (const auto& socket : *listening) {
     VT_CHECK(socket.listening);
+    VT_CHECK(!socket.local_address.empty());
+    VT_CHECK(!socket.local_ip.empty());
+    VT_CHECK(socket.state == SocketState::Listening);
   }
 }
 
 VT_TEST(process_cwd_reads_the_current_directory) {
-  if (::access("/proc/self/cwd", F_OK) != 0) return;  // no procfs here
+  if (::access("/proc/self/cwd", F_OK) != 0) return;
   char buffer[4096];
   const char* cwd = ::getcwd(buffer, sizeof buffer);
   const auto m = process_cwd(Pid{::getpid()});
@@ -246,14 +239,12 @@ VT_TEST(net_speed_is_positive_or_honestly_absent) {
   for (const auto& iface : ifaces->ifaces) {
     const auto speed = net_speed_mbps(iface.name);
     if (speed.available()) {
-      // The test host may be a VM, a bridge or a wireless link; only the
-      // invariant is asserted, never a specific link rate.
+
       VT_CHECK(*speed > 0);
       return;
     }
   }
-  // Every interface reporting no speed (-1 or no sysfs file) is a truthful
-  // absence, not a zero-speed link.
+
 }
 
 VT_TEST(net_speed_rejects_empty_and_path_like_names) {
@@ -307,12 +298,12 @@ VT_TEST(environment_composes_nested_container_and_vm_detail) {
   VT_CHECK(m->container);
   VT_CHECK(m->wsl);
   VT_CHECK(m->virtual_machine);
-  // Nested container + outer WSL/VM should compose rather than drop layers.
+
   VT_CHECK(m->detail.find(" in ") != std::string::npos);
 }
 
 VT_TEST(watcher_classification_includes_server_process_managers) {
-  // JS/TS, PM2 comm-rewrites, Go, Rust, Python, JVM, Ruby, PHP, Elixir, pattern matching
+
   VT_CHECK(is_watcher_process("pm2"));
   VT_CHECK(is_watcher_process("PM2 v5.3.0: Go"));
   VT_CHECK(is_watcher_process("supervisord"));

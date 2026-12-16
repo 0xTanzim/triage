@@ -1,5 +1,5 @@
 #pragma once
-// Shared internal helpers for the Linux parser slices.
+
 #include <cstdint>
 #include <limits>
 #include <numeric>
@@ -28,4 +28,4 @@ namespace vt::parsers::detail {
   return a + b;
 }
 
-}  // namespace vt::parsers::detail
+}

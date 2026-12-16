@@ -51,8 +51,7 @@ void print_version(bool as_json) {
   write_line(stdout, std::format("triage {}", "1.0.0"));
   write_line(stdout, std::format("target: {}", target));
   write_line(stdout, std::format("compiler: {}", __VERSION__));
-  // __cplusplus reports the draft value (202400 for C++26 on GCC 16), which is
-  // not the language name a user asked for. The requirement comes from CMake.
+
   write_line(stdout, std::format("standard: C++{} (__cplusplus={})", TRIAGE_CXX_STANDARD,
                                  __cplusplus));
   std::string feats = "features:";
@@ -86,7 +85,7 @@ int dispatch(int argc, char** argv, bool tty) {
   if (const auto* options = std::get_if<vt::OptionsCmd>(&parsed.command)) {
     return vt::run_monitor(options->options);
   }
-  return 2;  // unreachable: the variant is fully handled above
+  return 2;
 }
 
 void write_stderr_noexcept(std::string_view msg) noexcept {
@@ -97,12 +96,10 @@ void write_stderr_noexcept(std::string_view msg) noexcept {
   }
 }
 
-}  // namespace
+}
 
 int main(int argc, char** argv) {
-  // A closed downstream pipe is normal termination, not a crash: every writer
-  // checks write_all and stops quietly. Without this the default SIGPIPE
-  // action would kill the process mid-write.
+
   struct sigaction pipe_action {};
   pipe_action.sa_handler = SIG_IGN;
   ::sigemptyset(&pipe_action.sa_mask);

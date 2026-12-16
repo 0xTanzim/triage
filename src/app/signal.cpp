@@ -58,7 +58,7 @@ int signal_number(SignalKind kind) {
   return rc == 0 ? std::string(buf) : std::string("unknown error");
 }
 
-[[maybe_unused]] std::string format_strerror(const char* msg, const char* /*buf*/) {
+[[maybe_unused]] std::string format_strerror(const char* msg, const char*  ) {
   return msg != nullptr ? std::string(msg) : std::string("unknown error");
 }
 
@@ -67,7 +67,7 @@ std::string reason_from_errno(int code) {
   return format_strerror(::strerror_r(code, buf.data(), buf.size()), buf.data());
 }
 
-}  // namespace
+}
 
 std::expected<void, std::string> send_process_signal(Pid pid,
                                                      std::uint64_t expected_starttime,
@@ -80,39 +80,10 @@ std::expected<void, std::string> send_process_signal(Pid pid,
     return std::unexpected(std::string("cannot verify process identity (starttime 0)"));
   }
   const int sig = signal_number(kind);
-  // Open the pidfd first: it pins the current struct pid, so the PID number
-  // cannot be recycled between verification and delivery. Reading starttime
-  // before opening the descriptor left a reuse window.
+
   const int fd = pidfd_open_syscall(pid.v);
-  if (fd < 0) {
-    const int err = errno;
-    bool pidfd_blocked = (err == ENOSYS);
-    if (err == EPERM) {
-      // Some container seccomp profiles return EPERM instead of ENOSYS for
-      // SYS_pidfd_open; probing our own PID distinguishes seccomp from target
-      // permission denial.
-      const int self_fd = pidfd_open_syscall(::getpid());
-      if (self_fd >= 0) {
-        ::close(self_fd);
-      } else if (errno == ENOSYS || errno == EPERM) {
-        pidfd_blocked = true;
-      }
-    }
-    if (!pidfd_blocked) return std::unexpected(reason_from_errno(err));
-    // Extremely old kernel: kill() is the only path and the identity check
-    // below necessarily has a smaller race window.
-    const auto starttime = linux_sources::process_starttime(pid);
-    if (!starttime.available()) {
-      return std::unexpected(std::string("cannot verify the process identity: ") +
-                             std::string(to_string(starttime.why())));
-    }
-    if (*starttime != expected_starttime) {
-      return std::unexpected(std::string("process identity changed; reselect the target"));
-    }
-    if (::kill(pid.v, sig) != 0) return std::unexpected(reason_from_errno(errno));
-    return {};
-  }
-  // The descriptor now pins the process; verify the instance the dialog named.
+  if (fd < 0) return std::unexpected(reason_from_errno(errno));
+
   const auto starttime = linux_sources::process_starttime(pid);
   if (!starttime.available()) {
     ::close(fd);
@@ -133,11 +104,7 @@ std::expected<void, std::string> send_process_signal(Pid pid,
 std::expected<void, std::string> send_process_signals(const std::vector<ProcTarget>& targets,
                                                       SignalKind kind) {
   if (targets.empty()) return std::unexpected(std::string("no signal targets"));
-  // A captured tree can name one process twice (the selected row plus the same
-  // PID discovered by the descendant walk). Identity is the (pid, starttime)
-  // pair the dialog showed, so that pair is also the deduplication key: two
-  // different starttimes are two different candidate processes and both are
-  // verified independently.
+
 #if TRIAGE_HAS_FLAT_MAP
   std::flat_set<std::pair<std::int32_t, std::uint64_t>> seen;
 #else
@@ -146,8 +113,7 @@ std::expected<void, std::string> send_process_signals(const std::vector<ProcTarg
   std::string failures;
   for (const ProcTarget& target : targets) {
     if (!seen.emplace(target.pid.v, target.starttime).second) continue;
-    // One vanished child must not abort the rest of the tree: deliver to every
-    // target that still verifies and report the ones that did not.
+
     const auto result = send_process_signal(target.pid, target.starttime, kind);
     if (result.has_value()) continue;
     if (!failures.empty()) failures.append("; ");
@@ -157,4 +123,16 @@ std::expected<void, std::string> send_process_signals(const std::vector<ProcTarg
   return {};
 }
 
-}  // namespace vt
+FreeWatchVerdict free_watch_verdict(std::chrono::milliseconds elapsed, bool holder_present,
+                                    PortsFreshness freshness) {
+  if (elapsed < std::chrono::milliseconds{500}) return FreeWatchVerdict::Wait;
+  if (holder_present) {
+    return elapsed >= std::chrono::milliseconds{1500} ? FreeWatchVerdict::StillHeld
+                                                     : FreeWatchVerdict::Wait;
+  }
+  if (freshness == PortsFreshness::Fresh) return FreeWatchVerdict::Freed;
+  return elapsed >= std::chrono::milliseconds{1500} ? FreeWatchVerdict::Unavailable
+                                                    : FreeWatchVerdict::Wait;
+}
+
+}

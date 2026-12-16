@@ -12,8 +12,6 @@
 #include <optional>
 #include <string>
 #include <string_view>
-#include <unordered_map>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -116,7 +114,6 @@ void build_cockpit_into(Frame& target, int width, int height, const Snapshot& sn
   }
   draw_footer(frame, plan.footer, state, ascii);
 
-  // Overlays replace the workspace; drawers slide over the right side.
   if (state.help) {
     draw_help(frame, plan.workspace, state, ascii);
   } else if (state.palette) {
@@ -136,4 +133,4 @@ void patch_cockpit_topbar(Frame& frame, const CockpitPlan& plan, const Snapshot&
   draw_topbar(frame, plan.topbar, snapshot, state, plan.diagnosis, is_ascii(glyphs));
 }
 
-}  // namespace vt
+}

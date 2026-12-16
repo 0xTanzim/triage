@@ -1,13 +1,4 @@
 #!/usr/bin/env bash
-# musl static verification.
-#
-# Builds and tests the musl-static preset inside an Alpine edge container, then
-# verifies the artifact on the host: statically linked, no dynamic loader.
-# Alpine edge is required because the product targets C++26 and needs GCC 15+.
-# The container is only a build environment; the product has no dependency on
-# it.
-#
-# Skips with exit 0 when Docker is unavailable.
 set -euo pipefail
 
 command -v docker >/dev/null || { echo "SKIP: docker is not installed"; exit 0; }
@@ -25,14 +16,14 @@ esac
 
 docker run --rm --platform "$docker_platform" --security-opt label=disable \
   -v "$PWD":/src:ro -v "$out":/out:rw \
-  alpine:edge sh -c '
+  alpine@sha256:2dea97a48e36f00d50cb2bb9dda99384da355affd1e2041e85dcf20321d9cc83 sh -c '
   set -e
   apk add --no-cache build-base cmake ninja linux-headers >/dev/null
   mkdir -p /tmp/src
   tar -C /src --exclude=./build --exclude=./.git -cf - . | tar -C /tmp/src -xf -
   cd /tmp/src
-  cmake --preset musl-static >/dev/null
-  cmake --build --preset musl-static >/dev/null
+  cmake --preset musl-static > /tmp/cmake-config.log 2>&1 || { cat /tmp/cmake-config.log; exit 1; }
+  cmake --build --preset musl-static > /tmp/cmake-build.log 2>&1 || { cat /tmp/cmake-build.log; exit 1; }
   echo -n "container tests: "
   ./build/musl/triage_tests | tail -1
   ./build/musl/triage --version
@@ -45,7 +36,6 @@ file "$out/triage" | grep -Eq "statically linked|static-pie linked" || {
   echo "FAIL: the artifact is not statically linked"; file "$out/triage"; exit 1; }
 echo "ok   file reports a statically linked executable"
 
-# ldd exits non-zero for a static binary, so inspect its output, not its status.
 ldd_output="$(ldd "$out/triage" 2>&1 || true)"
 case "$ldd_output" in
   *"not a dynamic executable"*|*"Not a valid dynamic program"*|*"statically linked"*)

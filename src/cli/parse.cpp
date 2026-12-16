@@ -28,7 +28,7 @@ std::string theme_list() {
   return out;
 }
 
-}  // namespace
+}
 
 std::optional<std::int64_t> parse_interval_ms(std::string_view text) {
   if (text.empty()) return std::nullopt;
@@ -128,4 +128,4 @@ std::string usage_text() {
       theme_list());
 }
 
-}  // namespace vt
+}

@@ -84,7 +84,7 @@ auto parse_cached(std::string_view path, SourceId id, Fn&& parse) {
   if (!r.has_value()) return MetricType::absent(r.error().why, r.error().source);
   return metric_from(parse(std::string_view(scratch)), id);
 }
-}  // namespace
+}
 
 Metric<CpuStat> cpu_stat() {
   return parse_cached("/proc/stat", kProcStat, parsers::parse_proc_stat);
@@ -108,7 +108,6 @@ Metric<LoadAvg> loadavg() {
 Metric<double> uptime_seconds() {
   return parse_cached("/proc/uptime", kUptime, parsers::parse_uptime_seconds);
 }
-
 
 Metric<MountTable> mounts() {
   const auto text = platform::read_file("/proc/self/mountinfo", kMountInfo);
@@ -135,8 +134,7 @@ Metric<ProcessScan> processes() {
     return Metric<ProcessScan>::absent(Availability::NotExposed, SourceId{"/proc"});
   }
   const int proc_fd = ::dirfd(dir.get());
-  // Single /proc directory walk + stack buffer read avoids opening /proc twice
-  // and avoids per-PID heap allocations across 300+ processes.
+
   std::array<char, 4096> buffer;
   while (const dirent* ent = ::readdir(dir.get())) {
     const char* name = ent->d_name;
@@ -162,7 +160,7 @@ Metric<ProcessScan> processes() {
     std::memcpy(relative.data(), sv.data(), sv.size());
     std::memcpy(relative.data() + sv.size(), "/stat", 6);
     const int fd = ::openat(proc_fd, relative.data(), O_RDONLY | O_CLOEXEC);
-    if (fd < 0) continue;  // vanished mid-scan
+    if (fd < 0) continue;
     ssize_t n = 0;
     do {
       n = ::read(fd, buffer.data(), buffer.size());
@@ -209,9 +207,7 @@ Metric<PressureReading> pressure() {
     any = true;
   }
   if (const auto mem = read_one("/proc/pressure/memory"); mem) {
-    // The kernel exposes `full` for memory and I/O: the whole system was
-    // stalled, not just one task. Prefer it, fall back to `some` on kernels
-    // that only carry that stanza.
+
     if (mem->full_avg10) {
       out.memory_full_avg10 = mem->full_avg10;
       any = true;
@@ -413,8 +409,6 @@ Metric<std::vector<DrmFdInfo>> process_drm_fdinfo(Pid pid, std::span<const int> 
   return Metric<std::vector<DrmFdInfo>>::ok(std::move(out), kFdinfo);
 }
 
-Metric<std::vector<TcpSocket>> all_sockets() { return read_socket_table(); }
-
 Metric<SocketSummary> socket_summary(bool include_active) {
   return read_socket_table_summary(include_active);
 }
@@ -438,8 +432,7 @@ Metric<std::string> process_cmdline(Pid pid) {
     return Metric<std::string>::absent(text.error().why, text.error().source);
   }
   std::string out(*text);
-  // cmdline is a NUL-separated argv vector; the inspect drawer shows it as one
-  // line. Kernel threads have an empty file.
+
   for (char& c : out) {
     if (c == '\0') c = ' ';
   }
@@ -452,8 +445,7 @@ Metric<std::string> process_cmdline(Pid pid) {
 Metric<std::string> process_cwd(Pid pid) {
   constexpr SourceId kPidCwd{"/proc/<pid>/cwd"};
   const std::string path = std::format("/proc/{}/cwd", pid.v);
-  // PATH_MAX is 4096 including the terminator, so a longer target cannot be
-  // a complete path and a truncated one would be a fabricated directory.
+
   std::array<char, 4096> buffer{};
   ssize_t length = 0;
   do {
@@ -477,4 +469,4 @@ Metric<std::string> process_cwd(Pid pid) {
       std::string(buffer.data(), static_cast<std::size_t>(length)), kPidCwd);
 }
 
-}  // namespace vt::linux_sources
+}

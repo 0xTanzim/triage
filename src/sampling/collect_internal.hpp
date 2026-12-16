@@ -30,6 +30,14 @@ std::string device_basename(std::string_view device);
 const std::string& username_of(std::int32_t uid,
                                std::unordered_map<std::int32_t, std::string>& cache);
 std::uint64_t process_key(const ProcStat& stat);
+[[nodiscard]] inline std::chrono::milliseconds tier_period(std::chrono::milliseconds period) {
+  return period >= std::chrono::seconds{2} ? period - std::chrono::milliseconds{250} : period;
+}
+[[nodiscard]] inline bool tier_due(std::chrono::milliseconds period,
+                                   std::chrono::steady_clock::time_point at,
+                                   std::chrono::steady_clock::time_point now) {
+  return period <= std::chrono::milliseconds{0} || now - at >= tier_period(period);
+}
 long effective_page_size(const CollectOptions& options);
 long effective_clock_ticks(const CollectOptions& options);
 
@@ -52,4 +60,4 @@ void attach_core_temps(Snapshot& s);
 void collect_sensors(Snapshot& s, Baselines& baselines, std::chrono::steady_clock::time_point now,
                      bool due);
 
-}  // namespace vt::collect_internal
+}

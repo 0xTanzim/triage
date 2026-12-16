@@ -1,5 +1,3 @@
-// Diagnostic engine contract: one health verdict, measured evidence, and a
-// culprit that the operator can actually act on.
 #include <string>
 
 #include "core/diagnostics.hpp"
@@ -31,7 +29,7 @@ void set_processes(Snapshot& s, std::vector<ProcessSample> all) {
       Metric<std::shared_ptr<const ProcessSummary>>::ok(std::move(summary), kFakeSource);
 }
 
-}  // namespace
+}
 
 VT_TEST(diagnose_nominal_reports_measured_memory) {
   const Snapshot s = fake_snapshot();
@@ -49,7 +47,7 @@ VT_TEST(diagnose_memory_pressure_is_critical_with_largest_rss_culprit) {
   VT_CHECK(d.level == HealthLevel::Critical);
   VT_CHECK_EQ(d.label, std::string{"● MEMORY THRASHING"});
   VT_CHECK(d.summary.find("PSI mem") != std::string::npos);
-  // chrome holds 500 MiB across two processes; the first one is the culprit.
+
   VT_CHECK(d.culprit.has_value());
   VT_CHECK_EQ(d.culprit->v, 102);
   VT_CHECK(d.summary.find("culprit chrome") != std::string::npos);
@@ -76,13 +74,13 @@ VT_TEST(diagnose_kernel_threads_are_never_the_culprit) {
   set_processes(s, std::move(all));
   const Diagnosis d = diagnose(s);
   VT_CHECK(d.culprit.has_value());
-  VT_CHECK_EQ(d.culprit->v, 102);  // chrome at 500 MiB, not the 8 GiB kthread
+  VT_CHECK_EQ(d.culprit->v, 102);
 }
 
 VT_TEST(diagnose_kernel_d_state_does_not_fake_an_io_stall) {
   Snapshot s = fake_snapshot();
   std::vector<ProcessSample> all = (*s.processes)->all;
-  all[3].state_char = 'D';  // the fake kernel thread
+  all[3].state_char = 'D';
   set_processes(s, std::move(all));
   const Diagnosis d = diagnose(s);
   VT_CHECK(d.level == HealthLevel::Nominal);
@@ -91,7 +89,7 @@ VT_TEST(diagnose_kernel_d_state_does_not_fake_an_io_stall) {
 VT_TEST(diagnose_user_d_state_is_an_io_stall) {
   Snapshot s = fake_snapshot();
   std::vector<ProcessSample> all = (*s.processes)->all;
-  all[0].state_char = 'D';  // alpha
+  all[0].state_char = 'D';
   set_processes(s, std::move(all));
   const Diagnosis d = diagnose(s);
   VT_CHECK(d.level == HealthLevel::Critical);
@@ -107,10 +105,10 @@ VT_TEST(diagnose_io_pressure_is_an_io_stall) {
   const Diagnosis d = diagnose(s);
   VT_CHECK(d.label == "● DISK I/O STALL");
   VT_CHECK(d.summary.find("PSI io") != std::string::npos);
-  // No task is in D state, so the banner must not claim one.
+
   VT_CHECK(d.summary.find("task in D state") == std::string::npos);
   VT_CHECK(d.culprit.has_value());
-  VT_CHECK_EQ(d.culprit->v, 101);  // highest I/O among user tasks
+  VT_CHECK_EQ(d.culprit->v, 101);
 }
 
 VT_TEST(diagnose_thermal_warning_names_the_hottest_sensor) {
@@ -168,7 +166,7 @@ VT_TEST(diagnose_thermal_uses_hot_flag_not_only_temperature) {
   Snapshot s = fake_snapshot();
   SensorSet sensors = *s.sensors;
   sensors.temps[0].celsius = 99.0;
-  sensors.temps[0].hot = false;  // below the reported critical ratio
+  sensors.temps[0].hot = false;
   s.sensors = Metric<SensorSet>::ok(std::move(sensors), kFakeSource);
   VT_CHECK(diagnose(s).level == HealthLevel::Nominal);
 }

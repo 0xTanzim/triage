@@ -1,5 +1,5 @@
 #pragma once
-// A frame is a grid of cells. Building it is pure; presenting it is separate.
+
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -79,9 +79,6 @@ class Frame {
   void fill(Style style);
   void fill_rect(int x, int y, int width, int height, Style style);
   void put_text(int x, int y, std::string_view text, Style style);
-  void hline(int x, int y, int length, Style style, bool ascii, char ascii_char = '-');
-  void box(int x, int y, int width, int height, Style style, bool ascii);
-  void bar(int x, int y, int length, double fraction, Style filled, Style empty, bool ascii);
   void sparkline(int x, int y, int length, std::span<const double> values, Style style,
                  bool ascii);
 
@@ -94,4 +91,4 @@ class Frame {
   std::vector<Cell> cells_;
 };
 
-}  // namespace vt
+}

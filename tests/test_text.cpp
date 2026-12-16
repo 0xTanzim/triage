@@ -11,10 +11,10 @@ VT_TEST(ascii_width) {
 }
 
 VT_TEST(utf8_width_basic) {
-  VT_CHECK_EQ(display_width("h\u00e9llo"), 5);   // é occupies one cell
-  VT_CHECK_EQ(display_width("\u6f22\u5b57"), 4); // CJK occupies two each
-  VT_CHECK_EQ(display_width("e\u0301"), 1);      // combining acute is zero width
-  VT_CHECK_EQ(display_width("\U0001F642"), 2);   // emoji occupies two
+  VT_CHECK_EQ(display_width("h\u00e9llo"), 5);
+  VT_CHECK_EQ(display_width("\u6f22\u5b57"), 4);
+  VT_CHECK_EQ(display_width("e\u0301"), 1);
+  VT_CHECK_EQ(display_width("\U0001F642"), 2);
 }
 
 VT_TEST(invalid_utf8_is_replaced) {
@@ -49,7 +49,7 @@ VT_TEST(truncation_with_ascii_ellipsis) {
 VT_TEST(width_of_sanitized_output_matches_cells) {
   const std::string hostile{"\x1b[1m\u6f22\x1b[0m"};
   const std::string clean = sanitize_for_display(hostile);
-  // "?[1m" + wide glyph + "?[0m"
+
   VT_CHECK_EQ(clean, std::string("?[1m\u6f22?[0m"));
   VT_CHECK_EQ(display_width(clean), 10);
 }

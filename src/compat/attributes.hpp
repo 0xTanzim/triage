@@ -1,5 +1,4 @@
 #pragma once
-// Compiler-agnostic C++26 lifetime and layout attributes across GCC, Clang, and MSVC.
 
 #if defined(__clang__)
   #define TRIAGE_LIFETIMEBOUND [[clang::lifetimebound]]

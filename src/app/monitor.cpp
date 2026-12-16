@@ -32,6 +32,7 @@
 #include "render/cockpit.hpp"
 #include "render/frame.hpp"
 #include "render/theme.hpp"
+#include "sampling/footprint.hpp"
 #include "sampling/sampler.hpp"
 #include "terminal/capabilities.hpp"
 #include "terminal/driver.hpp"
@@ -41,9 +42,6 @@
 namespace vt {
 namespace {
 
-// Block SIGINT/SIGTERM/SIGHUP/SIGWINCH before spawning Sampler threads so worker
-// threads inherit the blocked mask and Linux routes signals synchronously to
-// signalfd on the UI poll() loop instead of hijacking wakeup.
 class SignalFdGuard {
  public:
   SignalFdGuard() {
@@ -100,15 +98,12 @@ void execute_signal(CockpitState& state, const SignalRequest& request) {
       state.toast =
           std::format("Sent {} to {} processes", label, request.targets.size());
     }
+    if (request.free_port != 0) {
+      state.pending_free_port = request.free_port;
+      state.pending_free_udp = request.free_udp;
+    }
   } else {
     state.toast = std::format("Signal failed: {}", result.error());
-  }
-  // A Smart Free is not done when the signal is delivered: the monitor waits
-  // for the socket table to refresh, then reports whether the port is really
-  // free or still held.
-  if (request.free_port != 0) {
-    state.pending_free_port = request.free_port;
-    state.pending_free_udp = request.free_udp;
   }
 }
 
@@ -122,7 +117,9 @@ std::string stale_age(std::optional<std::chrono::steady_clock::time_point>& sinc
       std::chrono::duration_cast<std::chrono::seconds>(now - *since));
 }
 
-}  // namespace
+constexpr std::size_t kHistoryByteBudget = 96U << 20;
+
+}
 
 int run_monitor(const MonitorOptions& options) {
   Capabilities caps = detect_terminal(STDOUT_FILENO);
@@ -138,18 +135,14 @@ int run_monitor(const MonitorOptions& options) {
   if (options.ascii) caps.utf8 = false;
 
   SignalFdGuard signal_guard;
-  // Raw mode first, then the mouse probe: a canonical pty holds back the
-  // unterminated DECRQM reply, so probing before the guard made mouse support
-  // silently unavailable.
+
   TerminalGuard guard(STDIN_FILENO, STDOUT_FILENO, caps, false);
-  const bool mouse =
-      options.mouse && guard.active() && probe_mouse(STDIN_FILENO, STDOUT_FILENO);
-  if (mouse) guard.enable_mouse();
-  caps.mouse = mouse;
+  bool mouse_probe_pending = options.mouse && guard.active();
+  if (mouse_probe_pending) begin_mouse_probe(STDOUT_FILENO);
+  caps.mouse = false;
 
 #ifdef TRIAGE_DEBUG_FAULTS
-  // Debug-only fault injection: proves the guard restores the terminal when
-  // initialisation fails after the alternate screen is active.
+
   if (std::getenv("TRIAGE_TEST_FAIL_AFTER_INIT") != nullptr) {
     throw std::runtime_error("injected startup failure");
   }
@@ -162,7 +155,7 @@ int run_monitor(const MonitorOptions& options) {
   History net_rx_history{history_cap};
   History net_tx_history{history_cap};
 
-  std::deque<std::shared_ptr<const Snapshot>> history;
+  SnapshotRing<Snapshot> history{history_cap, kHistoryByteBudget};
   std::shared_ptr<const Snapshot> live;
   std::shared_ptr<const Snapshot> shown;
   std::shared_ptr<const Snapshot> baseline_snapshot;
@@ -182,9 +175,7 @@ int run_monitor(const MonitorOptions& options) {
   std::string last_stale;
   std::string last_toast;
   auto toast_at = std::chrono::steady_clock::now();
-  // Smart Free started at this point. The port table refreshes on its own
-  // one-second tier, so the result is reported from 500 ms (freed) to 1500 ms
-  // (still held) instead of claiming success from the signal return value.
+
   std::optional<std::chrono::steady_clock::time_point> free_watch;
   const GlyphMode glyphs = caps.ascii() ? GlyphMode::Ascii : GlyphMode::Unicode;
   const Snapshot empty_snapshot;
@@ -194,9 +185,11 @@ int run_monitor(const MonitorOptions& options) {
     const bool need_live_ports =
         state.workspace == 4 || state.lens == Lens::Ports || state.zoom == PanelId::Ports ||
         (!state.filter.empty() && state.filter.front() == ':') || free_watch.has_value();
+    const bool collect_io = state.workspace != 3 || state.zoom == PanelId::Disk ||
+                            state.drawer == Drawer::Inspect;
     sampler.set_demand(state.workspace == 4 && state.port_lens == PortLens::Conns,
                        state.workspace == 3 || state.zoom == PanelId::Gpu, options.no_gpu,
-                       need_live_ports, state.show_hidden);
+                       need_live_ports, state.show_hidden, collect_io);
   };
 
   update_demand();
@@ -214,9 +207,7 @@ int run_monitor(const MonitorOptions& options) {
   bool resize_requested = false;
   std::int64_t last_clock_sec = -1;
   while (!quit_requested) {
-    // When an incomplete escape sits in the buffer, wake at the ambiguity
-    // timeout instead of a full second; otherwise a following key can be
-    // swallowed into a bogus CSI before the flush runs.
+
     const int timeout_ms = pending.empty() ? (state.paused ? 1000 : 1100) : 25;
     const int ready = ::poll(fds.data(), fds.size(), timeout_ms);
     if (ready > 0 && (fds[2].revents & POLLIN) != 0) {
@@ -238,7 +229,8 @@ int run_monitor(const MonitorOptions& options) {
       (void)ignored;
     }
     if (ready > 0 && (fds[0].revents & (POLLERR | POLLNVAL)) != 0) break;
-    if (ready > 0 && (fds[0].revents & (POLLIN | POLLHUP)) != 0) {
+
+    if (ready > 0 && (fds[0].revents & (POLLIN | POLLHUP)) != 0 && !mouse_probe_pending) {
       std::array<char, 256> buffer{};
       const ssize_t n = ::read(STDIN_FILENO, buffer.data(), buffer.size());
       if (n > 0) {
@@ -248,7 +240,7 @@ int run_monitor(const MonitorOptions& options) {
         const Snapshot& current = shown ? *shown : empty_snapshot;
         plan = plan_cockpit(caps.width, caps.height, current, state);
         const InputOutcome outcome =
-            process_cockpit_input(state, pending, shown.get(), plan, mouse);
+            process_cockpit_input(state, pending, shown.get(), plan, caps.mouse);
         if (outcome.quit) break;
         if (outcome.signal.has_value()) {
           execute_signal(state, *outcome.signal);
@@ -265,11 +257,10 @@ int run_monitor(const MonitorOptions& options) {
         redraw = true;
         full_redraw = true;
       } else if (n == 0 || (errno != EINTR && errno != EAGAIN)) {
-        break;  // EOF or tty hangup must not spin the loop
+        break;
       }
     }
 
-    // A lone Esc must not wait forever for a sequence that will never come.
     if (!pending.empty() && std::chrono::steady_clock::now() - last_input >
                                 std::chrono::milliseconds{25}) {
       const InputOutcome flushed = process_cockpit_escape(state, pending, shown.get());
@@ -295,10 +286,8 @@ int run_monitor(const MonitorOptions& options) {
 
     if (auto latest = sampler.latest(); latest != nullptr && latest != live) {
       live = std::move(latest);
-      history.push_back(live);
-      if (history.size() > history_cap) {
-        sampler.retire(std::move(history.front()));
-        history.pop_front();
+      if (auto evicted = history.push(live, footprint_bytes(*live)); !evicted.empty()) {
+        for (auto& old : evicted) sampler.retire(std::move(old));
       }
       if (!state.paused && !state.replay) {
         shown = live;
@@ -332,7 +321,7 @@ int run_monitor(const MonitorOptions& options) {
         if (elapsed >= std::chrono::milliseconds{500}) {
           const PortSample* holder = nullptr;
           if (live->ports.available()) {
-            for (const auto& candidate : *live->ports) {
+            for (const auto& candidate : ports_of(*live)) {
               if (candidate.port == state.pending_free_port &&
                   candidate.udp == state.pending_free_udp) {
                 holder = &candidate;
@@ -340,25 +329,32 @@ int run_monitor(const MonitorOptions& options) {
               }
             }
           }
-          if (holder != nullptr) {
-            if (elapsed >= std::chrono::milliseconds{1500}) {
-              state.toast = std::format(
-                  "Port :{} still held by {}", state.pending_free_port,
-                  holder->app.empty() ? holder->process : holder->app);
-              free_watch.reset();
-              state.pending_free_port = 0;
-              update_demand();
-              redraw = true;
-              full_redraw = true;
-            }
-          } else if (!live->ports.available() &&
-                     elapsed < std::chrono::milliseconds{1500}) {
-            // The port tier has not produced a fresh table yet; keep waiting
-            // instead of calling a stale absence "freed".
-          } else {
-            state.toast = std::format(
-                "Port :{} {}", state.pending_free_port,
-                live->ports.available() ? "freed" : "check unavailable (port table down)");
+          PortsFreshness freshness = PortsFreshness::Unavailable;
+          if (live->ports.available()) {
+            const auto built_at = live->at - live->ports_age;
+            freshness = built_at >= *free_watch ? PortsFreshness::Fresh : PortsFreshness::Stale;
+          }
+          const FreeWatchVerdict verdict = free_watch_verdict(
+              std::chrono::duration_cast<std::chrono::milliseconds>(elapsed), holder != nullptr,
+              freshness);
+          if (verdict == FreeWatchVerdict::StillHeld) {
+            state.toast = std::format("Port :{} still held by {}", state.pending_free_port,
+                                      holder->app.empty() ? holder->process : holder->app);
+            free_watch.reset();
+            state.pending_free_port = 0;
+            update_demand();
+            redraw = true;
+            full_redraw = true;
+          } else if (verdict == FreeWatchVerdict::Freed) {
+            state.toast = std::format("Port :{} freed", state.pending_free_port);
+            free_watch.reset();
+            state.pending_free_port = 0;
+            update_demand();
+            redraw = true;
+            full_redraw = true;
+          } else if (verdict == FreeWatchVerdict::Unavailable) {
+            state.toast = std::format("Port :{} check unavailable (port table down)",
+                                      state.pending_free_port);
             free_watch.reset();
             state.pending_free_port = 0;
             update_demand();
@@ -371,16 +367,12 @@ int run_monitor(const MonitorOptions& options) {
       full_redraw = true;
     }
 
-    // Replay and pause choose which immutable snapshot is on screen.
     if (state.replay && !history.empty()) {
-      const std::size_t back =
-          std::min<std::size_t>(static_cast<std::size_t>(state.replay_ago),
-                                history.size() - 1);
-      shown = history[history.size() - 1 - back];
+      shown = history.from_back(static_cast<std::size_t>(state.replay_ago));
     } else if (!state.paused) {
       shown = live;
     }
-    if (shown) ensure_selection(state, *shown);
+    if (shown) ensure_selection(state, *shown, &model_cache);
     if (state.replay && shown && live) {
       state.replay_age_seconds =
           std::chrono::duration<double>(live->at - shown->at).count();
@@ -388,13 +380,8 @@ int run_monitor(const MonitorOptions& options) {
       state.replay_age_seconds = 0.0;
     }
 
-    // The inspect drawer reads the selected process's command line on demand:
-    // scanning every cmdline on every detail tick was both expensive and a
-    // privacy surface nobody asked for.
     if (state.drawer == Drawer::Inspect && shown) {
-      // The drawer can inspect the workload selection, a port owner, or the
-      // active disk-I/O culprit; the fetch must follow the same target the
-      // renderer resolves.
+
       const Pid inspect_target = state.focus == PanelId::Disk
                                    ? state.selected_io_pid
                                    : (state.focus == PanelId::Gpu ? state.selected_gpu_pid
@@ -433,7 +420,7 @@ int run_monitor(const MonitorOptions& options) {
 
     if (state.theme_index != last_theme) {
       last_theme = state.theme_index;
-      has_previous = false;  // a diff cannot repaint colours when cells are equal
+      has_previous = false;
       redraw = true;
       full_redraw = true;
     }
@@ -501,6 +488,15 @@ int run_monitor(const MonitorOptions& options) {
       has_previous = true;
       redraw = false;
       full_redraw = false;
+      if (mouse_probe_pending) {
+        mouse_probe_pending = false;
+        std::string probe_leftover;
+        if (await_mouse_probe(STDIN_FILENO, 50, &probe_leftover)) {
+          guard.enable_mouse();
+          caps.mouse = true;
+        }
+        if (!probe_leftover.empty()) pending.insert(0, probe_leftover);
+      }
     }
   }
 
@@ -508,4 +504,4 @@ int run_monitor(const MonitorOptions& options) {
   return 0;
 }
 
-}  // namespace vt
+}

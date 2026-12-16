@@ -1,6 +1,3 @@
-// The safe-signal contract, exercised against a real child process. These are
-// the only tests allowed to signal anything, and they only signal a child this
-// test created.
 #include <signal.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -43,16 +40,12 @@ bool alive(pid_t pid) {
   return ::waitpid(pid, &status, WNOHANG) == 0;
 }
 
-// A signalled child becomes a zombie promptly, but not synchronously: the
-// signal is queued before the delivering syscall returns, the exit is not.
-// waitpid() here both polls and reaps, so the exit status is returned instead
-// of being discarded by a second wait.
 std::optional<int> reap_with_timeout(pid_t pid) {
   for (int attempt = 0; attempt < 500; ++attempt) {
     int status = 0;
     const pid_t reaped = ::waitpid(pid, &status, WNOHANG);
     if (reaped == pid) return status;
-    if (reaped < 0) return std::nullopt;  // already reaped: no status left
+    if (reaped < 0) return std::nullopt;
     std::this_thread::sleep_for(std::chrono::milliseconds(5));
   }
   return std::nullopt;
@@ -95,7 +88,7 @@ Child spawn_paused() {
   return Child{pid};
 }
 
-}  // namespace
+}
 
 VT_TEST(signal_refuses_init_and_the_monitor_itself) {
   const auto init = send_process_signal(Pid{1}, 0, SignalKind::Terminate);
@@ -116,7 +109,7 @@ VT_TEST(signal_refuses_a_changed_starttime) {
       send_process_signal(Pid{child.pid}, starttime + 1, SignalKind::Terminate);
   VT_CHECK(!result.has_value());
   VT_CHECK(result.error().find("identity changed") != std::string::npos);
-  VT_CHECK(alive(child.pid));  // no signal was delivered
+  VT_CHECK(alive(child.pid));
 }
 
 VT_TEST(signal_delivers_sigterm_to_the_verified_child) {
@@ -131,7 +124,7 @@ VT_TEST(signal_delivers_sigterm_to_the_verified_child) {
   VT_CHECK(::waitpid(child.pid, &status, 0) == child.pid);
   VT_CHECK(WIFSIGNALED(status));
   VT_CHECK_EQ(WTERMSIG(status), SIGTERM);
-  child.pid = -1;  // reaped
+  child.pid = -1;
 }
 
 VT_TEST(signal_after_reap_is_an_error_not_a_delivery) {
@@ -140,7 +133,7 @@ VT_TEST(signal_after_reap_is_an_error_not_a_delivery) {
   const pid_t pid = child.pid;
   const std::uint64_t starttime = child_starttime(pid);
   VT_CHECK(starttime != 0);
-  // Reap the child without signalling it, then try the stale identity.
+
   ::kill(pid, SIGKILL);
   int status = 0;
   VT_CHECK(::waitpid(pid, &status, 0) == pid);
@@ -167,7 +160,7 @@ VT_TEST(signal_multi_delivers_to_every_verified_child) {
   VT_CHECK(result.has_value());
   expect_sigterm_exit(first.pid);
   expect_sigterm_exit(second.pid);
-  first.pid = -1;  // reaped
+  first.pid = -1;
   second.pid = -1;
 }
 
@@ -181,7 +174,7 @@ VT_TEST(signal_multi_reports_a_stale_target_and_still_delivers) {
   VT_CHECK(stale_start != 0);
   VT_CHECK(valid_start != 0);
   const std::vector<ProcTarget> targets = {
-      // The captured identity no longer matches the live process.
+
       ProcTarget{Pid{stale.pid}, stale_start + 1, "stale-child"},
       ProcTarget{Pid{valid.pid}, valid_start, "valid-child"},
   };
@@ -189,9 +182,9 @@ VT_TEST(signal_multi_reports_a_stale_target_and_still_delivers) {
   VT_CHECK(!result.has_value());
   VT_CHECK(result.error().find("stale-child (PID " + std::to_string(stale.pid) +
                                "): process identity changed") != std::string::npos);
-  VT_CHECK(alive(stale.pid));  // the stale target was never signalled
+  VT_CHECK(alive(stale.pid));
   expect_sigterm_exit(valid.pid);
-  valid.pid = -1;  // reaped
+  valid.pid = -1;
 }
 
 VT_TEST(signal_multi_refuses_init_and_the_monitor_itself) {
@@ -224,11 +217,61 @@ VT_TEST(signal_multi_reports_a_duplicate_target_once) {
   const auto result = send_process_signals(targets, SignalKind::Terminate);
   VT_CHECK(!result.has_value());
   VT_CHECK_EQ(count_occurrences(result.error(), label), std::size_t{1});
-  VT_CHECK(alive(child.pid));  // deduplicated, and the identity never verified
+  VT_CHECK(alive(child.pid));
 }
 
 VT_TEST(signal_multi_rejects_an_empty_target_list) {
   const auto result = send_process_signals({}, SignalKind::Terminate);
   VT_CHECK(!result.has_value());
   VT_CHECK(result.error().find("no signal targets") != std::string::npos);
+}
+
+VT_TEST(signal_refuses_zero_starttime_and_nonpositive_pid) {
+  Child child = spawn_paused();
+  VT_CHECK(child.pid > 0);
+  const auto zero_start = send_process_signal(Pid{child.pid}, 0, SignalKind::Terminate);
+  VT_CHECK(!zero_start.has_value());
+  VT_CHECK(zero_start.error().find("starttime 0") != std::string::npos);
+  VT_CHECK(alive(child.pid));
+  const auto zero_pid = send_process_signal(Pid{0}, 1, SignalKind::Terminate);
+  VT_CHECK(!zero_pid.has_value());
+  const auto negative_pid = send_process_signal(Pid{-1}, 1, SignalKind::Terminate);
+  VT_CHECK(!negative_pid.has_value());
+}
+
+VT_TEST(signal_multi_same_pid_different_starttime_both_verified) {
+  Child child = spawn_paused();
+  VT_CHECK(child.pid > 0);
+  const std::uint64_t start = starttime_of(child.pid);
+  VT_CHECK(start != 0);
+  const std::string label = "ghost (PID " + std::to_string(child.pid) + ")";
+  const std::vector<ProcTarget> targets = {
+      ProcTarget{Pid{child.pid}, start + 1, "ghost"},
+      ProcTarget{Pid{child.pid}, start, "ghost"},
+  };
+  const auto result = send_process_signals(targets, SignalKind::Terminate);
+  VT_CHECK(!result.has_value());
+  VT_CHECK_EQ(count_occurrences(result.error(), label), std::size_t{1});
+  expect_sigterm_exit(child.pid);
+  child.pid = -1;
+}
+
+VT_TEST(free_watch_never_claims_freed_without_fresh_table) {
+  using namespace std::chrono_literals;
+  using Freshness = PortsFreshness;
+  VT_CHECK(free_watch_verdict(0ms, false, Freshness::Fresh) == FreeWatchVerdict::Wait);
+  VT_CHECK(free_watch_verdict(499ms, false, Freshness::Fresh) == FreeWatchVerdict::Wait);
+  VT_CHECK(free_watch_verdict(500ms, false, Freshness::Fresh) == FreeWatchVerdict::Freed);
+  VT_CHECK(free_watch_verdict(500ms, false, Freshness::Stale) == FreeWatchVerdict::Wait);
+  VT_CHECK(free_watch_verdict(1499ms, false, Freshness::Stale) == FreeWatchVerdict::Wait);
+  VT_CHECK(free_watch_verdict(1500ms, false, Freshness::Stale) == FreeWatchVerdict::Unavailable);
+  VT_CHECK(free_watch_verdict(1499ms, false, Freshness::Unavailable) == FreeWatchVerdict::Wait);
+  VT_CHECK(free_watch_verdict(1500ms, false, Freshness::Unavailable) ==
+           FreeWatchVerdict::Unavailable);
+  VT_CHECK(free_watch_verdict(60000ms, false, Freshness::Unavailable) ==
+           FreeWatchVerdict::Unavailable);
+  VT_CHECK(free_watch_verdict(1499ms, true, Freshness::Fresh) == FreeWatchVerdict::Wait);
+  VT_CHECK(free_watch_verdict(1500ms, true, Freshness::Fresh) == FreeWatchVerdict::StillHeld);
+  VT_CHECK(free_watch_verdict(1500ms, true, Freshness::Stale) == FreeWatchVerdict::StillHeld);
+  VT_CHECK(free_watch_verdict(60000ms, true, Freshness::Fresh) == FreeWatchVerdict::StillHeld);
 }

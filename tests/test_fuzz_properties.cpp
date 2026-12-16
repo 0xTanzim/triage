@@ -39,7 +39,7 @@ std::string mutate_bytes(std::string base, std::mt19937_64& rng) {
   return base;
 }
 
-}  // namespace
+}
 
 VT_TEST(property_parsers_survive_mutated_and_adversarial_inputs) {
   std::mt19937_64 rng{0xC0FFEE26ULL};

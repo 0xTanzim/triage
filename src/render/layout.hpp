@@ -1,5 +1,5 @@
 #pragma once
-// Shared rectangle type for pure layout and hit-testing.
+
 namespace vt {
 
 struct Box {
@@ -11,4 +11,4 @@ struct Box {
   friend bool operator==(const Box&, const Box&) = default;
 };
 
-}  // namespace vt
+}
