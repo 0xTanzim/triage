@@ -830,6 +830,101 @@ except comm (≤15 B) and cgroup paths; `users` map grows with distinct
 uids ever seen (bounded by uid space, the only never-pruned map);
 owner-sweep burst (§6.8 #7) one sampler stall per new-listener batch.
 
+### 6.10 Adversarial audit — findings register (DISCOVERY ONLY, 2026-12-16)
+
+Read-only phase: no production code modified. Method: two independent
+source hunters (security, lifecycle) + lead-run dynamics + independent
+verifier re-read of the six highest claims (all six CONFIRMED, none
+refuted). Environment: EC2 c8ib.xlarge, HEAD `5bfdf5d` + audit batch,
+dev/release/UBSan/clang-fuzz builds, pty 180×54 unless stated.
+
+**Dynamic experiments (one variable at a time, raw output in
+`/tmp/opencode/adv/`):**
+
+| Scenario | Result |
+|---|---|
+| Run as `nobody` (denied io/fd/cmdline) | PASS — 18/18 frames, max gap 1002 ms, clean exit |
+| `RLIMIT_NOFILE` 24 and 10 | PASS — full-span frames; graceful metric absence |
+| `RLIMIT_AS` 16 MiB / 18–24 MiB | 16 MiB: clean startup error + terminal restore; ≥18 MiB: full runs |
+| Key + resize storm (22 s) | PASS — no crash/hang, clean `q` exit |
+| SIGSTOP 12 s → SIGCONT | PASS — one 13 s gap, 1.0 s cadence resumes immediately |
+| 370 s sustained ambient | Plateau — RSS 8.0→9.4 MB warmup then flat, fds constant 21, threads 2 |
+| Parser fuzz (libFuzzer+ASan/UBSan, 14 parsers, real-procfs seeds + adversarial) | 20,388 runs / 90 s, **zero crashes** |
+| ESC-laden comm (`ESC[31mEVIL…`) | BLOCKED — rendered `?[31mEVIL?[0m` |
+| C1-control comm (U+0085/U+009B) | BLOCKED — absent from output |
+| Bidi comm (U+202E) | **CONFIRMED raw** — `abc<U+202E>XYZ99` emitted verbatim ×5 |
+| CSI-u digit overflow vs UBSan build | **CONFIRMED ×3** — `fsm.cpp:603 signed integer overflow` |
+| Zombie signal | **CONFIRMED** — toast `Sent SIGTERM to python3 (PID …)` for a zombie |
+| 70,003-fd process display | **CONFIRMED** — rendered `65535/200K` |
+| Hanging clipboard helper (fake `wl-copy`, 30 s) | **CONFIRMED** — exact 30.0 s UI freeze from the copy keypress |
+| Blocked-collector shutdown (LD_PRELOAD 20 s `getpwuid_r`) | **CONFIRMED** — quit at 8 s exited at 20.3 s (control 8.3 s) |
+| Fail-first-`/proc`-open shim | **CONFIRMED** — sampler thread never retries cached dir fd |
+| `NOFILE=7` + SIGINT | **CONFIRMED** — SIGINT ignored (queued), `q` still quits |
+
+**Confirmed findings (dynamic + independently verified unless noted):**
+
+| ID | Sev | Finding | Location |
+|---|---|---|---|
+| ADV-01 | High | Shutdown joins sampler unbounded; collect ignores stop token, `TerminalGuard` restores only after join — quit hangs for any stuck syscall, terminal left raw/alt-screen, signals queued unread | `sampler.cpp:63-79,127-138`; `monitor.cpp:139,183,503` |
+| ADV-02 | Medium | Clipboard helper `waitpid` unbounded on UI thread (sequential wl-copy→xclip→xsel); hang freezes rendering/input indefinitely | `terminal/driver.cpp:192-222,261`; `monitor.cpp:252` |
+| ADV-03 | Low | Signed-int overflow (UB) accumulating CSI `u`/`~` parameters/codepoint/modifier digits | `input/fsm.cpp:583-613` |
+| ADV-04 | Low | Bidi/format codepoints (U+202E, U+2066–2069, U+200E/F, U+FEFF) pass both display sanitizers — visual spoofing only, PID checks unaffected | `domain/text.cpp:127`; `render/frame.cpp:84` |
+| ADV-05 | Low | `thread_local` /proc dir fd never retries after first-open failure; per-pid detail (io/fds/limits/cgroup/uid) permanently absent on that thread while scan keeps working | `platform/linux/sources_proc.cpp:43-46` |
+| ADV-06 | Informational | FD count saturates silently at 65535, rendered as precise value | `sources_proc.cpp:360`; `samples.hpp:143` |
+| ADV-07 | Low | Signal to zombie reported as "Sent" (pidfd accepts, no effect); freeze/resume toggle (T/t) decided from possibly stale snapshot state | `input/fsm.cpp:146-157`; `app/monitor.cpp:94` |
+| ADV-08 | Low | If `signalfd` creation fails after masking, termination signals queue unread for the whole run (`q` still works) | `app/monitor.cpp:45-74` |
+
+**Source-confirmed only (not dynamically reproduced):** publish-path
+`bad_alloc` escapes the collect try/catch → terminate without terminal
+restore (`sampler.cpp:179-201`, Medium); intern string-pool never
+expunges expired entries and `cgroup_cpu_prev`/`users`/sensor-history
+caches are insert-only (`snapshot.hpp:441-451,470`; `collect_processes.cpp:161-176,563`;
+`collect.cpp:63-86` — churn-rate growth, Low); Smart Free tree count
+shows owner-subtree size while `t` signals the climbed root’s whole
+subtree (`fsm_actions.cpp:59-106`, Low); Inspect fetches cmdline/cwd by
+bare pid with a zero-starttime render bypass (`monitor.cpp:383-415`;
+`overlays.cpp:372-376`, Low); raw pidfd leaks on throw in signal path
+(`signal.cpp:84-99`, Low); statfs-probe latch can stick forever
+(`collect_system.cpp:74-110`, Low); NVML session alloc failure leaks
+handle + retries per tick (`nvml.cpp:112-232`, Low); unbounded
+filter/scroll state growth (`fsm.cpp:49,71,82`, Low); thread-local
+socket scratch retains flood-peak capacity (`sources.cpp:248,270`,
+Informational); unchecked u64→int casts at kernel-boundary sites
+(Informational); `Health::failures` int overflow after ~68 years
+(Informational).
+
+**Checked and sound:** ESC/C1/NUL/invalid-UTF8 sanitization on all
+render paths (dynamic + source); clipboard payload guardrails and
+fixed-argv helpers; signal wrong-pid protection (pidfd pinned before
+starttime check, refuses 1/2/self/0); Smart Free freed-verdict
+freshness; parser numeric strictness and size caps; comm parsing with
+hostile bytes; FD RAII on audited paths; per-scan pruning of
+process_details/ticks/owner-misses; counter wraps (u64 ticks, saturating
+rates); NVML never-unload policy; sampler stop-aware idle wait.
+
+**Limitations / not tested:** fake-procfs mount-namespace tests were
+blocked (unprivileged user namespaces denied on this kernel) —
+malformed-procfs coverage rests on 20,388 fuzz runs + parser tests;
+NVML paths untestable (no GPU/driver on host); publish-alloc
+termination not triggered (AS sweep 18–24 MiB all clean); churn-driven
+cache growth rates (intern/users) not measured at day scale;
+370 s ≠ long-term reliability (≥30 min trend remains priority #1);
+tree-count/inspect-race findings not independently re-verified
+(verifier scope was the six claims V1–V6 = ADV-01…06 mechanisms).
+
+### 6.11 Optimization backlog (handoff — no fixes in this phase)
+
+| Pri | Finding | Recommended design | Regression/benchmark gate |
+|---|---|---|---|
+| B1 | ADV-01 | Stop-aware collect (token checks between sections/procs/sockets) + restore guard before join as interim | Sampler unit test: blocked collect fn, bounded stop; shim-style shutdown-latency pty check |
+| B2 | ADV-02 | `posix_spawn` + bounded wait (poll deadline → kill/reap) | Driver test with sleeping fake helper; UI frame-gap assertion |
+| B3 | ADV-03 | Reuse checked `read_int` (`from_chars`) in CSI digit loops | fsm byte-stream tests + UBSan run with crafted sequences |
+| B4 | ADV-04 | Extend both control predicates to Cf/bidi ranges (U+00AD, U+200B–200F, U+202A–202E, U+2060–2064, U+2066–2069, U+FEFF) | test_text/test_render sanitize cases incl. U+202E |
+| B5 | ADV-05 | Retry `open_proc_dir()` when cached fd < 0 | Fail-first-open integration check (shim or rlimit) |
+| B6 | ADV-07/08 + tree/inspect | Reject/warn zombies; live-state toggle label; dialog counts from climbed root; re-verify starttime after Inspect fetch; signalfd-fail → clean startup error | fsm signal-dialog unit tests (synthetic snapshots) |
+| B7 | ADV-06 | Widen fd count or explicit saturation marker (`65535+`) | Render test with saturated count |
+| B8 | Growth batch | Expunge intern pool + prune `cgroup_cpu_prev` per scan; don't cache username failures; prune sensor histories on topology reprobe; cap filter/scroll mutations; publish-alloc try/catch; latch reset guards; scratch shrink | Per-cache unit tests + 30-min churn RSS trend |
+
 ### 6.6 §4 gap closure status
 
 Rate-truth note (Phase 5 independent re-measurement): §6.1's 2.32M/s
@@ -846,7 +941,9 @@ profile (launch-under-strace method), nproc scaling + high-nproc
 attribution + tick-cadence distribution at 3.2k processes + replay
 memory scaling (§6.7), high-socket scaling + quadratic-dedupe fix +
 18k-listener RSS/cadence (§6.7 socket scaling), 20-candidate explosion
-audit (§6.8), strict algorithmic audit with complexity matrix (§6.9). Still open: precise
+audit (§6.8), strict algorithmic audit with complexity matrix (§6.9),
+adversarial reliability audit — findings ADV-01…08 confirmed, backlog
+§6.11 (§6.10). Still open: precise
 per-stage timing, per-workspace costs for ws2/ws3 (ws1/ws4 measured
 in §6.7), tail tick latency under pathological load (3.2k processes
 and 18k listeners measured clean), raw LLC events, drgn symbols, BCC

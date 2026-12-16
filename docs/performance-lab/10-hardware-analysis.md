@@ -87,7 +87,9 @@ mechanisms modeled above (L1–L5); this lab claims nothing at circuit level.
    High-FD, churn, thread, and connection floods were audited in
    `07` §6.8 — linear or pruned, no further experiments queued.
    Strict algorithmic audit (complexity matrix, justified O(n log n)
-   exceptions) closed in `07` §6.9 / `09` E7.
+   exceptions) closed in `07` §6.9 / `09` E7. Adversarial reliability
+   audit closed discovery-only in `07` §6.10 with prioritized backlog
+   §6.11 (ADV-01 shutdown join first); no fixes implemented yet.
 3. drgn debuginfo (ddebs pocket) and BCC header compatibility are
    toolchain decisions, not optimizations — tracked in `08`, zero
    budget until approved/updated.
