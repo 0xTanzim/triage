@@ -127,7 +127,7 @@ std::string service_from_cgroup(std::string_view cgroup) {
 }
 
 static bool is_safe_stop_token(std::string_view token) {
-  if (token.empty() || token.size() > 128) return false;
+  if (token.empty() || token.size() > 128 || token.front() == '-') return false;
   for (const char ch : token) {
     const auto c = static_cast<unsigned char>(ch);
     const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||

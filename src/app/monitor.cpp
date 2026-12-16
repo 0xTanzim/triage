@@ -65,6 +65,7 @@ class SignalFdGuard {
   SignalFdGuard& operator=(const SignalFdGuard&) = delete;
 
   [[nodiscard]] int fd() const noexcept { return fd_.get(); }
+  [[nodiscard]] bool failed() const noexcept { return masked_ && fd_.get() < 0; }
 
  private:
   sigset_t mask_{};
@@ -135,6 +136,10 @@ int run_monitor(const MonitorOptions& options) {
   if (options.ascii) caps.utf8 = false;
 
   SignalFdGuard signal_guard;
+  if (signal_guard.failed()) {
+    std::fputs("triage: cannot create signal fd (out of file descriptors)\n", stderr);
+    return 2;
+  }
 
   TerminalGuard guard(STDIN_FILENO, STDOUT_FILENO, caps, false);
   bool mouse_probe_pending = options.mouse && guard.active();
@@ -401,13 +406,17 @@ int run_monitor(const MonitorOptions& options) {
         state.inspect_starttime = inspect_starttime;
         state.inspect_command.clear();
         state.inspect_cwd.clear();
-        if (inspect_target.v > 0) {
-          if (const auto command = linux_sources::process_cmdline(inspect_target);
-              command.available()) {
-            state.inspect_command = *command;
-          }
-          if (const auto cwd = linux_sources::process_cwd(inspect_target); cwd.available()) {
-            state.inspect_cwd = *cwd;
+        if (inspect_target.v > 0 && inspect_starttime != 0) {
+          const auto command = linux_sources::process_cmdline(inspect_target);
+          const auto cwd = linux_sources::process_cwd(inspect_target);
+          if (const auto now_start = linux_sources::process_starttime(inspect_target);
+              now_start.available() && *now_start == inspect_starttime) {
+            if (command.available()) {
+              state.inspect_command = *command;
+            }
+            if (cwd.available()) {
+              state.inspect_cwd = *cwd;
+            }
           }
         }
         redraw = true;

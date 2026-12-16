@@ -842,12 +842,30 @@ VT_TEST(fsm_smart_free_walks_to_the_watcher_but_counts_owner_children) {
 
   d.feed("x");
   VT_CHECK(d.state.confirm);
-  VT_CHECK_EQ(d.state.signal_children, 1);
+  VT_CHECK_EQ(d.state.signal_children, 3);
 
   VT_CHECK_EQ(d.state.signal_tree.size(), std::size_t{4});
   const InputOutcome request = d.feed("t");
   VT_CHECK(request.signal.has_value());
   VT_CHECK_EQ(request.signal->targets.size(), std::size_t{4});
+}
+
+VT_TEST(fsm_signal_dialog_refuses_zombie_targets) {
+  Driver d;
+  auto all = (*d.snapshot.processes)->all;
+  all.push_back(process(300, "zomb", 0.0, 0, 'Z'));
+  auto summary = std::make_shared<ProcessSummary>();
+  summary->total = all.size();
+  summary->all = std::move(all);
+  d.snapshot.processes =
+      Metric<std::shared_ptr<const ProcessSummary>>::ok(summary, kFakeSource);
+  d.state.selected_pid = Pid{300};
+  d.feed("x");
+  VT_CHECK(!d.state.confirm);
+  VT_CHECK(d.state.toast.find("zombie") != std::string::npos);
+  d.state.selected_pid = Pid{101};
+  d.feed("x");
+  VT_CHECK(d.state.confirm);
 }
 
 VT_TEST(fsm_replay_arrows_scrub_by_sample) {
