@@ -196,8 +196,12 @@ void Sampler::work(std::shared_ptr<Shared> shared, SamplerOptions options, std::
       shared->stale = !ok;
     }
     if (ok) {
-      shared->latest = std::make_shared<const Snapshot>(std::move(snapshot));
-      ++shared->completed;
+      try {
+        shared->latest = std::make_shared<const Snapshot>(std::move(snapshot));
+        ++shared->completed;
+      } catch (...) {
+        shared->stale = true;
+      }
     }
     if (shared->notify_fd >= 0) {
       const std::uint64_t one = 1;

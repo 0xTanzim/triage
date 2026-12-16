@@ -84,6 +84,21 @@ void collect_sensors(Snapshot& s, Baselines& baselines, std::chrono::steady_cloc
       if (fan.rpm > peak) peak = fan.rpm;
       fan.seen_nonzero = peak > 0;
     }
+    {
+      std::unordered_set<std::string_view> live_temps;
+      for (const auto& temp : set.temps) {
+        live_temps.insert(temp.key.empty() ? std::string_view(temp.label)
+                                           : std::string_view(temp.key));
+      }
+      std::erase_if(baselines.temp_history, [&](const auto& entry) {
+        return !live_temps.contains(std::string_view(entry.first));
+      });
+      std::unordered_set<std::string_view> live_fans;
+      for (const auto& fan : set.fans) live_fans.insert(fan.label);
+      std::erase_if(baselines.fan_peak_rpm, [&](const auto& entry) {
+        return !live_fans.contains(std::string_view(entry.first));
+      });
+    }
     for (const auto& r : linux_sources::rapl_energies()) {
       PowerRailReading rail;
       rail.name = r.name;

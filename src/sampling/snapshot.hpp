@@ -1,6 +1,7 @@
 #pragma once
 
 #include <chrono>
+#include <limits>
 #include <map>
 #include <memory>
 #include <cstdint>
@@ -487,7 +488,7 @@ struct Baselines {
     }
     if (it->second.failures == 0) it->second.since = now;
     it->second.why = why;
-    ++it->second.failures;
+    if (it->second.failures < std::numeric_limits<int>::max()) ++it->second.failures;
   }
 
 };
