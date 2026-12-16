@@ -638,6 +638,64 @@ returns the top eventually on its own; trim bounds return latency to
 ≤60 ticks. Limitations: n=1/arm, single host; shipped-config end-state
 benefit is latency-bounding rather than a large permanent saving.
 
+### 6.7 Scaling measurements: nproc, cadence, replay memory (MEASURED, 2026-12-16)
+
+Synthetic load: `/tmp/opencode/loadgen N socks` spawns N sleeping
+children (≈1 MiB RSS each); `ps -e` totals include ≈193 ambient
+processes. `perf stat` windows are 30 s after a 20 s skip; pty runs use
+`pty_hold.py --timing-csv`; attribution uses
+`perf record -e cycles:u -c 50000` (user space only — kernel time is
+outside this profile). Raw artifacts in `build/perf/`.
+
+**nproc scaling (`instructions:u` per 30 s):**
+
+| total procs | instructions/30 s | instr/s | cycles:u/30 s |
+|---|---|---|---|
+| 193 | 66.2M | 2.21M | 58.8M |
+| ~1,195 | 284.7M | 9.49M | — |
+| ~3,195 | 725.8M | 24.2M | 381M |
+
+Marginal cost is linear: ≈218k and ≈221k instructions per 30 s per
+added process for the two intervals (≈7.3k/s), i.e. ≈14.6k user
+instructions per process per 2 s process scan. At 3.2k processes
+steady state is ≈0.9% of one 2.7 GHz core.
+
+**Attribution at N=3,000** (40 s window, 10 s skip; user-space
+shares): `parse_proc_pid_stat` 19.4%, `collect_processes` 17.9%,
+kernel-unknown 7.9%, `parse_u64` 5.0%, `__syscall_cancel` 4.2%,
+`build_process_rows` 5.75%, `ProcRow` ctor 3.5%, `memcmp` 3.3%,
+`parse_proc_pid_io` 2.4%, vector destructor 2.0%, `readdir64` 1.4%,
+`process_io` 1.35%, `build_cockpit_into` 0.78%. The parse/collect
+cluster ≈53% crosses the `10` "what would change the verdict" 30%
+threshold, while the render cluster collapses relative to the
+193-process baseline — the predicted high-nproc shape.
+
+**Cadence at 3.2k processes** (pty timing CSV, 50 s, 69 writes):
+full-frame gaps p50 1,031.9 ms / p95 1,038.2 / p99 1,085.0 / max
+1,085.0; patch-write gaps p50 967.1 ms; 1 of 69 writes >8 KB (patch
+payloads p50 ≈1.1 KB). No gap approaches the 2 s deadline; the
+193-process baseline p50 is 1,001.3 ms. The 1 Hz cadence holds.
+
+**Replay memory.** The history ring retains one `Snapshot` per publish
+(1/s), and each snapshot carries the process summary: 3,196 × 360 B ≈
+1.10 MiB at this scale, allocated fresh every process period (2 s) and
+shared by the two snapshots in between (collector reuse).
+
+| Arm (`--history 600`, 3.2k procs) | RSS trajectory | End state |
+|---|---|---|
+| pre-fix (count-only ring) | +580 kB/s steady | 80.1 MB at 110 s, climbing; ≈385 MB extrapolated at 600 snapshots |
+| byte budget 96 MiB | plateau from ≈100 s | 63.9–66.4 MB over 100–240 s; retained accounting saturates at 86 snapshots = 95.4 MiB, never >96 MiB in 155 pushes |
+
+`--history 30` (default) at 3.2k procs plateaus at 33–35 MB on both
+builds — the budget does not bind; it binds at default depth only when
+accounted cost exceeds ≈3.2 MiB/snapshot (≈9k processes). The
+estimator is deliberately conservative: it counts a metric's bytes
+once per snapshot even when consecutive snapshots share it, so
+accounted ≈1.11 MiB/snapshot versus ≈0.58 MiB/snapshot unique at
+3.2k procs (≈1.9×). Cost of the accountant: +2.9M instructions/30 s
+at 3.2k procs (+0.44%; A/B control 663.7M/663.9M vs budget
+666.6M/667.1M, two runs each), ≈0.03% at 200 processes.
+
 ### 6.6 §4 gap closure status
 
 Rate-truth note (Phase 5 independent re-measurement): §6.1's 2.32M/s
@@ -650,10 +708,12 @@ and host process-count drift (192 processes at validator run).
 
 Closed: steady CPU/instructions (item 2, via §6.1), steady alloc rates
 (item 3, marginal estimator), RSS trend (leak verdict §6.3), syscall
-profile (launch-under-strace method). Still open: precise per-stage
-timing (record is coarse at n=437; needs instrumentation or longer
-higher-freq records), per-workspace costs, tail tick latency,
-nproc scaling, raw LLC events, drgn symbols, BCC headers.
+profile (launch-under-strace method), nproc scaling + high-nproc
+attribution + tick-cadence distribution at 3.2k processes + replay
+memory scaling (§6.7). Still open: precise per-stage timing, per-
+workspace costs, tail tick latency under pathological load (3.2k
+processes measured clean), high-socket workloads, raw LLC events,
+drgn symbols, BCC headers.
 
 ---
 *Phase 0 + Phase 2 baseline. Companion context:

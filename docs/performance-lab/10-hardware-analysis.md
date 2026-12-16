@@ -44,12 +44,20 @@ this evidence**. This is a measurement result, not an omission.
 
 ## What would change the verdict
 
-- A workload class where one cluster dominates: many-process hosts
-  (nproc scaling makes `parse_proc_pid_stat`/`collect_processes`
-  superlinear in tick cost), many-socket hosts (E1 gate in `09`
-  becomes measurable), or high-FD processes (FD-refresh bursts).
-  Phase 4 becomes actionable when Phase 2-style attribution on such
-  a workload shows a ≥30% single-cluster share.
+- **Many-process hosts — measured (2026-12-16, `07` §6.7).** The
+  hybrid does make parse/collect dominant: at 3,195 processes
+  `parse_proc_pid_stat` + `collect_processes` ≈ 53% of user space
+  (threshold ≥30% met). But the end-to-end test fails the §13.9 bar:
+  absolute cost is 24.2M instructions/s ≈ 0.9% of one core, marginal
+  cost is cleanly linear (≈7.3k instructions/s per process) and tick
+  cadence still holds at 1.03 s p50. Each remaining candidate (parse
+  fast path, row-model rebuild) is 2–6% of tick cost ≈ 0.05% of a
+  core — below noise significance. The scaling lever that did matter
+  in this class was **memory**: the count-only replay ring grew
+  unbounded (+580 kB/s at `--history 600`), now capped at 96 MiB
+  (`09` E4).
+- **Many-socket hosts** (E1 gate in `09`) — still unmeasured; the
+  next experiment.
 - Counter availability: raw LLC events (`cpu/event=…/`) unprobed;
   Cachegrind remains the hypervisor-independent cache fallback.
 
@@ -63,10 +71,12 @@ mechanisms modeled above (L1–L5); this lab claims nothing at circuit level.
 
 1. Extended RSS trend (≥30 min) to bound slow-leak detection below
    kB/min class (`07` §6.3 caveat) — cheapest open correctness item.
-2. High-nproc / high-socket synthetic workloads to re-test E1-class
-   gates and parse scaling (`07` §4 remaining items).
-3. Per-workspace cost split (pty-driven workspace switching) +
-   tail tick latency distribution.
+2. High-socket synthetic workload (one process × 20k listeners) to
+   re-test the E1 gate and the ports path under the class that should
+   make them measurable (`07` §6.7 method; `09` E1).
+3. Per-workspace cost split (pty-driven workspace switching); tail
+   tick cadence at 3.2k processes is already measured clean
+   (`07` §6.7).
 4. drgn debuginfo (ddebs pocket) and BCC header compatibility are
    toolchain decisions, not optimizations — tracked in `08`, zero
    budget until approved/updated.

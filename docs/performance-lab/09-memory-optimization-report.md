@@ -79,6 +79,44 @@ cost). Kept in `Sampler::work` (Linux-guarded); shipped-config value
 is bounded return latency (≤60 ticks), honestly not a large permanent
 saving — see `07` §6.5b for full data and n=1/arm limitation.
 
+## E4 — Replay ring byte budget (KEPT)
+
+Hypothesis: `SnapshotRing<Snapshot>` sized by snapshot count only
+(`--history`, 1..600). Snapshots carry the process summary, so at high
+nproc the count-based ring pins hundreds of MB: measured at 3.2k
+processes with `--history 600`, RSS grew 580 kB/s without bound (80 MB
+at 110 s; ≈385 MB extrapolated at 600 snapshots — OOM-class on an
+8 GB host, 4× faster at `--rate 250ms`). Memory, not CPU, is the first
+scaling failure: CPU scales linearly to ≈0.9% of a core at 3.2k
+processes and cadence holds at 1.03 s p50 (`07` §6.7).
+
+Implementation: `sampling/footprint.*` estimates a snapshot's retained
+bytes (vector capacity × element size + heap strings across
+process/port/connection/sensor/GPU payloads); `SnapshotRing::push`
+takes a per-snapshot cost, enforces a 96 MiB budget by evicting oldest
+first, and returns every eviction for arena-side retire. Replay ages
+derive from snapshot timestamps and `from_back()` already clamped, so
+a shortened ring only shortens how far back `p` can page.
+
+Verification (3.2k procs, 1 Hz, pty-driven):
+
+| Arm | Result |
+|---|---|
+| `--history 600`, unbounded | +580 kB/s growth, 80.1 MB at 110 s |
+| `--history 600`, budget | flat 63.9–66.4 MB over 100–240 s; accounting saturates at 86 snapshots/95.4 MiB, never >96 MiB in 155 pushes |
+| `--history 30`, both builds | 33–35 MB plateau, indistinguishable |
+| instructions A/B (2 runs each, 3.2k procs) | 663.7M / 663.9M → 666.6M / 667.1M per 30 s (+0.44%), the estimator scan |
+
+Accounting is conservative by design: shared metrics (the process
+summary reused across the 2 s process period) are counted per
+snapshot, so retained depth is ≈1.9× smaller than unique bytes would
+allow — the correct direction for a safety cap, documented in the CLI
+semantics. Tests: ring budget eviction (cap-first and budget-first
+paths, oversize single snapshot), estimator upper bounds to catch
+double counting; 328 suite on dev/strict, ASan/UBSan/TSan, pty smoke
+all green.
+
+
 ## Standing conclusions
 
 - Steady marginal churn ≈287 allocs / 53 temporaries / 363 kB per tick

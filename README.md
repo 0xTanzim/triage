@@ -158,7 +158,7 @@ Measured on a live Fedora 44 workstation (~430 processes, Core i5-8300H 4C/8T, `
 
 - **CPU & instructions:** `0.37%–0.58%` CPU (`4.12M–4.22M` instructions/sec, down `~3.3x` from the early `13.89M/s` v2 baseline).
 - **Architecture:** Single `"triage:sampler"` background thread (`Sampler::retire()` frees expired snapshots on the allocating arena), persistent `::pread()` file descriptors for fixed `/proc` & `/sys` seqfiles, socket-aware FD sweeps, and `16`-byte cache-aligned `Cell` frame buffers (`4` cells per 64B cache line).
-- **Footprint:** `~4.7 MiB` dirty RSS for `triage` itself (`~1.91 MiB` release binary). On NVIDIA systems, keeping `libnvidia-ml.so` mapped once prevents NVIDIA driver 580's per-poll eventfd leak and brings total RSS to `~29.9 MiB` (`TRIAGE_DISABLE_NVML=1` keeps total RSS under `15 MiB`).
+- **Footprint:** `~4.7 MiB` dirty RSS for `triage` itself (`~1.91 MiB` release binary). On NVIDIA systems, keeping `libnvidia-ml.so` mapped once prevents NVIDIA driver 580's per-poll eventfd leak and brings total RSS to `~29.9 MiB` (`TRIAGE_DISABLE_NVML=1` keeps total RSS under `15 MiB`). Replay history is byte-budgeted at `96 MiB`: on very large process counts a large `--history` retains fewer snapshots instead of growing memory without bound.
 
 The codebase is organized as a strict 9-layer include DAG verified by automated tests:
 
