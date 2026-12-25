@@ -65,6 +65,7 @@ class SignalFdGuard {
   SignalFdGuard& operator=(const SignalFdGuard&) = delete;
 
   [[nodiscard]] int fd() const noexcept { return fd_.get(); }
+  [[nodiscard]] bool failed() const noexcept { return masked_ && fd_.get() < 0; }
 
  private:
   sigset_t mask_{};
@@ -135,18 +136,10 @@ int run_monitor(const MonitorOptions& options) {
   if (options.ascii) caps.utf8 = false;
 
   SignalFdGuard signal_guard;
-
-  TerminalGuard guard(STDIN_FILENO, STDOUT_FILENO, caps, false);
-  bool mouse_probe_pending = options.mouse && guard.active();
-  if (mouse_probe_pending) begin_mouse_probe(STDOUT_FILENO);
-  caps.mouse = false;
-
-#ifdef TRIAGE_DEBUG_FAULTS
-
-  if (std::getenv("TRIAGE_TEST_FAIL_AFTER_INIT") != nullptr) {
-    throw std::runtime_error("injected startup failure");
+  if (signal_guard.failed()) {
+    std::fputs("triage: cannot create signal fd (out of file descriptors)\n", stderr);
+    return 2;
   }
-#endif
 
   CockpitState state;
   state.theme_index = theme_index_by_name(options.theme);
@@ -181,6 +174,19 @@ int run_monitor(const MonitorOptions& options) {
   const Snapshot empty_snapshot;
 
   Sampler sampler{make_sampler_options(options.interval_ms)};
+
+  std::optional<TerminalGuard> guard;
+  guard.emplace(STDIN_FILENO, STDOUT_FILENO, caps, false);
+  bool mouse_probe_pending = options.mouse && guard->active();
+  if (mouse_probe_pending) begin_mouse_probe(STDOUT_FILENO);
+  caps.mouse = false;
+
+#ifdef TRIAGE_DEBUG_FAULTS
+
+  if (std::getenv("TRIAGE_TEST_FAIL_AFTER_INIT") != nullptr) {
+    throw std::runtime_error("injected startup failure");
+  }
+#endif
   const auto update_demand = [&]() {
     const bool need_live_ports =
         state.workspace == 4 || state.lens == Lens::Ports || state.zoom == PanelId::Ports ||
@@ -401,13 +407,17 @@ int run_monitor(const MonitorOptions& options) {
         state.inspect_starttime = inspect_starttime;
         state.inspect_command.clear();
         state.inspect_cwd.clear();
-        if (inspect_target.v > 0) {
-          if (const auto command = linux_sources::process_cmdline(inspect_target);
-              command.available()) {
-            state.inspect_command = *command;
-          }
-          if (const auto cwd = linux_sources::process_cwd(inspect_target); cwd.available()) {
-            state.inspect_cwd = *cwd;
+        if (inspect_target.v > 0 && inspect_starttime != 0) {
+          const auto command = linux_sources::process_cmdline(inspect_target);
+          const auto cwd = linux_sources::process_cwd(inspect_target);
+          if (const auto now_start = linux_sources::process_starttime(inspect_target);
+              now_start.available() && *now_start == inspect_starttime) {
+            if (command.available()) {
+              state.inspect_command = *command;
+            }
+            if (cwd.available()) {
+              state.inspect_cwd = *cwd;
+            }
           }
         }
         redraw = true;
@@ -492,7 +502,7 @@ int run_monitor(const MonitorOptions& options) {
         mouse_probe_pending = false;
         std::string probe_leftover;
         if (await_mouse_probe(STDIN_FILENO, 50, &probe_leftover)) {
-          guard.enable_mouse();
+          guard->enable_mouse();
           caps.mouse = true;
         }
         if (!probe_leftover.empty()) pending.insert(0, probe_leftover);
@@ -500,6 +510,7 @@ int run_monitor(const MonitorOptions& options) {
     }
   }
 
+  guard.reset();
   sampler.stop();
   return 0;
 }

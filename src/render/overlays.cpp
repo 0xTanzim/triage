@@ -371,8 +371,7 @@ void draw_inspect(Frame& frame, const Box& box, const Snapshot& snapshot,
     }
     if (port == nullptr && selected != nullptr && !state.inspect_cwd.empty() &&
         state.inspect_pid.v == selected->pid.v &&
-        (state.inspect_starttime == 0 ||
-         state.inspect_starttime == selected->starttime)) {
+        state.inspect_starttime == selected->starttime) {
       kv("cwd", state.inspect_cwd);
     }
     kv("cgroup", shared_str(selected->container).empty()
@@ -447,9 +446,7 @@ void draw_inspect(Frame& frame, const Box& box, const Snapshot& snapshot,
     std::string command;
 
     if (selected != nullptr && state.inspect_pid.v == selected->pid.v &&
-        (state.inspect_starttime == 0 ||
-         state.inspect_starttime == selected->starttime) &&
-        !state.inspect_command.empty()) {
+        state.inspect_starttime == selected->starttime && !state.inspect_command.empty()) {
       command = state.inspect_command;
     } else if (port != nullptr && !port->cmdline.empty()) {
       command = port->cmdline;

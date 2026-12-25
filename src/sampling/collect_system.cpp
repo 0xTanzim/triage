@@ -83,8 +83,10 @@ bool probe_remote_statfs(const std::string& path, struct statfs& out_st,
   };
   static std::atomic<bool> busy{false};
   if (busy.exchange(true, std::memory_order_acq_rel)) return false;
-  auto state = std::make_shared<ProbeState>();
-  std::jthread([state, path]() {
+  std::shared_ptr<ProbeState> state;
+  try {
+    state = std::make_shared<ProbeState>();
+    std::jthread([state, path]() {
     struct statfs st {};
     struct stat meta {};
     const bool ok = (::statfs(path.c_str(), &st) == 0) && (::stat(path.c_str(), &meta) == 0);
@@ -98,6 +100,10 @@ bool probe_remote_statfs(const std::string& path, struct statfs& out_st,
     busy.store(false, std::memory_order_release);
     state->cv.notify_one();
   }).detach();
+  } catch (...) {
+    busy.store(false, std::memory_order_release);
+    return false;
+  }
   std::unique_lock lock(state->mutex);
   if (!state->cv.wait_for(lock, std::chrono::milliseconds{150},
                           [&] { return state->done; }) ||

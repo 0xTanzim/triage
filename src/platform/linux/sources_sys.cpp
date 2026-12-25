@@ -78,7 +78,7 @@ Metric<std::map<int, int>> numa_nodes_at(std::string_view sys_root) {
       continue;
     }
     const auto node = parse_u64(suffix);
-    if (!node) continue;
+    if (!node || *node > static_cast<std::uint64_t>(std::numeric_limits<int>::max())) continue;
     const auto text = read_text(join_path(root, name + "/cpulist"));
     if (!text) continue;
     const auto cpus = parsers::parse_cpu_list(*text);
@@ -197,7 +197,10 @@ Metric<std::map<int, double>> cpu_frequencies_at(std::string_view sys_root) {
             continue;
           }
           const auto index = parse_u64(suffix);
-          if (!index) continue;
+          if (!index ||
+              *index > static_cast<std::uint64_t>(std::numeric_limits<int>::max())) {
+            continue;
+          }
           cpu_freq_paths.push_back(
               CpuFreqPath{static_cast<int>(*index),
                           join_path(root, name + "/cpufreq/scaling_cur_freq")});
@@ -222,7 +225,10 @@ Metric<std::map<int, double>> cpu_frequencies_at(std::string_view sys_root) {
         continue;
       }
       const auto index = parse_u64(suffix);
-      if (!index) continue;
+      if (!index ||
+          *index > static_cast<std::uint64_t>(std::numeric_limits<int>::max())) {
+        continue;
+      }
       const auto khz = read_u64(join_path(root, name + "/cpufreq/scaling_cur_freq"));
       if (!khz || *khz == 0) continue;
       mhz[static_cast<int>(*index)] = static_cast<double>(*khz) / 1000.0;

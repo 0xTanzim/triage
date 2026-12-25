@@ -217,6 +217,10 @@ void open_signal_confirm(CockpitState& state, const Snapshot* shown) {
     set_toast(state, "Kernel threads are not signal targets");
     return;
   }
+  if (target->state_char == 'Z') {
+    set_toast(state, "Process is a zombie (already exited); nothing to signal");
+    return;
+  }
   clear_signal_dialog(state);
   state.confirm = true;
   state.signal_pid = target->pid;
@@ -250,6 +254,7 @@ void open_signal_confirm(CockpitState& state, const Snapshot* shown) {
       state.signal_tree.push_back(
           ProcTarget{target->pid, target->starttime, target->name});
     }
+    state.signal_children = static_cast<int>(state.signal_tree.size()) - 1;
   } else {
     state.signal_target =
         selected_group_count > 1

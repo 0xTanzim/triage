@@ -147,3 +147,13 @@ VT_TEST(frame_sanitizes_control_bytes_from_untrusted_text) {
   VT_CHECK(text.find('\x07') == std::string::npos);
   VT_CHECK(text.starts_with("safe?[2J?name"));
 }
+
+VT_TEST(frame_sanitizes_bidi_controls_from_untrusted_text) {
+  Frame frame(24, 1);
+  frame.fill(Style{});
+  frame.put_text(0, 0, "a\u202eb\u2066c", Style{});
+  const std::string text = frame.to_text();
+  VT_CHECK(text.find("\u202e") == std::string::npos);
+  VT_CHECK(text.find("\u2066") == std::string::npos);
+  VT_CHECK(text.starts_with("a?b?c"));
+}

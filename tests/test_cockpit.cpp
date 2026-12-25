@@ -345,6 +345,7 @@ VT_TEST(cockpit_drawers_show_evidence_and_command_line) {
   VT_CHECK(contains(text, "NOMINAL"));
   state.drawer = Drawer::Inspect;
   state.inspect_pid = Pid{101};
+  state.inspect_starttime = 1000;
   state.inspect_command = "/usr/bin/alpha --flag";
   text = build_cockpit(180, 54, s, state, GlyphMode::Unicode).to_text();
   VT_CHECK(contains(text, "INSPECT"));

@@ -33,6 +33,12 @@ VT_TEST(control_characters_are_replaced) {
   VT_CHECK_EQ(sanitize_for_display(std::string_view{"a\nb\tc\0d", 7}), std::string("a?b?c?d"));
 }
 
+VT_TEST(bidi_and_format_controls_are_replaced) {
+  VT_CHECK_EQ(sanitize_for_display("a\u202eb\u2066c\u200fd\ufeffe\u00adf"),
+              std::string("a?b?c?d?e?f"));
+  VT_CHECK_EQ(sanitize_for_display("a\u200db"), std::string("a\u200db"));
+}
+
 VT_TEST(truncation_respects_cells) {
   VT_CHECK_EQ(truncate_to_width("abcdef", 4), std::string("abc\u2026"));
   VT_CHECK_EQ(display_width(truncate_to_width("abcdef", 4)), 4);

@@ -182,6 +182,7 @@ Session& session() {
       ::dlclose(s.handle);
       return Session{};
     }
+    try {
     s.ready = true;
     unsigned int count = 0;
     if (s.device_count(&count) == kNvmlSuccess) {
@@ -227,6 +228,10 @@ Session& session() {
     }
 
     return s;
+    } catch (...) {
+      ::dlclose(s.handle);
+      return Session{};
+    }
   }();
   return loaded;
 }

@@ -193,7 +193,7 @@ BatteryReading read_battery(std::string_view base, std::string_view name) {
   b.name = std::string(name);
   b.model = read_trimmed(join_path(base, "model_name"));
   if (const auto cap = read_u64(join_path(base, "capacity"))) {
-    b.percent = static_cast<int>(*cap);
+    b.percent = static_cast<int>(std::min<std::uint64_t>(*cap, 100));
   }
   b.state = read_trimmed(join_path(base, "status"));
 
@@ -213,7 +213,8 @@ BatteryReading read_battery(std::string_view base, std::string_view name) {
     b.health_percent = static_cast<int>(std::lround(std::clamp(pct, 0.0, 100.0)));
   }
   if (const auto cycles = read_u64(join_path(base, "cycle_count")); cycles && *cycles > 0) {
-    b.cycle_count = static_cast<int>(*cycles);
+    b.cycle_count = static_cast<int>(
+        std::min<std::uint64_t>(*cycles, static_cast<std::uint64_t>(std::numeric_limits<int>::max())));
   }
   const auto voltage = read_u64(join_path(base, "voltage_now"));
   if (voltage && *voltage > 0) {
@@ -259,6 +260,9 @@ Metric<std::vector<TcpSocket>> read_socket_table() {
   take("/proc/net/tcp6", false);
   take("/proc/net/udp", true);
   take("/proc/net/udp6", true);
+  if (scratch.capacity() > (1U << 20) && scratch.capacity() > scratch.size() * 4) {
+    scratch.shrink_to_fit();
+  }
   if (!any_file) {
     return Metric<std::vector<TcpSocket>>::absent(Availability::TransientFailure, kSockets);
   }
@@ -281,6 +285,9 @@ Metric<SocketSummary> read_socket_table_summary(bool include_active) {
   take("/proc/net/tcp6", false);
   take("/proc/net/udp", true);
   take("/proc/net/udp6", true);
+  if (scratch.capacity() > (1U << 20) && scratch.capacity() > scratch.size() * 4) {
+    scratch.shrink_to_fit();
+  }
   if (!any_file) {
     return Metric<SocketSummary>::absent(Availability::TransientFailure, kSockets);
   }

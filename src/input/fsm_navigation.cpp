@@ -305,7 +305,7 @@ void move_vertical(CockpitState& state, const Snapshot* shown, int delta, int pa
       move_gpu_selection(state, shown, delta * page);
       break;
     case PanelId::Thermals:
-      state.selected_sensor = std::max(0, state.selected_sensor + delta * page);
+      state.selected_sensor = std::min(std::max(0, state.selected_sensor + delta * page), 1024);
       break;
     case PanelId::Processes:
       move_process_selection(state, shown, delta * page);

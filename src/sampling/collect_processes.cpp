@@ -127,7 +127,7 @@ std::string service_from_cgroup(std::string_view cgroup) {
 }
 
 static bool is_safe_stop_token(std::string_view token) {
-  if (token.empty() || token.size() > 128) return false;
+  if (token.empty() || token.size() > 128 || token.front() == '-') return false;
   for (const char ch : token) {
     const auto c = static_cast<unsigned char>(ch);
     const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
@@ -159,8 +159,7 @@ std::string stop_command_for(std::string_view cgroup, std::string_view service,
   return user ? "systemctl --user stop " + unit : "sudo systemctl stop " + unit;
 }
 const std::string& username_of(std::int32_t uid, std::unordered_map<std::int32_t, std::string>& cache) {
-  auto it = cache.find(uid);
-  if (it != cache.end()) return it->second;
+  if (const auto it = cache.find(uid); it != cache.end()) return it->second;
   std::string name;
   passwd pw{};
   passwd* result = nullptr;
@@ -169,10 +168,12 @@ const std::string& username_of(std::int32_t uid, std::unordered_map<std::int32_t
   if (uid >= 0 && getpwuid_r(id, &pw, buffer.data(), buffer.size(), &result) == 0 &&
       result != nullptr) {
     name = result->pw_name;
-  } else {
-    name = std::to_string(uid);
+    if (cache.size() >= 4096) cache.clear();
+    return cache.emplace(uid, std::move(name)).first->second;
   }
-  return cache.emplace(uid, std::move(name)).first->second;
+  thread_local std::string fallback;
+  fallback = std::to_string(uid);
+  return fallback;
 }
 
 std::uint64_t process_key(const ProcStat& stat) {
@@ -207,7 +208,8 @@ void apply_last_tasks(Snapshot& s, const Baselines& baselines) {
 
 void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& options,
                        std::chrono::steady_clock::time_point now, bool due, bool details_due,
-                       const Metric<SocketSummary>* shared_sockets) {
+                       const Metric<SocketSummary>* shared_sockets,
+                       const std::stop_token& stop) {
   (void)details_due;
   if (!due) {
     if (baselines.processes) {
@@ -339,6 +341,7 @@ void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& 
     }
   };
   CgroupCache cgroup_cache{baselines.scratch, nullptr, 0, 0, {}, false};
+  std::unordered_set<std::string_view> seen_cgroups;
   bool ports_dirty = false;
 
   ProcessSummary summary;
@@ -361,6 +364,7 @@ void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& 
 
   for (const auto& record : scan->records) {
     ++summary.total;
+    if ((summary.total & 63) == 0 && stop.stop_requested()) break;
     const auto key = process_key(record.stat);
     ticks_now.insert_or_assign(key, record.stat.utime + record.stat.stime);
 
@@ -443,7 +447,8 @@ void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& 
         if (const auto fds = linux_sources::process_fds(
                 record.stat.pid, baselines.collect_gpu_processes, collect_sockets);
             fds.available()) {
-          detail.fds = fds->count;
+          detail.fds = static_cast<int>(std::min<std::uint64_t>(
+              fds->count, static_cast<std::uint64_t>(std::numeric_limits<int>::max())));
           if (baselines.collect_gpu_processes) detail.drm_fds = fds->drm_fds;
           if (collect_sockets) {
             detail.ports.clear();
@@ -533,6 +538,7 @@ void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& 
       }
 
       if (!shared_str(detail.container).empty() && !shared_str(detail.cgroup).empty()) {
+        seen_cgroups.insert(shared_str(detail.cgroup));
         const CgroupInfo* cached = cgroup_cache.find(shared_str(detail.cgroup));
         if (cached == nullptr) {
           CgroupInfo info;
@@ -646,6 +652,13 @@ void collect_processes(Snapshot& s, Baselines& baselines, const CollectOptions& 
     } else {
       it = baselines.process_details.erase(it);
     }
+  }
+  std::erase_if(baselines.cgroup_cpu_prev, [&](const auto& entry) {
+    return !seen_cgroups.contains(std::string_view(entry.first));
+  });
+  if (baselines.string_pool.size() > 4096) {
+    std::erase_if(baselines.string_pool,
+                  [](const auto& entry) { return entry.second.expired(); });
   }
   baselines.last_task_by_cpu.clear();
   for (std::size_t cpu = 0; cpu < best_cpu.size(); ++cpu) {
